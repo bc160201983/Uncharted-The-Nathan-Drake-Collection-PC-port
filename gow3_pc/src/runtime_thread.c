@@ -214,6 +214,23 @@ void runtime_thread_attach_main(void) {
     if (profile_guest_wanted(t->name)) gow3_profile_current(t->name);
 #endif
 }
+/* gow3 (Supermedo/uncharted_pc #180, ngin): guest threads start with the PS4's FPU state: MXCSR
+ * 0x9fc0 (the value the fibers in gow3_fiber.cpp use for a fresh FPU state: flush to zero,
+ * denormals are zero) and the x87 control word 0x037f. The games' fibers already ran with it
+ * while their host threads used the host default 0x1f80, so the same physics job could compute
+ * differently depending on where it ran (U2's floating NPCs, issue #33).
+ * GOW3_GUEST_MXCSR=<hex> picks another value; GOW3_GUEST_MXCSR=1f80 is the old host default;
+ * 0 leaves the host state untouched. */
+void runtime_set_guest_fpu(void) {
+    unsigned value=0x9fc0;
+    const char *env=getenv("GOW3_GUEST_MXCSR");
+    if (env) value=(unsigned)strtoul(env,NULL,16);
+    if (!value) return;
+    uint32_t mxcsr=value;
+    uint16_t fpucw=0x037f;
+    __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr));
+    __asm__ volatile("fldcw %0" : : "m"(fpucw));
+}
 /* Records are never removed (games create threads again during every load), so a found
  * thread moves to the front: the threads the game asks about (priorities, affinity) are not
  * behind every finished one (from Awakenchan/BloodBorneButPc 0.9.34 beta 9.9, via
@@ -397,6 +414,7 @@ static void *host_start(void *p) {
     GuestThread *t=p;
     attach(t);
     set_host_name(t->name);
+    runtime_set_guest_fpu();
 #ifdef _WIN32
     runtime_thread_widen_stack_limit();
     apply_guest_scheduling(t,GetCurrentThread(),"started");

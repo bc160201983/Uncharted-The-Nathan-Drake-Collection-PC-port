@@ -44,6 +44,8 @@ void runtime_thread_report(void);
 size_t runtime_thread_order(void **handles, size_t capacity);
 void runtime_set_main_tls(const void *data, uint64_t filesz, uint64_t memsz, uint64_t align);
 void runtime_thread_attach_main(void);
+/* Guest threads start with the PS4 FPU state (MXCSR 0x9fc0, x87 control word 0x037f). */
+void runtime_set_guest_fpu(void);
 /* Read existing current-thread static TLS without attaching a guest thread. */
 int runtime_thread_read_tls_u64(int64_t offset, uint64_t *value);
 int32_t *runtime_errno(void);
