@@ -3,6 +3,7 @@
 
 #include "common/assert.h"
 #include "core/emulator_settings.h"
+#include "gow3_nan_guard.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/ir/attribute.h"
@@ -331,6 +332,17 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
     if (IR::IsMrt(attr)) {
         const u32 index{u32(attr) - u32(IR::Attribute::RenderTarget0)};
         const auto& info{ctx.frag_outputs.at(index)};
+        if (Gow3NanGuard::ExportNanGuard() && !OutputAttrComponentType(ctx, attr).second) {
+            // gow3 (Supermedo/uncharted_pc #109, spacepepperoni): NaN -> 0; mode 2 also clamps
+            // +-Inf to +-65504 (gow3_nan_guard.h). NaN first: FClamp may return either bound for
+            // a NaN. Upstream's GCN factor-scaled blend rewrite is not present in this tree.
+            value =
+                ctx.OpSelect(ctx.F32[1], ctx.OpIsNan(ctx.U1[1], value), ctx.f32_zero_value, value);
+            if (Gow3NanGuard::NanGuardMode() == 2) {
+                const Id limit{ctx.ConstF32(65504.0f)};
+                value = ctx.OpFClamp(ctx.F32[1], value, ctx.OpFNegate(ctx.F32[1], limit), limit);
+            }
+        }
         if (info.num_components == 1) {
             return op_store(info.id);
         } else {

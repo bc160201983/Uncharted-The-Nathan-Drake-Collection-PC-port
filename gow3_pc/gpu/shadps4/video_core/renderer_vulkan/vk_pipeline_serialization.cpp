@@ -22,6 +22,7 @@
 #include "common/hash.h"
 #include "common/serdes.h"
 #include "common/scope_exit.h"
+#include "gow3_nan_guard.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "common/thread.h"
 #include "gow3_overlay.h"
@@ -40,7 +41,8 @@ namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 // 12: Mevlock's translation fixes (IMAGE_SAMPLE_CD derivatives, V_RCP_LEGACY_F32 sign,
 // V_CVT_PKRTZ_F16_F32 saturation, wave64 ballot halves, permutation binding start).
-static constexpr u32 ShaderBinaryVersion = 12u; // MUBUF ADDR64 loads (gow3), Mevlock translations
+// 13: gow3 (Supermedo/uncharted_pc #109, spacepepperoni): NaN guard on float colour outputs.
+static constexpr u32 ShaderBinaryVersion = 13u; // MUBUF ADDR64 loads (gow3), Mevlock translations
 // 14: gow3 21 Dec 2026: BufferResource::has_const_read / has_other_read change InfoPersistent's
 // serialized layout, and the fragment runtime info gains depth_before_shader. Metas of earlier
 // builds are not read (their raw Info layout differs), so the cache recompiles once.
@@ -60,7 +62,7 @@ static std::string ShaderBinaryName(u64 pgm_hash, size_t perm_idx, bool compute)
     // and relaxed fragment float modes (_rf, RelaxedFragmentFloat). With every switch off the name
     // is unchanged. Switching a switch costs the affected shaders one recompile and leaves the old
     // binary under the other name (as The Last of Us Remastered's FlatbufUniform did).
-    return fmt::format("{:#018x}_{}{}{}{}{}{}{}{}{}", pgm_hash, perm_idx,
+    return fmt::format("{:#018x}_{}{}{}{}{}{}{}{}{}{}", pgm_hash, perm_idx,
                        Shader::Optimization::MultiwaveLdsBarriers(pgm_hash) ? "_lds4" : "",
                        Shader::Optimization::EffectLoopClamp(pgm_hash) ? "_lc1" : "",
                        Shader::WorkgroupSplitListed(pgm_hash) ? "_ws256" : "",
@@ -70,7 +72,8 @@ static std::string ShaderBinaryName(u64 pgm_hash, size_t perm_idx, bool compute)
                        Shader::FlatbufUniform() ? "_fu" : "",
                        Shader::ConstBufferUniform() ? "_cu" : "",
                        Shader::FragmentContraction() ? "_fc" : "",
-                       Shader::RelaxedFragmentFloat() ? "_rf" : "");
+                       Shader::RelaxedFragmentFloat() ? "_rf" : "",
+                       Gow3NanGuard::ShaderCacheSuffix());
 }
 } // namespace Serialization
 
