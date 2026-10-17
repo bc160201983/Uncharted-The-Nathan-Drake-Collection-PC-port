@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <condition_variable>
 #include <deque>
@@ -623,6 +624,12 @@ public:
         return storage + offset;
     }
 
+    /// gow3 (Supermedo/uncharted_pc #222, EdouardSence): storage for data too large for the
+    /// chunk, freed with the chunk's commands.
+    void* AllocateOverflow(size_t bytes) {
+        return overflow.emplace_back(std::make_unique_for_overwrite<std::byte[]>(bytes)).get();
+    }
+
     void Execute(vk::CommandBuffer cmdbuf) {
         for (CommandBase* command = first; command;) {
             CommandBase* const next = command->next;
@@ -632,6 +639,7 @@ public:
         }
         first = last = nullptr;
         used = 0;
+        overflow.clear();
     }
 
     [[nodiscard]] bool Empty() const noexcept {
@@ -670,6 +678,7 @@ private:
 
     alignas(64) std::byte storage[Capacity];
     size_t used = 0;
+    std::vector<std::unique_ptr<std::byte[]>> overflow;
     CommandBase* first{};
     CommandBase* last{};
 };
@@ -806,7 +815,12 @@ public:
         if (!IsRecordingDeferred()) {
             return;
         }
-        ASSERT(bytes + 1024 <= RecordChunk::Capacity);
+        // gow3 (Supermedo/uncharted_pc #222, EdouardSence): data larger than a chunk (Uncharted 1
+        // saw a buffer copy with 6,121 regions, 146,904 bytes; Uncharted 2 on Steam Deck too)
+        // goes to the chunk's overflow storage in RecordData(); keep room for the command itself.
+        if (bytes + 1024 > RecordChunk::Capacity) {
+            bytes = 0;
+        }
         if (RecordChunk::Capacity - record_chunk->Size() < bytes + 1024) {
             full_chunks.push_back(std::move(record_chunk));
             record_chunk = AcquireChunk();
@@ -816,14 +830,29 @@ public:
     /// Copies `data` into recording storage that lives until the command that uses it has
     /// been recorded (the same chunk). With threaded recording off, returns `data` itself.
     template <typename T>
-    std::span<const T> RecordData(std::span<const T> data) {
+    std::span<const T> RecordData(std::span<const T> data,
+                                  std::source_location where = std::source_location::current()) {
         if (!IsRecordingDeferred() || data.empty()) {
             return data;
         }
         // Room for the data and the command that follows it, so both stay in one chunk.
         const size_t bytes = data.size_bytes();
         ReserveRecordData(bytes + alignof(T));
-        auto* dst = static_cast<T*>(record_chunk->Allocate(bytes, alignof(T)));
+        void* storage = nullptr;
+        if (RecordChunk::Capacity - record_chunk->Size() >= bytes + alignof(T) + 1024) {
+            storage = record_chunk->Allocate(bytes, alignof(T));
+        }
+        if (!storage) {
+            // More than a chunk holds (thousands of copy regions or barriers): heap storage owned
+            // by the same chunk, so it lives until the command has been recorded.
+            static std::atomic<bool> logged{false};
+            if (!logged.exchange(true, std::memory_order_relaxed)) {
+                std::fprintf(stderr, "Recording: %zu bytes of command data from %s:%u, over a chunk\n",
+                             bytes, where.file_name(), unsigned(where.line()));
+            }
+            storage = record_chunk->AllocateOverflow(bytes);
+        }
+        auto* dst = static_cast<T*>(storage);
         std::memcpy(dst, data.data(), bytes);
         return {dst, data.size()};
     }
