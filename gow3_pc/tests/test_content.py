@@ -24,6 +24,16 @@ class ProfileTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'invalid user-defined'):
                     content_profile.prepare(p,p)
 
+    def test_missing_param_1_is_the_title_number(self):
+        for sfo_values, expected in (({'TITLE_ID': 'CUSA02320'}, 2320), ({'TITLE_ID': 'CUSA02343'}, 2343),
+                                     ({'TITLE_ID': 'CUSA02320', 'USER_DEFINED_PARAM_1': 7}, 7),
+                                     ({}, 0)):
+            with self.subTest(values=sfo_values), tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'sce_sys').mkdir();(p/'sce_sys/param.sfo').write_bytes(b'fixture')
+                with patch.object(content_profile,'sfo',return_value=sfo_values):
+                    content_profile.prepare(p,p)
+                self.assertEqual(struct.unpack('<8s5I',(p/'content.bin').read_bytes())[2],expected)
+
 @unittest.skipUnless(EXE.exists(),'run bash build.sh --test first')
 class ContentTests(unittest.TestCase):
     def run_case(self,*args):
