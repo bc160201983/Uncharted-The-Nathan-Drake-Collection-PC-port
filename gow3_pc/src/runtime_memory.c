@@ -19,6 +19,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <intrin.h>
+#include <psapi.h>
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -182,11 +183,61 @@ static void region_insert(size_t at, HostRegion r) {
 static void region_erase(size_t at, size_t n) {
     memmove(regions+at,regions+at+n,(region_count-at-n)*sizeof(*regions)); region_count-=n;
 }
+/* gow3 (Supermedo/uncharted_pc #406, drakolordx7): something else lives in the PS4 address
+ * range (a DLL an overlay or antivirus injects, a heap): the reservation fails with error 487,
+ * and what it is differs from launch to launch (issue #334). Say what sits there and start the
+ * game again, up to 8 times, as a child process of this one: its exit code is ours.
+ * GOW3_TEST_OCCUPY=1 puts a block in the range on the first try, to test this. */
+static void reserve_failed(void) {
+    const DWORD error=GetLastError();
+    int listed=0;
+    for (uintptr_t at=USER_MIN; at<USER_MAX && listed<8;) {
+        MEMORY_BASIC_INFORMATION m;
+        if (!VirtualQuery((void *)at,&m,sizeof(m))) break;
+        if (m.State!=MEM_FREE) {
+            char name[MAX_PATH]="";
+            K32GetMappedFileNameA(GetCurrentProcess(),m.BaseAddress,name,sizeof(name));
+            printf("Runtime: the PS4 address range is not free: %p +0x%zx (%s)\n",
+                   m.BaseAddress,(size_t)m.RegionSize,name[0] ? name : "no file");
+            ++listed;
+        }
+        at=(uintptr_t)m.BaseAddress+m.RegionSize;
+    }
+    const char *text=getenv("GOW3_RESERVE_TRY");
+    const int tries=text ? atoi(text) : 0;
+    if (tries<8) {
+        char number[16];
+        snprintf(number,sizeof(number),"%d",tries+1);
+        SetEnvironmentVariableA("GOW3_RESERVE_TRY",number);
+        STARTUPINFOA startup={0};
+        startup.cb=sizeof(startup);
+        PROCESS_INFORMATION process;
+        char *line=_strdup(GetCommandLineA());
+        printf("Runtime: starting again (try %d of 8)\n",tries+1);
+        fflush(NULL);
+        if (line && CreateProcessA(NULL,line,NULL,NULL,TRUE,0,NULL,NULL,&startup,&process)) {
+            DWORD code=21;
+            WaitForSingleObject(process.hProcess,INFINITE);
+            GetExitCodeProcess(process.hProcess,&code);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            free(line);
+            exit((int)code);
+        }
+        free(line);
+    }
+    SetLastError(error);
+    win_fail("reserving the PS4 address range (link with --disable-high-entropy-va)",
+             USER_MIN,USER_MAX-USER_MIN);
+}
 /* The guest range is reserved before anything else can be placed there (runtime_start). */
 void runtime_memory_reserve(void) {
     if (region_count) return;
+    if (getenv("GOW3_TEST_OCCUPY") && !getenv("GOW3_RESERVE_TRY")) {
+        VirtualAlloc((void *)0x1400000000ull,0x10000,MEM_RESERVE,PAGE_NOACCESS);
+    }
     if (!VirtualAlloc2(NULL,(void *)USER_MIN,USER_MAX-USER_MIN,MEM_RESERVE|MEM_RESERVE_PLACEHOLDER,PAGE_NOACCESS,NULL,0))
-        win_fail("reserving the PS4 address range (link with --disable-high-entropy-va)",USER_MIN,USER_MAX-USER_MIN);
+        reserve_failed();
     region_insert(0,(HostRegion){USER_MIN,USER_MAX,0,0});
 }
 static void view_map(const HostRegion *r, DWORD protect) {
