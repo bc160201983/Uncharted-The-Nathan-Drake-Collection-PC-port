@@ -692,8 +692,20 @@ TK_TO_SDL = {
 }
 TK_TO_SDL.update({f"F{n}": f"F{n}" for n in range(1, 13)})
 TK_TO_SDL.update({f"KP_{n}": f"Keypad {n}" for n in range(10)})
+# Tk on Windows names numpad keys like the main ones ("8", "plus"): only the keycode tells them
+# apart (Supermedo/uncharted_pc #473, eduardoghi, issue #224). SDL scancode names are the Keypad
+# ones runtime_pad.c already accepts.
+WIN_NUMPAD = {**{0x60 + n: f"Keypad {n}" for n in range(10)},
+              0x6A: "Keypad *", 0x6B: "Keypad +", 0x6D: "Keypad -", 0x6E: "Keypad .", 0x6F: "Keypad /"}
 # Keys the runtime keeps for itself: Insert opens the in-game menu, F9 records the pad.
 RESERVED_KEYS = {"Insert", "F9", "comma"}
+
+
+def sdl_key_name(keysym, keycode=None):
+    """SDL key name for a captured Tk event, or None when the key cannot be bound."""
+    name = WIN_NUMPAD.get(keycode) if sys.platform == "win32" else None
+    return name or TK_TO_SDL.get(keysym) or (
+        keysym.upper() if len(keysym) == 1 and keysym.isalnum() else None)
 
 
 def merged_controls(controls):
@@ -3289,7 +3301,7 @@ class Launcher:
                                       fg=STOP_RED)
             self.stop_capture()
             return "break"
-        name = TK_TO_SDL.get(keysym) or (keysym.upper() if len(keysym) == 1 and keysym.isalnum() else None)
+        name = sdl_key_name(keysym, getattr(event, "keycode", None))
         if not name:
             self.controls_hint.config(text=f"The key {keysym} can't be used. Choose another key.", fg=STOP_RED)
             self.stop_capture()
