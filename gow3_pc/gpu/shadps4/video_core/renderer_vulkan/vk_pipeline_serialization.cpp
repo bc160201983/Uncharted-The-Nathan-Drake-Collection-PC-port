@@ -42,7 +42,8 @@ namespace Serialization {
 // 12: Mevlock's translation fixes (IMAGE_SAMPLE_CD derivatives, V_RCP_LEGACY_F32 sign,
 // V_CVT_PKRTZ_F16_F32 saturation, wave64 ballot halves, permutation binding start).
 // 13: gow3 (Supermedo/uncharted_pc #109, spacepepperoni): NaN guard on float colour outputs.
-static constexpr u32 ShaderBinaryVersion = 13u; // MUBUF ADDR64 loads (gow3), Mevlock translations
+// 14: gow3 (Supermedo/uncharted_pc #468, G3545): scalar ALU instructions split EXEC divergence scopes.
+static constexpr u32 ShaderBinaryVersion = 14u; // MUBUF ADDR64 loads (gow3), Mevlock translations
 // 14: gow3 21 Dec 2026: BufferResource::has_const_read / has_other_read change InfoPersistent's
 // serialized layout, and the fragment runtime info gains depth_before_shader. Metas of earlier
 // builds are not read (their raw Info layout differs), so the cache recompiles once.
