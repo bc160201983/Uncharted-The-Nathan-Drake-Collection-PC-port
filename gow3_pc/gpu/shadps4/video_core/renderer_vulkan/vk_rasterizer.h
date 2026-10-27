@@ -320,6 +320,12 @@ private:
         const void* backing = nullptr;
         VideoCore::SubresourceRange range;
         bool proxy = false; ///< sampled from the scene proxy (view: SampleProxy on each use)
+        /// gow3 (Supermedo/uncharted_pc #697, Umar-Qayyum-dev): the image has exactly the T#'s
+        /// address, size, extent and format (no view into another image, no depth redirect): the
+        /// same T# finds it again while it is registered (TextureCache::FindImage's exact
+        /// matches). `uid` tells it from a reused slot.
+        bool exact = false;
+        u64 uid = 0;
     };
     struct TextureSet {
         u64 key = 0;
@@ -332,6 +338,7 @@ private:
         std::array<TextureSetEntry, MaxImages> entries{};
     };
     std::array<TextureSet, 32768> texture_sets{};
+    u64 texture_set_revalidated = 0; ///< generation changed, all images exact and still there
     /// gow3 21 Oct 2026 (GOW3_CPU_TRIMS=1): BindTextures' resolved set, reused (only the entries
     /// of the stage's images are reset; the GPU command thread alone memoizes sets).
     std::array<TextureSetEntry, TextureSet::MaxImages> texture_set_scratch{};
