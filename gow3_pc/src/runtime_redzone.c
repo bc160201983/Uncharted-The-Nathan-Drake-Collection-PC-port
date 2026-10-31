@@ -30,6 +30,7 @@
 
 uint64_t runtime_redzone_install(unsigned char *image, uint64_t size, const uint64_t *segments, uint64_t count);
 void runtime_redzone_after_fault(void *context);
+unsigned char *runtime_near_image_alloc(size_t bytes, int executable);   /* probe.c */
 /* runtime_isa.c (instructions older CPUs lack): see there. */
 int runtime_isa_active(void);
 int runtime_isa_traps(const void *instruction);
@@ -489,22 +490,11 @@ static void isa_short_sites(const RzFunction *functions, size_t count) {
     printf("CPU emulation: %" PRIu64 " sites under 5 bytes moved to stubs with the instructions after them\n", groups);
 }
 
-/* Stub space within relative-jump range of the image (as allocate_near_image in probe.c: free
- * regions within +-1.5 GiB, below the image too). */
+/* Stub space within relative-jump range of the image. gow3 (Supermedo/uncharted_pc #743): the
+ * loader reserves it before the GPU starts (probe.c); runtime_near_image_alloc commits our 64 KiB
+ * chunk from that pool and falls back to searching free regions within +-1.5 GiB. */
 static unsigned char *allocate_near(size_t bytes) {
-    const uintptr_t base = (uintptr_t)rz_image;
-    const uintptr_t lo = base > UINT64_C(0x60000000) ? base - UINT64_C(0x60000000) : 0x10000;
-    const uintptr_t hi = base + (uintptr_t)rz_size + UINT64_C(0x60000000);
-    MEMORY_BASIC_INFORMATION info;
-    for (uintptr_t address = lo; address < hi && VirtualQuery((void *)address, &info, sizeof(info));
-         address = (uintptr_t)info.BaseAddress + info.RegionSize) {
-        if (info.State != MEM_FREE) continue;
-        const uintptr_t start = ((uintptr_t)info.BaseAddress + 0xffff) & ~(uintptr_t)0xffff;
-        if (start + bytes > (uintptr_t)info.BaseAddress + info.RegionSize) continue;
-        void *p = VirtualAlloc((void *)start, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        if (p) return p;
-    }
-    return NULL;
+    return runtime_near_image_alloc(bytes, 0);
 }
 static int compare_functions(const void *a, const void *b) {
     const RzFunction *x = a, *y = b;

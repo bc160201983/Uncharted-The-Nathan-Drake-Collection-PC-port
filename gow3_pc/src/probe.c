@@ -875,11 +875,67 @@ static int install_jump(uint64_t at, unsigned length, unsigned char *stub) {
     return 1;
 }
 
+#ifdef _WIN32
+/* gow3 (Supermedo/uncharted_pc #743, Jhojan Jiménez): thunk/stub space within rel32 reach of the
+ * whole image, reserved right after the image is mapped and BEFORE the GPU starts. The driver's
+ * allocations filled the reachable address space in some launches, so the red-zone and ISA
+ * passes found no free chunk and left thousands of accesses unrewritten. The pool is reserved
+ * (no physical memory) and committed a chunk at a time by near_pool_alloc. GOW3_NEAR_POOL_MB=0
+ * turns the reservation off; the old allocation search is the fallback either way. */
+static unsigned char *near_pool_base;
+static size_t near_pool_size, near_pool_used;
+static void reserve_near_image_pool(unsigned char *base, uint64_t size) {
+    static int tried;
+    if (tried) return;
+    tried=1;
+    unsigned mb=16;
+    const char *env=getenv("GOW3_NEAR_POOL_MB");
+    if (env) { char *end; const unsigned long v=strtoul(env,&end,10); if (end!=env) mb=v>256 ? 256 : (unsigned)v; }
+    if (!mb || !base) return;
+    const size_t bytes=(size_t)mb<<20;
+    const uint64_t address=(uint64_t)(uintptr_t)base, reach=UINT64_C(0x7ff00000);
+    /* Every byte of the pool must be within rel32 reach of every byte of the image. */
+    const uint64_t first[2]={(address+size+(64u<<20)+0xffff)&~(uint64_t)0xffff,
+                             (address+size+0xffff)&~(uint64_t)0xffff};
+    void *found=NULL;
+    for (int s=0;s<2 && !found;++s)
+        for (uint64_t at=first[s]; ; at+=1u<<16) {
+            if (s==1 && at>=first[0]) break;
+            if (!(at>=address ? at+bytes-address<reach : at>=0x10000 && address+size-at<reach)) break;
+            found=VirtualAlloc((void *)(uintptr_t)at,bytes,MEM_RESERVE,PAGE_NOACCESS);
+            if (found) break;
+        }
+    if (!found && address>=bytes+0x10000)
+        for (uint64_t at=(address-bytes)&~(uint64_t)0xffff; at>=0x10000; at-=1u<<16) {
+            if (!(at>=address ? at+bytes-address<reach : address+size-at<reach)) break;
+            found=VirtualAlloc((void *)(uintptr_t)at,bytes,MEM_RESERVE,PAGE_NOACCESS);
+            if (found) break;
+            if (at<(1u<<16)+0x10000) break;
+        }
+    if (found) {
+        near_pool_base=found; near_pool_size=bytes;
+        printf("Near image: reserved %u MiB for stubs at %p\n",mb,found);
+    } else {
+        printf("Near image: no %u MiB free for stubs before the GPU starts; looked for later\n",mb);
+    }
+}
+static unsigned char *near_pool_alloc(size_t bytes, int executable) {
+    if (!near_pool_base) return NULL;
+    bytes=(bytes+0xffff)&~(size_t)0xffff;
+    if (bytes>near_pool_size-near_pool_used) return NULL;
+    unsigned char *p=near_pool_base+near_pool_used;
+    if (!VirtualAlloc(p,bytes,MEM_COMMIT,executable ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE)) return NULL;
+    near_pool_used+=bytes;
+    return p;
+}
+#endif
 /* gow3 1 Nov 2026: stub space for runtime_isa.c (the old-CPU instruction stubs, 64 KiB chunks)
- * within relative-jump range of the image, from the free space around it. */
+ * within relative-jump range of the image, from the reserved pool or the free space around it. */
 unsigned char *runtime_near_image_alloc(size_t bytes, int executable) {
 #ifdef _WIN32
     bytes = (bytes + 0xffff) & ~(size_t)0xffff;
+    unsigned char *pooled=near_pool_alloc(bytes,executable);
+    if (pooled) return pooled;
     const uintptr_t lo = (uintptr_t)image > UINT64_C(0x60000000) ? (uintptr_t)image - UINT64_C(0x60000000) : 0x10000;
     const uintptr_t hi = (uintptr_t)image + UINT64_C(0x60000000);
     MEMORY_BASIC_INFORMATION info;
@@ -903,6 +959,8 @@ unsigned char *runtime_near_image_alloc(size_t bytes, int executable) {
  * --low-image; a page anywhere may be out of range). */
 static unsigned char *allocate_near_image(uint64_t size) {
 #ifdef _WIN32
+    unsigned char *pooled=near_pool_alloc(page_size,0);
+    if (pooled) return pooled;
     /* Free regions within +-1.5 GiB of the image (below it too: the linked modules and runtime
      * reservations can fill the space right above it). */
     const uintptr_t lo = (uintptr_t)image > UINT64_C(0x60000000) ? (uintptr_t)image - UINT64_C(0x60000000) : 0x10000;
@@ -1587,6 +1645,9 @@ int main(int argc, char **argv) {
     image = low_image ? allocate_low_image(round_page(size)) : allocate(round_page(size));
     printf("Guest image base: %p (%s)\n",image,low_image ? "below 2 GiB" : "default range");
     gow3_crash_set_guest_image(image,size);
+#ifdef _WIN32
+    reserve_near_image_pool(image,round_page(size)); /* before gow3gpu_init: the driver may fill the reach */
+#endif
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
     if (!cpu_only) {
