@@ -1021,17 +1021,22 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
                     RefreshImage(slot_images[merged_image_id]);
                 }
                 auto& merged_image = slot_images[merged_image_id];
+                // gow3 (Mevlock a36e6ea7 / upstream PR #742 by marks-jhojan): the insert above
+                // can move every image when the slot vector grows, so the child reference
+                // taken at the top of this function may point at freed storage now: look it
+                // up again before reading or handing its address on.
+                Image& child_image = slot_images[cache_image_id];
                 // spartanport: preserve a maybe-dirty child only if its guest bytes are unchanged.
-                if (True(cache_image.flags & ImageFlagBits::MaybeCpuDirty)) {
-                    const auto hash = MaybeDirtyHash(cache_image);
-                    if (hash && cache_image.hash == *hash) {
-                        cache_image.flags &= ~ImageFlagBits::MaybeCpuDirty;
+                if (True(child_image.flags & ImageFlagBits::MaybeCpuDirty)) {
+                    const auto hash = MaybeDirtyHash(child_image);
+                    if (hash && child_image.hash == *hash) {
+                        child_image.flags &= ~ImageFlagBits::MaybeCpuDirty;
                     }
                 }
                 // spartanport: copy only GPU-written child texels the parent's fresh upload
                 // lacks; a dirty or CPU-only child would overwrite it with stale data. A
                 // multisampled child is never uploaded (it stays Dirty); its texels are GPU-only.
-                if (cache_image.SafeToDownload() || cache_image.info.num_samples > 1) {
+                if (child_image.SafeToDownload() || child_image.info.num_samples > 1) {
                     // spartanport: large parents may not have upload hashes yet. Record the
                     // copied mip's mapped guest baseline before preserving GPU-only child data.
                     if (merged_image.mip_hashes[mip] == 0) {
@@ -1043,7 +1048,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
                                 XXH3_64bits(std::bit_cast<const u8*>(address), layout.size);
                         }
                     }
-                    runtime.CopyMip(&cache_image, &merged_image, mip, slice);
+                    runtime.CopyMip(&child_image, &merged_image, mip, slice);
                 }
                 FreeImage(cache_image_id);
             }
