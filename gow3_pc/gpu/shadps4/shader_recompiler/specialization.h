@@ -233,6 +233,16 @@ struct StageSpecialization {
             return false;
         }
 
+        // gow3 (Mevlock a6858749): the loops below walk this one's lists and index the other's.
+        // Two specializations of a program made from translations with another number of
+        // resources are different permutations: matched, the shorter one's module would serve a
+        // pipeline laid out for the longer one (overlapping stage bindings: AMD fails or
+        // crashes), and the other's lists would be read past their end.
+        if (buffers.size() != other.buffers.size() || images.size() != other.images.size() ||
+            samplers.size() != other.samplers.size()) {
+            return false;
+        }
+
         u32 binding{};
         for (u32 i = 0; i < buffers.size(); i++) {
             if (other.bitset[binding++] && buffers[i] != other.buffers[i]) {
