@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -16,6 +17,19 @@ static std::string Read(const char* path) {
     std::stringstream s;
     s << in.rdbuf();
     return s.str();
+}
+// Atomic Save (#605): a sibling temporary file is renamed over the settings file and removed.
+static bool HasSettingsTemp(const std::string& path) {
+    const std::filesystem::path target(path);
+    const std::string prefix = target.filename().string() + ".tmp.";
+    const std::filesystem::path dir =
+        target.has_parent_path() ? target.parent_path() : std::filesystem::path(".");
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (entry.path().filename().string().rfind(prefix, 0) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 int main() {
@@ -293,6 +307,21 @@ int main() {
     assert(!v.trophy_names);
     v.trophy_names = true;  // the Trophies tab checkbox flipped back on, then the menu saved
     Gow3Settings::Save();
+    assert(Read(path).find("trophy_names=1\n") != std::string::npos);
+    assert(!HasSettingsTemp(path));
+
+    // A failed replacement keeps the old file (here a directory stands in for an unreplaceable
+    // destination) and removes the temporary file.
+    {
+        const std::string blocked = "graphics-settings-test-blocked.ini";
+        std::filesystem::create_directory(blocked);
+        SetTestEnv("GOW3_CONFIG", blocked.c_str());
+        Gow3Settings::Save();
+        assert(std::filesystem::is_directory(blocked));
+        assert(!HasSettingsTemp(blocked));
+        SetTestEnv("GOW3_CONFIG", path);
+        std::filesystem::remove(blocked);
+    }
     assert(Read(path).find("trophy_names=1\n") != std::string::npos);
 
     std::remove(path);

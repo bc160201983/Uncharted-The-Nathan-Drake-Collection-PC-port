@@ -34,6 +34,7 @@ except ImportError:
 import updater  # launcher/updater.py: updates from the GitHub releases
 import vendor_dlls as dlls  # launcher/vendor_dlls.py: vendor upscaler DLL downloads/updates
 import display_options as display  # launcher/display_options.py: unified Upscaling/TAA/sharpening rules
+import atomic_io  # launcher/atomic_io.py: settings written through an atomic replace
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "launcher" / "assets"
@@ -1335,8 +1336,9 @@ def write_ini(game, updates):
                 done.add(key)
     lines += [f"{key}={value}" for key, value in updates.items() if key not in done]
     path = ini_file(game)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # Supermedo/uncharted_pc #605: the game reads this file too, so a cut-short write must not
+    # leave half a settings file. The complete text is replaced atomically.
+    atomic_io.atomic_write_text(path, "\n".join(lines) + "\n")
 
 
 def load_config_file(path):

@@ -14,6 +14,18 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace Gow3Settings {
 
 namespace {
@@ -750,13 +762,47 @@ void Save() {
             text += key + "=" + value + "\n";
         }
     }
-    FILE* file = std::fopen(Path(), "w");
+    // gow3 (Supermedo/uncharted_pc #605, poncho-ajmv): the launcher and the in-game menu can
+    // read this file while it is written. Write a complete sibling temporary file, then replace
+    // the destination; on any failure the previous settings stay intact and no temporary file is
+    // left behind. A unique name avoids a collision between two saves or processes.
+    const std::string path = Path();
+    static std::atomic<unsigned> save_serial{0};
+#ifdef _WIN32
+    const unsigned long process_id = static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    const unsigned long process_id = static_cast<unsigned long>(getpid());
+#endif
+    const std::string temporary =
+        path + ".tmp." + std::to_string(process_id) + "." +
+        std::to_string(save_serial.fetch_add(1, std::memory_order_relaxed));
+    FILE* file = std::fopen(temporary.c_str(), "wb");
     if (!file) {
-        std::printf("Settings: cannot write %s\n", Path());
+        std::printf("Settings: cannot write %s\n", path.c_str());
         return;
     }
-    std::fputs(text.c_str(), file);
-    std::fclose(file);
+    const bool written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    const bool closed = std::fclose(file) == 0;
+    if (!written || !closed) {
+        std::remove(temporary.c_str());
+        std::printf("Settings: cannot write %s\n", path.c_str());
+        return;
+    }
+#ifdef _WIN32
+    if (!MoveFileExA(temporary.c_str(), path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const unsigned long error = static_cast<unsigned long>(GetLastError());
+        DeleteFileA(temporary.c_str());
+        std::printf("Settings: cannot replace %s (error %lu)\n", path.c_str(), error);
+        return;
+    }
+#else
+    if (std::rename(temporary.c_str(), path.c_str()) != 0) {
+        std::remove(temporary.c_str());
+        std::printf("Settings: cannot replace %s\n", path.c_str());
+        return;
+    }
+#endif
     synced = ours;
 }
 
