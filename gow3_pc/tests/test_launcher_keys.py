@@ -33,5 +33,14 @@ class KeyNameTests(unittest.TestCase):
             self.assertEqual(LAUNCHER.sdl_key_name('KP_8', 0x68), 'Keypad 8')
             self.assertEqual(LAUNCHER.sdl_key_name('KP_Add', 0x6B), 'Keypad +')
 
+    def test_windows_menu_and_bracket_keysym_aliases(self):
+        with mock.patch.object(LAUNCHER.sys, 'platform', 'win32'):
+            self.assertEqual(LAUNCHER.sdl_key_name('Menu', 93), 'Application')
+            self.assertEqual(LAUNCHER.sdl_key_name('[', 219), '[')
+            self.assertEqual(LAUNCHER.sdl_key_name(']', 221), ']')
+            self.assertEqual(LAUNCHER.sdl_key_name('bracketleft', 219), '[')
+            self.assertEqual(LAUNCHER.sdl_key_name('bracketright', 221), ']')
+
+
 if __name__ == '__main__':
     unittest.main()
