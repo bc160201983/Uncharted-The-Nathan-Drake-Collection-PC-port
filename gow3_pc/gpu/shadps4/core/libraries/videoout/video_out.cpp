@@ -4,6 +4,7 @@
 #include "common/assert.h"
 #include "common/elf_info.h"
 #include "common/logging/log.h"
+#include <cstdio>
 #include "core/emulator_settings.h"
 #include "core/libraries/libs.h"
 #include "core/libraries/system/userservice.h"
@@ -401,6 +402,13 @@ s32 PS4_SYSV_ABI sceVideoOutAdjustColor(s32 handle, const SceVideoOutColorSettin
         return ORBIS_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
 
+    // gow3: the gamma the game asks for (Uncharted 2 photo mode Brightness: deep-fried colours at 100).
+    static float logged = -1.0f;
+    if (settings->gamma != logged) {
+        logged = settings->gamma;
+        std::printf("Video out: adjust colour gamma %g (words %08x %08x %08x)\n", settings->gamma,
+                    settings->reserved[0], settings->reserved[1], settings->reserved[2]);
+    }
     presenter->GetPPSettingsRef().gamma = settings->gamma;
     return ORBIS_OK;
 }
