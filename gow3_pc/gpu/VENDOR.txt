@@ -12,5 +12,9 @@ Backported after b4e7ae7 for Uncharted (upstream shadPS4 PRs; original authors i
   #5541, #5261, #5468, #5283, #5453, #5761, #5668, #5447, #5220, #5433, #5444, #5595, #5078,
   #5771, #5344, #5366, #5364, #5202, #5229, #5145, #5622.
 Also ported from the God of War III / PS4-recomp space (credited in the commits): SpartanPort FSR 4.1.1
-reset history clearing, compute queue remap reset + bounds check, MP3/OFL gapless parser fix, and the
-NVIDIA vkGetPipelineKeyKHR register-clobber workaround.
+reset history clearing, compute queue remap reset + bounds check, MP3/OFL gapless parser fix, the
+NVIDIA vkGetPipelineKeyKHR register-clobber workaround, the texture-cache authority/dirty-state series
+(MaybeDirtyHash, ExpandImage/ResolveOverlap data-preservation guards, depth-overlap subresource
+initialization; commits 990690b1, 594593a5, 32fa6ec3, 324024ac), and the texture-cache eviction changes
+of #1124/#1374 (kept GPU-written images, bounded GC visits, unresolved-content retention, no linear
+write-back and eviction).

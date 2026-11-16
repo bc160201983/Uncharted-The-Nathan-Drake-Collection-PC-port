@@ -448,9 +448,6 @@ private:
         }
     }
 
-    /// Copies image memory back to CPU.
-    void DownloadImageMemory(ImageId image_id, bool sync = false);
-
     /// gow3: a recorded image-to-staging copy, written to guest memory after a GPU wait.
     struct PendingDownload {
         VAddr guest_address;
@@ -541,7 +538,9 @@ private:
         return value && value[0] == '1'; // on for Uncharted 2 (tools/probe_uncharted.py)
     }();
     u64 total_used_memory = 0;
-    u64 gc_evictions = 0, gc_downloads = 0; ///< gow3: pressure report
+    u64 gc_evictions = 0; ///< gow3: pressure report
+    // gow3: count old GPU-written images retained by the latest pass for pressure diagnostics.
+    u64 gc_kept = 0, gc_kept_bytes = 0;
     std::chrono::steady_clock::time_point gc_report_time{};
     u64 trigger_gc_memory = 0;
     u64 pressure_gc_memory = 0;
