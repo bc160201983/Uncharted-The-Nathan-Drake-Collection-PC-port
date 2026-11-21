@@ -302,6 +302,14 @@ public:
         return vk13_features.subgroupSizeControl && vk13_props.maxSubgroupSize >= 64;
     }
 
+    /// gow3 (Mevlock 9faefc9d): a stage can be required to run with 64-lane subgroups only
+    /// when the device has them and lists that stage in requiredSubgroupSizeStages.
+    /// VUID-VkPipelineShaderStageCreateInfo-pNext-02755 forbids it on an unlisted stage.
+    bool CanRequireSubgroupSize64(vk::ShaderStageFlagBits stage) const {
+        return IsSubgroupSize64Supported() &&
+               static_cast<bool>(vk13_props.requiredSubgroupSizeStages & stage);
+    }
+
     /// gow3 1 Nov 2026 (#328): the subgroup size compute shaders must be given where the driver
     /// may pick another one per shader (Intel: 8, 16 or 32), 0 where it cannot (NVIDIA: always
     /// 32) or 64 is used (IsSubgroupSize64Supported). The recompiler splits the guest's 64-lane

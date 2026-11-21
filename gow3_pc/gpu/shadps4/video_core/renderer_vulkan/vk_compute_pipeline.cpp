@@ -22,7 +22,10 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
     const auto debug_str = GetDebugString();
 
     // gow3 1 Nov 2026 (#328): or the device's own size where the driver could vary it (Intel).
-    const u32 subgroup_size = instance.IsSubgroupSize64Supported() ? 64 : instance.FixedComputeSubgroupSize();
+    // Mevlock 9faefc9d: 64 lanes only when the device lists compute in requiredSubgroupSizeStages.
+    const u32 subgroup_size = instance.CanRequireSubgroupSize64(vk::ShaderStageFlagBits::eCompute)
+                                  ? 64
+                                  : instance.FixedComputeSubgroupSize();
     const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_ci = {
         .requiredSubgroupSize = subgroup_size,
     };

@@ -404,7 +404,8 @@ GraphicsPipeline::GraphicsPipeline(
         .requiredSubgroupSize = 64,
     };
     for (auto& stage : shader_stages) {
-        stage.pNext = instance.IsSubgroupSize64Supported() ? &subgroup_size_ci : nullptr;
+        // gow3 (Mevlock 9faefc9d): only the stages the device lists can be required to use 64.
+        stage.pNext = instance.CanRequireSubgroupSize64(stage.stage) ? &subgroup_size_ci : nullptr;
     }
 
     const auto depth_format =
@@ -803,7 +804,8 @@ vk::UniquePipeline GraphicsPipeline::BuildHdrVariant(vk::Format color_format,
         });
     }
     for (auto& stage : shader_stages) {
-        stage.pNext = instance.IsSubgroupSize64Supported() ? &subgroup_size_ci : nullptr;
+        // gow3 (Mevlock 9faefc9d): only the stages the device lists can be required to use 64.
+        stage.pNext = instance.CanRequireSubgroupSize64(stage.stage) ? &subgroup_size_ci : nullptr;
     }
 
     std::array<vk::Format, Shader::IR::NumRenderTargets> color_formats = source.color_formats;
