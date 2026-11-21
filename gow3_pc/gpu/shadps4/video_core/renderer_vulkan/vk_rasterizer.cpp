@@ -8261,6 +8261,27 @@ void Rasterizer::UpdateViewportScissorState() const {
                 viewport.x = span.x;
                 viewport.width = span.width;
             }
+            // gow3 21 Nov 2026 (TLOU port commit cdea9b6d by Aedan Lawrence; Arc B580 and
+            // GitHub #188 on an RX 580: a line flickering along the bottom and right edges with
+            // every upscaler): a jittered viewport ends a fraction of a pixel inside the target
+            // when the jitter is negative (959.94 for a 960-row target), and the driver
+            // rasterizes nothing in the last row (column) then, though its pixel centres are
+            // inside: the depth stayed cleared there and lighting made it sky, every other frame.
+            // One pixel more around it (half on each side: the centre, and with it the jitter,
+            // unchanged) keeps both edges past the target's: a constant (w + 1) / w scale, at
+            // most half a pixel at the edges. GOW3_JITTER_VIEWPORT_PAD=0: off.
+            static const bool jitter_pad = [] {
+                const char* env = std::getenv("GOW3_JITTER_VIEWPORT_PAD");
+                return !(env && env[0] == '0');
+            }();
+            if (jitter_pad && (draw_jitter[0] != 0.0f || draw_jitter[1] != 0.0f)) {
+                const float sx = viewport.width < 0.0f ? -1.0f : 1.0f;
+                const float sy = viewport.height < 0.0f ? -1.0f : 1.0f;
+                viewport.x -= 0.5f * sx;
+                viewport.width += sx;
+                viewport.y -= 0.5f * sy;
+                viewport.height += sy;
+            }
         }
 
         // gow3 diagnostic ("clear far" in GOW3_DMA_TRIGGER): Uncharted's shadow map clear quad
