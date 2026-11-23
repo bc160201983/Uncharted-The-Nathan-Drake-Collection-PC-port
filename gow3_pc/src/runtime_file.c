@@ -481,8 +481,13 @@ static void touch_for_write(void *buffer,uint64_t size) {
 static int64_t do_read(int fd,void *buffer,uint64_t size) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
-    touch_for_write(buffer,size);
-    ssize_t n=host_read(h,buffer,size);
+    ssize_t n=-1;
+    for (int attempt=0; attempt<4; ++attempt) {
+        touch_for_write(buffer,size);
+        n=host_read(h,buffer,size);
+        if (n>=0 || errno!=EFAULT) break;
+    }
+    if (n>0) touch_for_write(buffer,(uint64_t)n);
     if (file_traced(fd) && file_trace_line())
         printf("File trace: read(fd %d, %llu) -> %lld (errno %d)\n",fd,(unsigned long long)size,(long long)n,n<0 ? errno : 0);
     if (n<0) { if (audio_trace()) printf("Audio trace: read(fd %d, %llu) failed, errno %d\n",fd,(unsigned long long)size,errno); return -errno; }
@@ -492,8 +497,13 @@ static int64_t do_read(int fd,void *buffer,uint64_t size) {
 static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
-    touch_for_write(buffer,size);
-    ssize_t n=pread(h,buffer,size,offset);
+    ssize_t n=-1;
+    for (int attempt=0; attempt<4; ++attempt) {
+        touch_for_write(buffer,size);
+        n=pread(h,buffer,size,offset);
+        if (n>=0 || errno!=EFAULT) break;
+    }
+    if (n>0) touch_for_write(buffer,(uint64_t)n);
     if (file_traced(fd) && file_trace_line())
         printf("File trace: pread(fd %d, %llu @%lld) -> %lld (errno %d)\n",fd,(unsigned long long)size,
                (long long)offset,(long long)n,n<0 ? errno : 0);
@@ -714,4 +724,3 @@ void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);
 }
-
