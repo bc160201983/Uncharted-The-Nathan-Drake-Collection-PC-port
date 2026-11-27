@@ -122,7 +122,8 @@ public:
             return desc.sharp_fetch == existing.sharp_fetch && desc.is_array == existing.is_array &&
                    desc.mip_fallback_mode == existing.mip_fallback_mode &&
                    desc.constant_mip_index == existing.constant_mip_index &&
-                   desc.post_op == existing.post_op;
+                   desc.post_op == existing.post_op &&
+                   desc.post_op_dw1_mask == existing.post_op_dw1_mask;
         })};
         auto& image = image_resources[index];
         image.is_atomic |= desc.is_atomic;
@@ -256,6 +257,9 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
         .is_r128 = bool(inst_info.is_r128),
         .needs_native = !normalized_sample,
         .post_op = resource.sharps[0].post_op,
+        .post_op_dw1_mask = resource.sharps[0].post_op == SharpFetchPostOp::BitwiseAndDw1WithImm
+                                ? resource.sharps[0].post_op_data.dw1_mask
+                                : 0u,
     };
 
     auto image = image_res.GetSharp(info);

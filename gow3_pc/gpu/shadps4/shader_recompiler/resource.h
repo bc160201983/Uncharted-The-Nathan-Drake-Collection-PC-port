@@ -61,6 +61,7 @@ enum class SharpFetchPostOp : u8 {
     OffsetByProgramBase,
     // For images,
     ConvertCubeTo2DArray,
+    BitwiseAndDw1WithImm,
     // For samplers
     DisableAnisoIfSingleLod,
     ForceRepeatXyzClamp,
@@ -207,6 +208,7 @@ struct ImageResource {
     u8 constant_mip_index{};
     MipStorageFallbackMode mip_fallback_mode{};
     SharpFetchPostOp post_op{};
+    u32 post_op_dw1_mask{};
 
     constexpr AmdGpu::Image GetSharp(const auto& info) const noexcept {
         AmdGpu::Image image{};
@@ -216,6 +218,10 @@ struct ImageResource {
         if (post_op == SharpFetchPostOp::ConvertCubeTo2DArray) {
             image.type = u64(AmdGpu::ImageType::Color2DArray);
             image.depth = (image.depth + 1) * 6 - 1;
+        } else if (post_op == SharpFetchPostOp::BitwiseAndDw1WithImm) {
+            // gow3 (shadPS4 #5769): a T# dword 1 masked by an immediate, e.g. 0xc3ffffff clears
+            // NUM_FORMAT to read the image as unorm.
+            reinterpret_cast<u32*>(&image)[1] &= post_op_dw1_mask;
         }
         // gow3: garbage T#s (resource table slots holding other data for this draw: Uncharted
         // 2's treasure effects) stop the decoders: reserved tile modes and swizzles, inverted

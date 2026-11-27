@@ -46,12 +46,13 @@ namespace Serialization {
 // 15: gow3 (Supermedo/uncharted_pc #859, FerManjarres): bounded V_MOVREL select windows.
 // 16: shadPS4 #5723/#5724/#5725: S_LSHR_B64, S_BFM_B64, 32-bit shift amounts in scalar 64-bit shifts.
 // 17: shadPS4 #5719: VOP3 V_CVT_F32_UBYTE0..3 typed as Uint32 -> Float32.
-static constexpr u32 ShaderBinaryVersion = 17u; // MUBUF ADDR64 loads (gow3), Mevlock translations
+// 18: shadPS4 #5769: masked T# dword 1 (ImageResource::post_op_dw1_mask).
+static constexpr u32 ShaderBinaryVersion = 18u; // MUBUF ADDR64 loads (gow3), Mevlock translations
 // 14: gow3 21 Dec 2026: BufferResource::has_const_read / has_other_read change InfoPersistent's
 // serialized layout, and the fragment runtime info gains depth_before_shader. Metas of earlier
 // builds are not read (their raw Info layout differs), so the cache recompiles once.
-static constexpr u32 ShaderMetaVersion = 14u;
-static constexpr u32 PipelineKeyVersion = 6u; // gow3: Info layout (BufferResource const-read flags)
+static constexpr u32 ShaderMetaVersion = 15u;
+static constexpr u32 PipelineKeyVersion = 7u; // gow3: Info layout (+ ImageResource post_op_dw1_mask)
 
 /// gow3: the cache name of a shader's SPIR-V. Shaders that gained multi-wave LDS barriers get a
 /// new name, so binaries cached before the fix are not found and only those shaders recompile.
