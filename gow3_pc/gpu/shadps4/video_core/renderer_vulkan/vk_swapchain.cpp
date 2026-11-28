@@ -119,11 +119,28 @@ Swapchain::~Swapchain() {
 }
 
 void Swapchain::Create(u32 width_, u32 height_) {
+    // gow3 (Mevlock 223765c9 C1): a window minimised between the presenter's size check and
+    // the acquire has a 0x0 surface on Windows while the window thread still reports its old
+    // size; a swapchain of that extent is invalid. Keep the old one until the surface has
+    // pixels again (its acquires answer out of date, nothing is shown).
+    if (!headless && swapchain && SurfaceHasNoPixels()) {
+        needs_recreation = true;
+        return;
+    }
     width = width_;
     height = height_;
     needs_recreation = false;
 
     Destroy();
+    // gow3 (Mevlock 223765c9 M5): a lost surface (a display unplugged, an HDMI re-handshake,
+    // a driver reset of the display) is made again for the same window before the swapchain.
+    if (!headless && surface_lost) {
+        surface_lost = false;
+        instance.GetInstance().destroySurfaceKHR(surface);
+        surface = CreateSurface(instance.GetInstance(), window);
+        std::printf("Swapchain: the window's surface was lost; made again\n");
+        std::fflush(stdout);
+    }
     // gow3 1 Nov 2026: the semaphores and fences are new and the image count may have shrunk
     // (frame_index indexed past image_acquired after such a recreate).
     image_index = frame_index = 0;
@@ -200,6 +217,21 @@ void Swapchain::Create(u32 width_, u32 height_) {
     if (needs_hdr.load()) {
         UpdateHdrMetadata(float(Gow3Settings::Get().hdr_peak_nits.load()));
     }
+}
+
+bool Swapchain::SurfaceHasNoPixels() {
+    const auto [result, capabilities] =
+        instance.GetPhysicalDevice().getSurfaceCapabilitiesKHR(surface);
+    if (result == vk::Result::eErrorSurfaceLostKHR) {
+        surface_lost = true; // made again in Create
+        return false;
+    }
+    if (result != vk::Result::eSuccess) {
+        return false; // SetSurfaceProperties reports it
+    }
+    const vk::Extent2D current = capabilities.currentExtent;
+    return current.width != std::numeric_limits<u32>::max() &&
+           (current.width == 0 || current.height == 0);
 }
 
 void Swapchain::Recreate(u32 width_, u32 height_) {
@@ -299,8 +331,12 @@ bool Swapchain::AcquireNextImage() {
     switch (result) {
     case vk::Result::eSuccess:
         break;
-    case vk::Result::eSuboptimalKHR:
     case vk::Result::eErrorSurfaceLostKHR:
+        // gow3 (Mevlock 223765c9 M5): the surface itself is gone; Create makes it again.
+        surface_lost = true;
+        needs_recreation = true;
+        break;
+    case vk::Result::eSuboptimalKHR:
     case vk::Result::eErrorOutOfDateKHR:
     case vk::Result::eErrorUnknown:
         needs_recreation = true;
@@ -368,7 +404,13 @@ bool Swapchain::Present(bool latency_frame, bool generated) {
         set_latency_marker(static_cast<VkDevice>(instance.GetDevice()),
                            static_cast<VkSwapchainKHR>(swapchain), &marker);
     }
-    if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
+    if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR ||
+        result == vk::Result::eErrorSurfaceLostKHR) {
+        if (result == vk::Result::eErrorSurfaceLostKHR) {
+            // gow3 (Mevlock 223765c9 M5): as the acquire treats it: the surface and the
+            // swapchain are made again (it ended the game before).
+            surface_lost = true;
+        }
         needs_recreation = true;
     } else {
         ASSERT_MSG(result == vk::Result::eSuccess, "Swapchain presentation failed: {}",

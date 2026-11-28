@@ -155,6 +155,9 @@ private:
     /// Sets the surface properties according to device capabilities
     void SetSurfaceProperties();
 
+    /// gow3 (Mevlock 223765c9): true when the window is minimised and the surface has no pixels
+    bool SurfaceHasNoPixels();
+
     /// Destroys current swapchain resources
     void Destroy();
 
@@ -201,6 +204,7 @@ private:
     u32 frame_index = 0;
     bool needs_recreation = true;
     bool headless = false;
+    bool surface_lost = false; ///< gow3: made again in Create (Mevlock 223765c9 M5)
     std::atomic<bool> needs_hdr{false};    // The output is an HDR10 swapchain
     std::atomic<bool> supports_hdr{false}; // SC supports HDR output now
     std::chrono::steady_clock::time_point last_hdr_query{};
