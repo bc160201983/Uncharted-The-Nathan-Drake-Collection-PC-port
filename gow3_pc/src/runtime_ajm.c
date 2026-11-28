@@ -396,6 +396,9 @@ static void run_job(Context *ctx, uint32_t id, Job *job) {
     uint32_t frames=0;
     int32_t internal=0;
     if (in_size) for (;;) {
+        /* All the input used, after whole superframes: done, as shadPS4's Ajm leaves it (the next superframe's
+           bytes are not partial input; music jobs reported RESULT_PARTIAL_INPUT nearly every time). */
+        if (!in_size && frames) break;
         if (in->gapless_loop && gapless_end(in)) { gapless_reset(in); in->total_samples=0; }
         if (in->codec==CODEC_AT9 && (in->codec_flags & 1) && in_size>=4 && !memcmp(input,"RIFF",4)) {
             ++riff_jobs;
