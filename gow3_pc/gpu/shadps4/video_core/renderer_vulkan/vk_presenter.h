@@ -150,7 +150,10 @@ public:
 
     VideoCore::Image& RegisterVideoOutSurface(
         const Libraries::VideoOut::BufferAttributeGroup& attribute, VAddr cpu_address) {
-        vo_buffers_addr.emplace_back(cpu_address);
+        {
+            std::scoped_lock lock{vo_buffers_mutex};
+            vo_buffers_addr.emplace_back(cpu_address);
+        }
         auto desc = VideoCore::TextureCache::ImageDesc{attribute, cpu_address};
         const auto image_id = texture_cache.FindImage(desc);
         auto& image = texture_cache.GetImage(image_id);
@@ -254,6 +257,9 @@ private:
     std::atomic<u32> long_frame_waits{0};
     std::condition_variable_any frame_cv;
     std::vector<VAddr> vo_buffers_addr;
+    /// gow3 (backport from Mevlock; Dragon's Crown port cede9d6, saulo benigno, GPL-2.0): the guest
+    /// registers buffers while the GPU thread looks them up (IsVideoOutSurface): a vector growing under a reader.
+    mutable std::mutex vo_buffers_mutex;
 
     /// gow3: the save list's picture of the game (gow3_thumbnail.h): a game frame scaled down into
     /// `image`, copied to the mapped `buffer` and read once that frame's present has finished.
