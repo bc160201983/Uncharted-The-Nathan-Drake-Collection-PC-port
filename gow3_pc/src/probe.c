@@ -1043,6 +1043,50 @@ static int64_t find_unique_code(Segment *segments, uint64_t count, const char *p
     }
     return found;
 }
+/* gow3 (Supermedo/uncharted_pc #906, spartaque12): Naughty Dog's string interner
+ * (corelib/memory) hashes a string and copies it into a 3 MiB arena. A garbage pointer can make
+ * strlen return millions of bytes: the allocator gets OOM and PostAllocate asserts (read of
+ * ffffffffffffffff). Hook the five whole instructions after strlen in U1 1.02 (found by pattern,
+ * not a fixed address):
+ *     test eax,eax ; je skip ; inc eax
+ * and clamp implausible lengths (>1 MiB) to zero before the inc, so the game takes its own
+ * zero-length path. No allocation, no assert; eax (the length used by the hash) stays zero for
+ * the clamped case. The pattern must occur once; other builds are left as they are. */
+static int32_t intern_rel32(uintptr_t from, uintptr_t to) {
+    return (int32_t)((int64_t)(uintptr_t)to - (int64_t)(uintptr_t)from);
+}
+static void patch_intern_string_length(Segment *segments, uint64_t count, uint64_t size) {
+    static const char pattern[] =
+        "4c 89 f7 e8 ?? ?? ?? ?? 85 c0 74 ?? ff c0 48 8d 3d ?? ?? ?? ??";
+    const int64_t found=find_unique_code(segments,count,pattern);
+    if (found<0 || (uint64_t)found+21>size) return;
+    const uint64_t site=(uint64_t)found+8; /* the `test eax,eax` immediately after strlen */
+    unsigned char *f=image+site;
+    int8_t rel;
+    memcpy(&rel,f+3,1); /* je rel8 at site+2 */
+    uintptr_t skip_target=(uintptr_t)(f+4+rel); /* the game's existing no-copy branch */
+    uintptr_t back=(uintptr_t)(f+6);            /* after `inc eax` */
+    unsigned char *t=allocate_near_image(page_size);
+    if (!t) return;
+    memset(t,0xcc,page_size);
+    /* test; je Lskip; cmp eax,1MiB; ja Lclamp; inc eax; jmp back;
+     * Lclamp: xor eax,eax; jmp Lskip; Lskip: jmp skip_target */
+    t[0]=0x85; t[1]=0xc0;
+    t[2]=0x0f; t[3]=0x84; int32_t d=intern_rel32((uintptr_t)(t+8),(uintptr_t)(t+33)); memcpy(t+4,&d,4);
+    t[8]=0x3d; uint32_t max=0x00100000u; memcpy(t+9,&max,4);
+    t[13]=0x0f; t[14]=0x87; d=intern_rel32((uintptr_t)(t+19),(uintptr_t)(t+26)); memcpy(t+15,&d,4);
+    t[19]=0xff; t[20]=0xc0;
+    t[21]=0xe9; d=intern_rel32((uintptr_t)(t+26),back); memcpy(t+22,&d,4);
+    t[26]=0x31; t[27]=0xc0;
+    t[28]=0xe9; d=intern_rel32((uintptr_t)(t+33),(uintptr_t)(t+33)); memcpy(t+29,&d,4);
+    t[33]=0xe9; d=intern_rel32((uintptr_t)(t+38),skip_target); memcpy(t+34,&d,4);
+    protect(t,page_size,5);
+    if (!install_jump(site,5,t)) {
+        puts("Callbacks: U1 string intern length clamp unavailable (stub out of range)");
+        return;
+    }
+    printf("Callbacks: U1 string intern length clamp at %#" PRIx64 "\n",site);
+}
 /* gow3 4 Nov 2026: Uncharted 1 physics above 60 FPS (1.02, EU and US). The rigid-body integrator
  * holds still any body slower than "Sticky Speed" / "Sticky Omega" (0.1, the game's own names; US
  * 0x94c5f4 / 0x94c5f0). A body at rest gains g*dt per step: 0.16 m/s at 60 FPS gets it moving,
@@ -1629,6 +1673,9 @@ int main(int argc, char **argv) {
     }
     if (gpu_enabled) install_mouse_look(segments, ns, size);
     install_u1_physics(segments, ns);
+    /* gow3 (Supermedo/uncharted_pc #906): U1 string interner length clamp; before the red-zone
+     * pass so the hooked function is treated as hooked (left as it is). */
+    patch_intern_string_length(segments, ns, size);
     /* gow3 24 Oct 2026: co-op research console (runtime_coop.c; GOW3_COOP_CMD / GOW3_COOP_BOOT, off by default). */
     { extern void runtime_coop_install(unsigned char *, uint64_t); runtime_coop_install(image, size); }
     runtime_gamesettings_set_image(image, size);
