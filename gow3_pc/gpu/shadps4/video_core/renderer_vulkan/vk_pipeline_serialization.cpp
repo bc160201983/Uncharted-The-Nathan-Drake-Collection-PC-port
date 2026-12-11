@@ -35,7 +35,9 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 11u; // MUBUF ADDR64 loads (gow3)
+// 12: Mevlock's translation fixes (IMAGE_SAMPLE_CD derivatives, V_RCP_LEGACY_F32 sign,
+// V_CVT_PKRTZ_F16_F32 saturation, wave64 ballot halves, permutation binding start).
+static constexpr u32 ShaderBinaryVersion = 12u; // MUBUF ADDR64 loads (gow3), Mevlock translations
 static constexpr u32 ShaderMetaVersion = 13u; // gow3: the hash of the binary it was written with
 /// gow3 21 Oct 2026: metas of earlier builds (no binary hash) still load when their binary was
 /// written together with them (DataBase::WrittenTogether).
