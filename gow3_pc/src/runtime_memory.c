@@ -617,9 +617,9 @@ static ABI int32_t direct_allocate(int64_t low, int64_t high, uint64_t size,
     /* Claimed before the commit: host_commit may drop the lock while the page file grows. */
     blocks[slot] = (Block){start, size, type, 1};
     if (host_commit(start, size)) { blocks[slot].used = 0; write_unlock(); return NO_MEMORY; }
-    *out = (int64_t)start;
     ++allocations; live_bytes += size;
     write_unlock();
+    *out = (int64_t)start; /* guest memory: after unlocking (a GPU-tracked page faults while the GPU thread may wait for this lock) */
     printf("Runtime: direct allocation offset=0x%" PRIx64 ", size=%" PRIu64 " bytes, type=%d\n", start, size, type);
     return 0;
 }
@@ -756,13 +756,15 @@ static ABI int32_t posix_msync(void *address, uint64_t size, int flags) { (void)
 static ABI int32_t reserve_range(void **inout, uint64_t size, int flags, uint64_t alignment) {
     if (!alignment) alignment=PAGE;
     if (!inout || !size || size%PAGE || !valid_alignment(alignment)) return INVALID;
+    /* The guest's address in and out around the lock (as direct_map). */
+    void *where=*inout;
     write_lock();
-    if ((flags & MAP_FIXED_FLAG) && overlaps((uintptr_t)*inout,(uintptr_t)*inout+size,0)) {
+    if ((flags & MAP_FIXED_FLAG) && overlaps((uintptr_t)where,(uintptr_t)where+size,0)) {
         write_unlock(); return NO_MEMORY;
     }
-    int32_t result=place(inout,size,0,flags,alignment,KIND_RESERVED,0,0);
+    int32_t result=place(&where,size,0,flags,alignment,KIND_RESERVED,0,0);
     write_unlock();
-    if (!result) printf("Runtime: reserved virtual range %p, size=%" PRIu64 "\n", *inout, size);
+    if (!result) { *inout=where; printf("Runtime: reserved virtual range %p, size=%" PRIu64 "\n", where, size); }
     return result;
 }
 /* GOW3_FAULT_STATS=1: protection changes that reach the GPU (each one invalidates the range,
@@ -1187,4 +1189,3 @@ void runtime_memory_report(void) {
     printf("Runtime: flexible maps=%zu, in use=%" PRIu64 ", protects=%zu, queries=%zu, regions=%zu\n",
            flexible_maps, flexible_bytes, protects, queries, vma_count);
 }
-
