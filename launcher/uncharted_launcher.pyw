@@ -32,6 +32,7 @@ try:  # launcher/net_lan.py: Uncharted 2 games hosted on this network (Multiplay
 except ImportError:
     net_lan = None
 import updater  # launcher/updater.py: updates from the GitHub releases
+import vendor_dlls as dlls  # launcher/vendor_dlls.py: vendor upscaler DLL downloads/updates
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "launcher" / "assets"
@@ -991,13 +992,14 @@ PRESET_ORDER = ("igpu", "low", "medium", "high", "ultra")
 
 
 def upscaling_options():
-    """FSR 1 and FSR 3.1 always; FSR 4 when its model files are installed, DLSS when its files are
-    beside Uncharted.exe."""
+    """FSR 1 and FSR 3.1 always; FSR 4 when its model files are installed, DLSS when our
+    gow3_dlss.dll bridge is beside Uncharted.exe. The vendor nvngx_dlss.dll is downloaded by the
+    launcher (vendor_dlls.py), so DLSS stays selectable when it is missing and can be installed."""
     options = [("off", "Off"), ("fsr1", "FSR 1"), ("fsr3", "FSR 3.1")]
     if (ROOT / "gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv").is_file():
         options.append(("fsr4", "FSR 4"))
     out = ROOT / "gow3_pc/out"
-    if (out / "gow3_dlss.dll").is_file() and (out / "nvngx_dlss.dll").is_file():
+    if (out / "gow3_dlss.dll").is_file():
         options.append(("dlss", "DLSS"))
     return options
 
@@ -1577,6 +1579,23 @@ class Launcher:
         self.gpu_name = self.config.get("gpu")
         self.recommended = gpu_recommendation(self.gpu_name)
         self.fonts()
+        # Vendor upscaler DLLs (launcher/vendor_dlls.py): loaded/managed beside the runtime.
+        # Local status is read synchronously (file version resources only); online release checks
+        # run later in a worker thread, so the launcher never waits on the network to open.
+        self.dlls = None
+        self.dll_setup_error = None
+        self.dll_results = {}
+        self.dll_busy = None
+        self.dll_busy_state = None
+        self.dll_check_busy = False
+        self.dll_check_result = None
+        self.dll_check_note = None
+        self.dll_warnings = []
+        try:
+            self.dlls = dlls.DllManager(ROOT)
+            self.dll_results = self.dlls.local_results()
+        except Exception as error:
+            self.dll_setup_error = str(error) or error.__class__.__name__
         root.title(f"{APP_TITLE} - Launcher by BilalReloaded")
         root.configure(bg=BG)
         root.resizable(True, True)
@@ -1602,6 +1621,8 @@ class Launcher:
         root.after(3000, lambda: updater.cleanup(ROOT))
         if self.config.get("check_updates", True) and not direct:
             root.after(1500, self.check_updates)
+        if self.dlls is not None and self.config.get("check_updates", True) and not direct:
+            root.after(2500, lambda: self.check_dll_updates(manual=False))
         if not direct:
             self.detect_gpu()
         if direct:
@@ -1678,6 +1699,7 @@ class Launcher:
         self.select_game(self.config.get("game", "u1"), save=False)
         self.show_tab(self.config.get("tab", "setup") if self.config.get("tab") in self.pages else "setup",
                       save=False)
+        self.refresh_dll_ui()
 
     def build_hero(self):
         w, h = self.width, self.px(170)
@@ -1794,6 +1816,8 @@ class Launcher:
         if hasattr(self, "status") and not self.process:
             self.set_status(f"Ready to play {self.current_game()['name']}.")
         self.update_multiplayer_tab()
+        if hasattr(self, "refresh_dll_ui"):
+            self.refresh_dll_ui()
 
     def update_multiplayer_tab(self):
         """The Multiplayer tab shows only while Uncharted 2 is chosen (its net games)."""
@@ -1822,6 +1846,8 @@ class Launcher:
         self.ini_seen = ini_mtime(self.config["game"])
         if controls_from_ini(self.ini, self.game_settings()):
             write_config(self.config)
+        if hasattr(self, "refresh_dll_ui"):
+            self.refresh_dll_ui()
 
     def save_controls(self):
         """The selected game's controls, also into its settings file (the game reads them there)."""
@@ -2176,6 +2202,18 @@ class Launcher:
     def page_display(self):
         page = self.page()
 
+        # Warning for the selected upscaler's missing/outdated DLLs (shown by refresh_dll_ui
+        # directly above the display rows).
+        self.dll_display_frame = tk.Frame(page, bg=PANEL, highlightthickness=1, highlightbackground=GOLD)
+        inner = tk.Frame(self.dll_display_frame, bg=PANEL)
+        inner.pack(fill="x", padx=self.px(12), pady=self.px(8))
+        self.dll_display_label = tk.Label(inner, text="", font=self.f_small, bg=PANEL, fg=GOLD,
+                                          anchor="w", justify="left",
+                                          wraplength=self.width - self.px(220))
+        self.dll_display_label.pack(side="left", fill="x", expand=True)
+        self.dll_display_button = self.gold_button(inner, "UPDATE", self.update_warned_dlls, small=True)
+        self.dll_display_button.pack(side="right", padx=(self.px(10), 0))
+
         # The screen's shape first, then the resolution at that shape.
         def aspect(parent):
             return Segmented(parent, ASPECTS, self.game_settings().get("aspect", "16:9"),
@@ -2225,7 +2263,8 @@ class Launcher:
             "More FPS: the game draws below the resolution and each frame is upscaled to it; the HUD and "
             "menus stay sharp at the resolution. FSR 1 is the lightest and works on any card; FSR 3.1, "
             "FSR 4 and DLSS (NVIDIA RTX cards) also use the previous frames: more detail, and they smooth "
-            "edges themselves. Also in the in-game menu.", upscaling)
+            "edges themselves. DLSS's NVIDIA DLLs are downloaded/updated by the launcher when needed. "
+            "Also in the in-game menu.", upscaling)
 
         # Shown with an upscaler only (refresh_upscale), right under it.
         def upscale(parent):
@@ -2871,6 +2910,42 @@ class Launcher:
                 "Your extracted update 1.02 folder, wherever it is, or the update's .pkg file.")
         section("TROUBLESHOOTING", (("Check for updates", lambda: self.check_updates(manual=True)),
                                     ("Clear shader cache", self.clear_cache), ("Reset all settings", self.reset)))
+        # Vendor upscaler DLLs (launcher/vendor_dlls.json): NVIDIA's DLSS DLLs are downloaded
+        # here instead of being bundled; the other vendors' entries state whether this build
+        # loads DLLs at all (AMD FSR is built in; Streamline and XeSS are not loaded).
+        self.dll_rows = {}
+        self.dll_check_label = None
+        if self.dlls is not None:
+            section("UPSCALER DLLS", (("Check DLL updates", lambda: self.check_dll_updates(manual=True)),),
+                    "Official vendor releases; nothing is bundled.")
+            self.dll_check_label = tk.Label(
+                page, text="", font=self.f_small, bg=BG, fg=MUTED, anchor="w", justify="left",
+                wraplength=self.width - 2 * self.px(40) - self.px(30))
+            self.dll_check_label.pack(side="top", fill="x", pady=(self.px(4), self.px(2)))
+            for component in self.dlls.components():
+                row = tk.Frame(page, bg=BG)
+                row.pack(side="top", fill="x", pady=(self.px(5), 0))
+                text = tk.Frame(row, bg=BG)
+                text.pack(side="left", fill="x", expand=True)
+                tk.Label(text, text=component["title"], font=self.f_body_bold, bg=BG, fg=TEXT,
+                         anchor="w").pack(side="top", fill="x")
+                tk.Label(text, text=component.get("notes", ""), font=self.f_small, bg=BG, fg=DIM,
+                         anchor="w", justify="left",
+                         wraplength=self.width - self.px(300)).pack(side="top", fill="x")
+                status = tk.Label(text, text="", font=self.f_small, bg=BG, fg=TEXT, anchor="w",
+                                  justify="left", wraplength=self.width - self.px(300))
+                status.pack(side="top", fill="x")
+                button = None
+                if component["mode"] == "loaded":
+                    button = self.flat_button(row, "DOWNLOAD",
+                                              lambda cid=component["id"]: self.update_dll(cid))
+                    button.pack(side="right", padx=(self.px(16), 0), anchor="n")
+                self.dll_rows[component["id"]] = {"status": status, "button": button}
+        else:
+            section("UPSCALER DLLS", (), "")
+            tk.Label(page, text=f"Vendor DLL management is unavailable: {self.dll_setup_error}",
+                     font=self.f_small, bg=BG, fg=GOLD, anchor="w", justify="left",
+                     wraplength=self.width - 2 * self.px(40) - self.px(30)).pack(side="top", fill="x")
         # Credits for the anti-aliasing technologies (NVIDIA's DLSS license asks for its attribution).
         tk.Label(page, text=CREDITS, font=self.f_small, bg=BG, fg=DIM, anchor="w", justify="left",
                  wraplength=self.width - 2 * self.px(40) - self.px(30)).pack(side="top", fill="x",
@@ -3120,6 +3195,15 @@ class Launcher:
         self.substatus = tk.Label(left, text="Insert or R3 + L2 in game opens the menu.", font=self.f_small,
                                   bg=PANEL, fg=MUTED, anchor="w")
         self.substatus.pack(side="top", fill="x")
+        # Warning for missing/out-of-date upscaler DLLs, visible from any tab; shown by
+        # refresh_dll_ui and updated by update_warned_dlls.
+        self.dll_footer_frame = tk.Frame(left, bg=PANEL)
+        self.dll_footer_label = tk.Label(self.dll_footer_frame, text="", font=self.f_small, bg=PANEL,
+                                         fg=GOLD, anchor="w")
+        self.dll_footer_label.pack(side="left", fill="x", expand=True)
+        self.dll_footer_button = self.gold_button(self.dll_footer_frame, "UPDATE",
+                                                  self.update_warned_dlls, small=True)
+        self.dll_footer_button.pack(side="right", padx=(self.px(10), 0))
         w, h = self.px(210), self.px(54)
         self.play_button = tk.Canvas(inner, width=w, height=h, bg=PANEL, highlightthickness=0, cursor="hand2")
         self.play_button.pack(side="right")
@@ -3147,6 +3231,291 @@ class Launcher:
         self.status.config(text=text)
         if detail is not None:
             self.substatus.config(text=detail)
+
+    # -- vendor upscaler DLLs (launcher/vendor_dlls.py) --------------------------------------
+
+    def dll_status_text(self, component, result):
+        """One line under a DLL component's description: installed versions and the latest one."""
+        mode = component["mode"]
+        if mode == "builtin":
+            return "Built in: no vendor DLLs are needed or loaded."
+        if mode == "unsupported":
+            return "Not supported by this build: no vendor DLLs are used."
+        if mode == "unused":
+            return "Not used by this build: no vendor DLLs are loaded."
+        status = result.get("status") or {}
+        files = status.get("files") or {}
+        parts = []
+        for name in component["files"]:
+            info = files.get(name) or {}
+            if info.get("exists"):
+                parts.append(f"{name} {info.get('version_text') or 'version unknown'}")
+            else:
+                parts.append(f"{name} missing")
+        installed = "; ".join(parts)
+        latest = status.get("latest_text")
+        origin = status.get("origin")
+        source_note = {"cache": "last online check", "remote": "official release check",
+                       "pinned": "built-in catalog"}.get(origin, "")
+        latest_note = (f"Latest {latest}" + (f" ({source_note})" if source_note else "") + "."
+                       if latest else "")
+        if status.get("missing"):
+            any_present = any((files.get(name) or {}).get("exists") for name in component["files"])
+            if any_present:
+                return f"Not fully installed: {installed}. {latest_note}".strip()
+            return f"Not installed ({', '.join(status.get('missing') or [])}). {latest_note}".strip()
+        if status.get("outdated"):
+            return f"Out of date: {installed}. {latest_note}".strip()
+        if status.get("unknown"):
+            return (f"Installed: {installed}, but the version could not be verified. "
+                    f"{latest_note}").strip()
+        return f"Installed: {installed}. {latest_note}".strip()
+
+    def refresh_dll_ui(self):
+        """Refresh the Advanced DLL rows, the footer/Display warnings and their buttons."""
+        if not hasattr(self, "dll_rows"):
+            return
+        if self.dlls is None:
+            self.dll_warnings = []
+            for name in ("dll_footer_frame", "dll_display_frame"):
+                frame = getattr(self, name, None)
+                if frame is not None and frame.winfo_manager():
+                    frame.pack_forget()
+            return
+        results = self.dll_results or {}
+        for component in self.dlls.components():
+            row = self.dll_rows.get(component["id"])
+            if not row:
+                continue
+            result = results.get(component["id"]) or {}
+            row["status"].config(text=self.dll_status_text(component, result))
+            button = row.get("button")
+            if button is None:
+                continue
+            if self.dll_busy == component["id"]:
+                button.config(text="WORKING...", fg=MUTED)
+            elif self.dll_busy:
+                button.config(text="WAIT...", fg=DIM)
+            elif component["source"]["type"] == "manual_zip":
+                button.config(text="CHOOSE ZIP...", fg=TEXT)
+            else:
+                status = result.get("status") or {}
+                files = status.get("files") or {}
+                any_present = any((files.get(name) or {}).get("exists")
+                                  for name in component["files"])
+                if status.get("missing") and not any_present:
+                    button.config(text=f"DOWNLOAD {status.get('latest_text') or ''}".strip(), fg=GOLD)
+                elif status.get("needs_update"):
+                    button.config(text=f"UPDATE TO {status.get('latest_text') or 'LATEST'}", fg=GOLD)
+                else:
+                    button.config(text="REINSTALL", fg=MUTED)
+        if getattr(self, "dll_check_label", None) is not None:
+            self.dll_check_label.config(
+                text=self.dll_check_note or "Using the built-in catalog. Check online for newer releases.")
+        warnings = self.dlls.warnings(results, upscaling_choice(self.ini),
+                                      self.ini.get("frame_gen", "0") == "1")
+        self.dll_warnings = warnings
+        if warnings:
+            text = warnings[0]["short"]
+            if len(warnings) > 1:
+                text += f" (+{len(warnings) - 1} more in Advanced -> Upscaler DLLs)"
+            button_text = warnings[0]["button_text"]
+            frame = getattr(self, "dll_footer_frame", None)
+            if frame is not None:
+                self.dll_footer_label.config(text=text)
+                self.dll_footer_button.config(text=button_text)
+                if not frame.winfo_manager():
+                    frame.pack(side="top", fill="x", pady=(self.px(5), 0))
+            frame = getattr(self, "dll_display_frame", None)
+            if frame is not None and "aspect" in self.widgets:
+                self.dll_display_label.config(text=text)
+                self.dll_display_button.config(text=button_text)
+                if not frame.winfo_manager():
+                    frame.pack(side="top", fill="x", pady=(0, self.px(10)),
+                               before=self.widgets["aspect"].master)
+        else:
+            for name in ("dll_footer_frame", "dll_display_frame"):
+                frame = getattr(self, name, None)
+                if frame is not None and frame.winfo_manager():
+                    frame.pack_forget()
+
+    def check_dll_updates(self, manual=False):
+        """Check the official release lists in a worker thread; the built-in catalog/cache is
+        used offline and any failure is shown, never raised into the UI."""
+        if self.dlls is None or self.dll_check_busy:
+            return
+        if self.dll_busy:
+            if manual:
+                messagebox.showinfo(APP_TITLE, "Wait for the DLL update to finish.")
+            return
+        self.dll_check_busy = True
+        self.dll_check_result = None
+        if manual:
+            self.dll_check_note = "Checking online for newer releases..."
+            self.refresh_dll_ui()
+            self.set_status("Checking upscaler DLL updates...", "")
+
+        def work():
+            try:
+                result = self.dlls.check(timeout=15)
+            except Exception as error:
+                result = {"_error": str(error) or error.__class__.__name__}
+            self.dll_check_result = result
+
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(200, lambda: self._dll_check_done(manual))
+
+    def _dll_check_done(self, manual):
+        if self.dll_check_result is None:
+            self.root.after(200, lambda: self._dll_check_done(manual))
+            return
+        result = self.dll_check_result
+        self.dll_check_result = None
+        self.dll_check_busy = False
+        if "_error" in result:
+            error = result["_error"]
+            self.dll_check_note = f"Online check failed: {error}. Using the built-in catalog."
+            if manual:
+                self.set_status("Could not check upscaler DLL updates.", error)
+            self.refresh_dll_ui()
+            return
+        self.dll_results = result
+        errors = sorted({item.get("error") for item in result.values() if item.get("error")})
+        if errors:
+            self.dll_check_note = "Online check failed: " + errors[0]
+            if manual:
+                self.set_status("Could not check upscaler DLL updates.", errors[0])
+        else:
+            self.dll_check_note = (f"Checked online at {time.strftime('%H:%M')}: "
+                                   "using the latest official releases.")
+            if manual:
+                self.set_status("Upscaler DLL updates checked.",
+                                "A newer release may be available; see the DLL notice."
+                                if not self.dll_warnings else "See the DLL notice.")
+        self.refresh_dll_ui()
+
+    def update_warned_dlls(self):
+        """The UPDATE/DOWNLOAD button on the warning banner."""
+        if self.dlls is None or self.dll_busy:
+            return
+        warnings = list(getattr(self, "dll_warnings", []))
+        if warnings:
+            self.update_dll(warnings[0]["component_id"])
+
+    def update_dll(self, component_id):
+        """Download (or choose a manual zip for) one vendor DLL component, in a worker thread."""
+        if self.dlls is None or self.dll_busy:
+            return
+        try:
+            component = self.dlls.component(component_id)
+        except Exception:
+            return
+        if component["mode"] != "loaded":
+            messagebox.showinfo(APP_TITLE, f"{component['title']}: "
+                                f"{component.get('notes', 'Not used by this build.')}")
+            return
+        if self.process:
+            messagebox.showinfo(APP_TITLE, "Close the game first: the upscaler DLLs are in use while "
+                                           "the game is running.")
+            return
+        result = (self.dll_results or {}).get(component_id) or {}
+        candidate = result.get("candidate")
+        archive = None
+        if component["source"]["type"] == "manual_zip":
+            from tkinter import filedialog
+            archive = filedialog.askopenfilename(
+                title=f"Choose the official {component['title']} zip", parent=self.root,
+                filetypes=[("Zip archive", "*.zip"), ("All files", "*.*")])
+            if not archive:
+                return
+        else:
+            if candidate is None:
+                try:
+                    candidate = self.dlls.pinned_candidate(component_id)
+                except Exception as error:
+                    messagebox.showerror(APP_TITLE, f"No download source is available for "
+                                           f"{component['title']}:\n\n{error}")
+                    return
+            if candidate is None:
+                messagebox.showerror(APP_TITLE, f"No download source is available for "
+                                       f"{component['title']}.")
+                return
+            version = dlls.version_text(candidate["version"])
+            size = candidate.get("size")
+            if not size and candidate.get("kind") == "files":
+                sizes = [spec.get("size") for spec in (candidate.get("files") or {}).values()]
+                if sizes and all(isinstance(item, int) and item > 0 for item in sizes):
+                    size = sum(sizes)
+            size_note = f" ({size / 1e6:.0f} MB)" if size else ""
+            source = ("NVIDIA's official DLSS SDK repository" if component_id == "nvidia_dlss"
+                      else "the official release")
+            question = (f"Download {component['title']} {version}{size_note} from {source}?\n\n"
+                        f"Files: {', '.join(component['files'])}\n"
+                        f"Destination: {self.dlls.out_dir}\n\n"
+                        "The existing DLLs are replaced only after verification. Close the game first.")
+            if not messagebox.askyesno(APP_TITLE, question):
+                return
+        state = {"progress": (0, 0), "done": False, "error": None, "result": None}
+        self.dll_busy = component_id
+        self.dll_busy_state = state
+
+        def progress(done, total):
+            state["progress"] = (done, total)
+
+        def work():
+            try:
+                if archive:
+                    state["result"] = self.dlls.install_zip(component_id, archive, progress=progress)
+                else:
+                    state["result"] = self.dlls.install(component_id, candidate=candidate,
+                                                        progress=progress)
+            except Exception as error:
+                state["error"] = str(error) or error.__class__.__name__
+            finally:
+                state["done"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(150, lambda: self._dll_update_poll(component_id, state))
+        self.refresh_dll_ui()
+
+    def _dll_update_poll(self, component_id, state):
+        title = component_id
+        if self.dlls is not None:
+            try:
+                title = self.dlls.component(component_id)["title"]
+            except Exception:
+                pass
+        if not state["done"]:
+            done, total = state["progress"]
+            amount = (f"{100 * done / total:.0f}%" if total
+                      else (f"{done / 1e6:.0f} MB" if done else ""))
+            self.set_status(f"Downloading {title}... {amount}".strip(), "Keep the launcher open.")
+            button = (self.dll_rows.get(component_id) or {}).get("button")
+            if button is not None:
+                button.config(text=f"WORKING... {amount}".strip(), fg=MUTED)
+            self.root.after(150, lambda: self._dll_update_poll(component_id, state))
+            return
+        self.dll_busy = None
+        self.dll_busy_state = None
+        result = state.get("result") or {}
+        if state.get("error"):
+            self.set_status(f"Updating {title} failed.", "The installed DLLs are unchanged.")
+            messagebox.showerror(APP_TITLE, f"The DLLs were not updated:\n\n{state['error']}")
+        else:
+            version = result.get("version") or "?"
+            self.set_status(f"{title} updated to {version}.",
+                            "The new DLLs are used from the next game start.")
+            if self.dlls is not None:
+                try:
+                    self.dll_results = self.dlls.local_results()
+                except Exception as error:
+                    self.dll_check_note = f"Could not refresh the DLL status: {error}"
+            if result.get("warning"):
+                messagebox.showwarning(APP_TITLE, result["warning"])
+            else:
+                messagebox.showinfo(APP_TITLE, f"{title} is now {version}.\n\nThe new DLLs are used "
+                                               "from the next game start.")
+        self.refresh_dll_ui()
 
     # -- updates (launcher/updater.py) ------------------------------------------------------
 
@@ -3261,6 +3630,8 @@ class Launcher:
             self.update_fps_note()
         if key in ("upscaler", "fsr1"):
             self.refresh_render_size()
+        if hasattr(self, "refresh_dll_ui"):
+            self.refresh_dll_ui()
 
     def change_upscaling(self, value):
         """An upscaler: a temporal one takes the runtime's anti-aliasing setting (TAA is kept for
@@ -3334,6 +3705,8 @@ class Launcher:
         self.upscale_note.config(
             text=f"Draws {render.replace('x', ' × ')}, upscaled to {output.replace('x', ' × ')}"
             if output else "")
+        if hasattr(self, "refresh_dll_ui"):
+            self.refresh_dll_ui()
 
     def change_game_setting(self, key, value):
         self.game_settings()[key] = value

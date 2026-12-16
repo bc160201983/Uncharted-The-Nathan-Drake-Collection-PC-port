@@ -1,0 +1,141 @@
+{
+  "schema": 1,
+  "installed_dir": "gow3_pc/out",
+  "components": [
+    {
+      "id": "nvidia_dlss",
+      "title": "NVIDIA DLSS and Frame Generation",
+      "mode": "loaded",
+      "files": [
+        "nvngx_dlss.dll",
+        "nvngx_dlssg.dll"
+      ],
+      "roles": {
+        "dlss": [
+          "nvngx_dlss.dll"
+        ],
+        "frame_gen": [
+          "nvngx_dlss.dll",
+          "nvngx_dlssg.dll"
+        ]
+      },
+      "notes": "Loaded by the port beside gow3_dlss.dll: nvngx_dlss.dll for DLSS/DLAA, nvngx_dlssg.dll for DLSS Frame Generation. Both come from NVIDIA's official DLSS SDK files on github.com/NVIDIA/DLSS.",
+      "source": {
+        "type": "github_tag_files",
+        "repo": "NVIDIA/DLSS",
+        "tag_pattern": "^v(?P<version>\\d+(?:\\.\\d+){1,3})$",
+        "paths": {
+          "nvngx_dlss.dll": "lib/Windows_x86_64/rel/nvngx_dlss.dll",
+          "nvngx_dlssg.dll": "lib/Windows_x86_64/rel/nvngx_dlssg.dll"
+        },
+        "url_template": "https://raw.githubusercontent.com/{repo}/{tag}/{path}",
+        "verify_file_version": true
+      },
+      "release": {
+        "version": "310.9.16",
+        "tag": "v310.9.16",
+        "files": {
+          "nvngx_dlss.dll": {
+            "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll",
+            "size": 58956912,
+            "sha256": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"
+          },
+          "nvngx_dlssg.dll": {
+            "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlssg.dll",
+            "size": 7506544,
+            "sha256": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"
+          }
+        }
+      }
+    },
+    {
+      "id": "nvidia_streamline",
+      "title": "NVIDIA Streamline",
+      "mode": "unused",
+      "files": [
+        "sl.interposer.dll",
+        "sl.common.dll",
+        "sl.dlss.dll",
+        "sl.dlss_g.dll"
+      ],
+      "roles": {},
+      "notes": "Not used by this build: the port loads NVIDIA NGX directly through gow3_dlss.dll, not NVIDIA Streamline's sl.* DLLs. Listed so the official Streamline package can be wired in if a future build uses it.",
+      "source": {
+        "type": "github_release_zip",
+        "repo": "NVIDIA-RTX/Streamline",
+        "tag_pattern": "^v(?P<version>\\d+(?:\\.\\d+){1,3})$",
+        "asset_pattern": "^streamline-sdk-v?(?P<version>\\d+(?:\\.\\d+){1,3})\\.zip$",
+        "members": {
+          "sl.interposer.dll": "sl.interposer.dll",
+          "sl.common.dll": "sl.common.dll",
+          "sl.dlss.dll": "sl.dlss.dll",
+          "sl.dlss_g.dll": "sl.dlss_g.dll"
+        }
+      },
+      "release": {
+        "version": "2.14.16",
+        "tag": "v2.14.16",
+        "url": "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+        "size": 276016170,
+        "sha256": "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b"
+      }
+    },
+    {
+      "id": "amd_fsr",
+      "title": "AMD FSR / FidelityFX",
+      "mode": "builtin",
+      "files": [
+        "amd_fidelityfx_loader_dx12.dll",
+        "amd_fidelityfx_upscaler_dx12.dll",
+        "amd_fidelityfx_framegeneration_dx12.dll"
+      ],
+      "roles": {},
+      "notes": "No AMD DLLs are needed: FSR 1, FSR 3.1, FSR 4 and FSR 4.1.1 are compiled into the runtime (the FSR 4 models ship as SPIR-V assets) and AMD's FidelityFX DLLs are not loaded. Official AMD SDK names are listed only so a future DLL-based build can be added to this manifest; installable from AMD's FidelityFX SDK prebuilt zip when one is needed.",
+      "source": {
+        "type": "manual_zip",
+        "members": {
+          "amd_fidelityfx_loader_dx12.dll": "amd_fidelityfx_loader_dx12.dll",
+          "amd_fidelityfx_upscaler_dx12.dll": "amd_fidelityfx_upscaler_dx12.dll",
+          "amd_fidelityfx_framegeneration_dx12.dll": "amd_fidelityfx_framegeneration_dx12.dll"
+        }
+      },
+      "release": {
+        "version": "2.3.0",
+        "tag": "v2.3.0",
+        "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/download/v2.3.0/FidelityFX-Samples-v2.3.0-prebuilt.zip",
+        "size": 127451548,
+        "sha256": "f90890b9323bb2f4f2404ac4cdc9395e8495ecdac6f7aa0bcdf1ad1848422273"
+      }
+    },
+    {
+      "id": "intel_xess",
+      "title": "Intel XeSS",
+      "mode": "loaded",
+      "files": [
+        "libxess.dll"
+      ],
+      "roles": {
+        "xess": [
+          "libxess.dll"
+        ]
+      },
+      "notes": "Loaded by the port for Intel XeSS Super Resolution (Vulkan). XeSS Frame Generation and XeLL are DirectX 12-only in Intel's SDK and are not loaded by this Vulkan renderer; only libxess.dll is installed from Intel's official XeSS SDK release.",
+      "source": {
+        "type": "github_release_zip",
+        "repo": "intel/xess",
+        "tag_pattern": "^v(?P<version>\\d+(?:\\.\\d+){1,3})$",
+        "asset_pattern": "^XeSS_SDK_(?P<version>\\d+(?:\\.\\d+){1,3})\\.zip$",
+        "members": {
+          "libxess.dll": "libxess.dll"
+        }
+      },
+      "release": {
+        "version": "3.0.2",
+        "tag": "v3.0.2",
+        "url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+        "size": 76839749,
+        "sha256": "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990"
+      }
+    }
+  ]
+}
