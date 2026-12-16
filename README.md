@@ -142,8 +142,11 @@ controller buttons).
    compiles shaders: expect a slow first load and some stutter until the cache has filled.
 
 **Requirements:** Windows 10/11 64-bit, a GPU with Vulkan 1.3 and a current driver (NVIDIA, AMD,
-Intel), 16 GB RAM recommended, a 4-core CPU or better. Saves, logs and settings stay in the
-`analysis` folder next to the launcher.
+Intel), 16 GB RAM recommended, a 4-core CPU or better. Saves, logs and each game's settings stay in
+the `analysis` folder next to the launcher; the launcher's own options (presets, cheats, language)
+are in `%APPDATA%\Uncharted Launcher\launcher.json`. **Portable install:** create an empty
+`analysis\uncharted-user\launcher.json` (containing `{}`) and the launcher keeps its options there
+instead, so the folder takes them to another PC, a front-end or a Steam shortcut.
 
 **Updates** (from version 0.1.1): the launcher checks the releases when it starts and shows
 **UPDATE TO x.y.z** when there is a newer one. It downloads the package, checks its SHA-256 against
