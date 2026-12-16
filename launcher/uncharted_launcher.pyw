@@ -41,6 +41,10 @@ USER_DIR = ROOT / "analysis" / "uncharted-user"
 INI_FILE = USER_DIR / "probe.ini"
 RUN_SCRIPT = ROOT / "tools" / "probe_uncharted.py"
 PREFIX_CONFIG_FILE = Path(os.environ.get("APPDATA", Path.home())) / "Uncharted Launcher" / "launcher.json"
+# Portable install: a launcher.json in analysis\uncharted-user (beside the saves and the per-game
+# settings, which updates keep) is the only settings file the launcher reads and writes, so the
+# folder carries its options to another PC, a front-end or a Steam shortcut. Without it: %APPDATA%.
+PORTABLE_CONFIG_FILE = USER_DIR / "launcher.json"
 # Uncharted 2's net games for the Multiplayer page (the co-op research's *net-games* table).
 NET_GAMES_FILE = ROOT / "launcher" / "net_games.json"
 
@@ -142,7 +146,8 @@ def shared_config_file():
     return Path(folder) / "uncharted-launcher" / "launcher.json" if folder else None
 
 
-CONFIG_FILE = (WINE and shared_config_file()) or PREFIX_CONFIG_FILE
+CONFIG_FILE = (PORTABLE_CONFIG_FILE if PORTABLE_CONFIG_FILE.is_file()
+               else (WINE and shared_config_file()) or PREFIX_CONFIG_FILE)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 APP_TITLE = "Uncharted: The Nathan Drake Collection"
 # Credits shown on the Advanced page: the anti-aliasing technologies.
@@ -1250,9 +1255,10 @@ def load_config_file(path):
 def read_config():
     config = dict(LAUNCHER_DEFAULTS)
     stored = load_config_file(CONFIG_FILE)
-    if CONFIG_FILE != PREFIX_CONFIG_FILE:
+    if CONFIG_FILE not in (PREFIX_CONFIG_FILE, PORTABLE_CONFIG_FILE):
         # Under Wine the shared file wins; what it lacks comes from this prefix's own file (the place
-        # earlier versions used), game by game. That file is left as it is.
+        # earlier versions used), game by game. That file is left as it is. A portable install reads
+        # only its own file.
         older = load_config_file(PREFIX_CONFIG_FILE)
         if older:
             games = {}
