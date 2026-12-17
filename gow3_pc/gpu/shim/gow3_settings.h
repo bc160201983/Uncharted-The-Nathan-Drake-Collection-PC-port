@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,25 @@ enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, Upsca
 /// FSR 4 v07 or FSR 4.1.1: the same inputs, settings and placement in the frame.
 inline bool IsFsr4(int upscaler) {
     return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr411;
+}
+/// Whether the menu's anti-aliasing sharpening applies to this upscaler (TAA and Off have none).
+inline bool UpscalerSharpens(int upscaler) {
+    return upscaler == UpscalerFsr3 || IsFsr4(upscaler) || upscaler == UpscalerDlss ||
+           upscaler == UpscalerXess;
+}
+/// A library file name accepted for xess_dll: libxess.dll or a versioned side-by-side copy
+/// libxess-<version>.dll. No paths, no other DLLs (libxess_fg.dll etc.), at most 80 characters.
+inline bool IsXessDllName(std::string_view name) {
+    if (name.size() > 80 || name.find('/') != std::string_view::npos ||
+        name.find('\\') != std::string_view::npos || name.find("..") != std::string_view::npos) {
+        return false;
+    }
+    if (name == "libxess.dll") return true;
+    return name.starts_with("libxess-") && name.ends_with(".dll") && name.size() > 12;
+}
+/// A versioned side-by-side XeSS runtime name (libxess-<version>.dll).
+inline bool IsVersionedXessDllName(std::string_view name) {
+    return IsXessDllName(name) && name != "libxess.dll";
 }
 enum Preset : int { NativeAA = 0, Quality, Balanced, Performance, UltraPerformance, PresetCount };
 enum DebugView : int { DebugNone = 0, DebugReactive = 1, DebugMotion = 2, DebugViewCount };

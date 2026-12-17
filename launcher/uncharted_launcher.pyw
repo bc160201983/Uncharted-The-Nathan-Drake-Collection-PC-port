@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Uncharted: The Nathan Drake Collection - launcher (Windows, Tkinter + Pillow).
 
 Pick a game, set display and performance options (presets for low-end and high-end PCs) and play.
@@ -994,17 +994,27 @@ PRESET_ORDER = ("igpu", "low", "medium", "high", "ultra")
 
 def upscaling_options():
     """FSR 1 and FSR 3.1 always; FSR 4 when its model files are installed, DLSS when its files are
-    beside Uncharted.exe, Intel XeSS always (its optional libxess.dll can be downloaded)."""
+    beside Uncharted.exe, Intel XeSS always (without its optional libxess.dll the runtime falls
+    back to FSR 3.1)."""
     options = [("off", "Off"), ("fsr1", "FSR 1"), ("fsr3", "FSR 3.1")]
     if (ROOT / "gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv").is_file():
         options.append(("fsr4", "FSR 4"))
     out = ROOT / "gow3_pc/out"
     if (out / "gow3_dlss.dll").is_file() and (out / "nvngx_dlss.dll").is_file():
         options.append(("dlss", "DLSS"))
-    # XeSS runs on any Vulkan GPU libxess.dll supports; offer it before the optional runtime
-    # is downloaded so it can be selected and fetched by the launcher's DLL updater.
+    # XeSS is offered before the optional runtime is installed: without libxess.dll (or the
+    # selected libxess-<version>.dll) the runtime reports why and falls back to FSR 3.1.
     options.append(("xess", "XeSS"))
     return options
+
+
+def xess_version_key(name):
+    """Sort key for libxess-<version>.dll names: dotted numbers, not filenames (2.9 < 2.10)."""
+    stem = name[len("libxess-"):-len(".dll")]
+    try:
+        return (tuple(int(part) for part in stem.split(".")), name)
+    except ValueError:
+        return ((), name)
 
 
 def xess_dll_files():
@@ -1015,16 +1025,14 @@ def xess_dll_files():
     try:
         if (out / "libxess.dll").is_file():
             files.append("libxess.dll")
-        for path in sorted(out.glob("libxess-*.dll"), reverse=True):
+        versioned = []
+        for path in out.glob("libxess-*.dll"):
             if path.is_file() and path.name.lower().endswith(".dll"):
-                files.append(path.name)
+                versioned.append(path.name)
+        files.extend(sorted(versioned, key=xess_version_key, reverse=True))
     except OSError:
         pass
     return files
-
-
-def xess_installed():
-    return bool(xess_dll_files())
 
 
 def xess_version_options():

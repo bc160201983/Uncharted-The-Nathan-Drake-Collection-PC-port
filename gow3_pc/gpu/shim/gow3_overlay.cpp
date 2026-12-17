@@ -442,17 +442,26 @@ void ImageTab() {
                       "DLAA and XeSS keep more detail. Costs a little GPU time.");
             if (s.upscaler == Gow3Settings::UpscalerXess) {
                 // XeSS runtime/model version: each official SDK version ships its own XeSS model.
-                const auto installed = Vulkan::Xess::InstalledDlls();
-                std::vector<std::string> xess_labels;
-                xess_labels.reserve(installed.size());
-                for (const auto& choice : installed) {
-                    xess_labels.push_back(choice.label);
-                }
-                std::vector<const char*> xess_label_ptrs;
-                xess_label_ptrs.reserve(xess_labels.size());
-                for (const auto& label : xess_labels) {
-                    xess_label_ptrs.push_back(label.c_str());
-                }
+                // InstalledDlls scans the executable directory: cache it and its UI labels once.
+                struct XessVersions {
+                    std::vector<Vulkan::Xess::DllChoice> choices;
+                    std::vector<std::string> labels;
+                    std::vector<const char*> label_ptrs;
+                };
+                static const XessVersions xess_versions = [] {
+                    XessVersions list;
+                    list.choices = Vulkan::Xess::InstalledDlls();
+                    list.labels.reserve(list.choices.size());
+                    for (const auto& choice : list.choices) {
+                        list.labels.push_back(choice.label);
+                    }
+                    list.label_ptrs.reserve(list.labels.size());
+                    for (const auto& label : list.labels) {
+                        list.label_ptrs.push_back(label.c_str());
+                    }
+                    return list;
+                }();
+                const auto& installed = xess_versions.choices;
                 int current = 0;
                 bool found = false;
                 for (int i = 0; i < int(installed.size()); ++i) {
@@ -462,9 +471,9 @@ void ImageTab() {
                     }
                 }
                 Row("XeSS version");
-                if (ImGui::BeginCombo("##value", xess_label_ptrs[current])) {
+                if (ImGui::BeginCombo("##value", xess_versions.label_ptrs[current])) {
                     for (int i = 0; i < int(installed.size()); ++i) {
-                        if (ImGui::Selectable(xess_label_ptrs[i], i == current)) {
+                        if (ImGui::Selectable(xess_versions.label_ptrs[i], i == current)) {
                             s.xess_dll = installed[i].file;
                             dirty = true;
                         }
@@ -480,12 +489,10 @@ void ImageTab() {
                 }
             }
             const int upscaler = s.upscaler;
-            const bool sharpens = upscaler == Gow3Settings::UpscalerFsr3 ||
-                                  Gow3Settings::IsFsr4(upscaler) ||
-                                  upscaler == Gow3Settings::UpscalerDlss;
+            const bool sharpens = Gow3Settings::UpscalerSharpens(upscaler);
             ImGui::BeginDisabled(!sharpens);
             CheckRow("Anti-aliasing sharpening", s.sharpen,
-                     "Sharpens the anti-aliased image (FSR and DLAA; TAA and XeSS have none).");
+                     "Sharpens the anti-aliased image (FSR, DLAA and XeSS; TAA has none).");
             ImGui::BeginDisabled(!s.sharpen);
             Row("Anti-aliasing sharpness");
             int sharpness = int(std::lround(s.sharpness.load() * 100.0f));

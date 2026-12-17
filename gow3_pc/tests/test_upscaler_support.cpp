@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 #include "gow3_settings.h"
 
 int main() {
@@ -16,6 +17,21 @@ int main() {
     SetTestEnv("GOW3_UPSCALE_PRESET", nullptr);
     SetTestEnv("GOW3_RENDER_RES", nullptr);
     auto& s = Get();
+    // Anti-aliasing sharpening applies to every temporal provider except TAA/Off, XeSS included.
+    assert(!UpscalerSharpens(UpscalerOff));
+    assert(!UpscalerSharpens(UpscalerTaa));
+    assert(UpscalerSharpens(UpscalerFsr3));
+    assert(UpscalerSharpens(UpscalerFsr4));
+    assert(UpscalerSharpens(UpscalerFsr411));
+    assert(UpscalerSharpens(UpscalerDlss));
+    assert(UpscalerSharpens(UpscalerXess));
+    // Shared XeSS DLL name validation (settings and loader agree on the accepted names and limit).
+    assert(IsXessDllName("libxess.dll") && IsXessDllName("libxess-3.0.2.dll"));
+    assert(IsVersionedXessDllName("libxess-3.0.2.dll") && !IsVersionedXessDllName("libxess.dll"));
+    assert(!IsXessDllName("libxess_fg.dll") && !IsXessDllName("../evil.dll") &&
+           !IsXessDllName("sub/libxess-3.0.2.dll"));
+    const std::string too_long = "libxess-" + std::string(70, '1') + ".dll";
+    assert(too_long.size() > 80 && !IsXessDllName(too_long) && !IsVersionedXessDllName(too_long));
     s.upscaler = UpscalerTaa;
     s.preset = Performance;
     assert(RenderPreset() == NativeAA && s.preset == Performance);

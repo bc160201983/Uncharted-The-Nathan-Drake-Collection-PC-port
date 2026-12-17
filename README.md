@@ -76,6 +76,8 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
   several official versions can be installed as `libxess-<version>.dll` and selected in the
   XeSS version picker in the launcher and in-game Image tab, each carrying its own XeSS model
   (`tools/fetch_aa_files.sh xess` downloads an official SDK version with a pinned SHA-256).
+  XeSS is listed in the launcher and in-game pickers before the runtime is installed; without a
+  usable `libxess.dll` the log reports why and the game falls back to FSR 3.1 at start.
   `GOW3_XESS=0` disables XeSS; `GOW3_XESS_DLL=<file>` overrides the selected DLL for a run.
   XeSS Frame Generation and XeLL are DirectX 12-only in the public XeSS SDK and are therefore
   not available in this Vulkan renderer. Upscaling

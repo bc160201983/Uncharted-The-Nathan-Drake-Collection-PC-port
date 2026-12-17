@@ -27,18 +27,6 @@ float Clamp(float v, float lo, float hi) {
     return std::clamp(v, lo, hi);
 }
 
-/// A library file name accepted for xess_dll: empty/Default, libxess.dll, or a versioned
-/// side-by-side copy named libxess-<version>.dll. No paths, no other DLLs (libxess_fg.dll etc.).
-bool ValidXessDll(std::string_view name) {
-    if (name.empty() || name == "default") return true;
-    if (name.size() > 80 || name.find('/') != std::string_view::npos ||
-        name.find('\\') != std::string_view::npos || name.find("..") != std::string_view::npos) {
-        return false;
-    }
-    if (name == "libxess.dll") return true;
-    return name.starts_with("libxess-") && name.ends_with(".dll") && name.size() > 12;
-}
-
 void Set(Values& v, const std::string& key, const std::string& value) {
     const float f = float(std::atof(value.c_str()));
     const int i = std::atoi(value.c_str());
@@ -203,8 +191,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "fsr4_invert_jitter") {
         v.fsr4_invert_jitter = i != 0;
     } else if (key == "xess_dll") {
-        if (ValidXessDll(value)) {
-            v.xess_dll = value == "default" ? "" : value;
+        if (value.empty() || value == "default") {
+            v.xess_dll.clear();
+        } else if (IsXessDllName(value)) {
+            v.xess_dll = value;
         }
     } else if (key == "live_resolution") {
         v.live_resolution = value == "auto" ? -1 : std::clamp(i, 0, 1);

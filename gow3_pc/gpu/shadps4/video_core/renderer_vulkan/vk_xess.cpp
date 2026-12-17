@@ -28,11 +28,35 @@ namespace {
 #ifdef _WIN32
 constexpr wchar_t LibraryName[] = L"libxess.dll";
 
-bool VersionedLibraryName(std::string_view name) {
-    return name.size() > 12 && name.starts_with("libxess-") && name.ends_with(".dll") &&
-           name.find('/') == std::string_view::npos &&
-           name.find('\\') == std::string_view::npos &&
-           name.find("..") == std::string_view::npos;
+/// Dotted version numbers from a versioned runtime file name, for numeric ordering of the picker.
+std::vector<unsigned> VersionParts(std::string_view name) {
+    if (!Gow3Settings::IsVersionedXessDllName(name)) {
+        return {};
+    }
+    std::string_view version = name;
+    version.remove_prefix(std::string_view{"libxess-"}.size());
+    version.remove_suffix(std::string_view{".dll"}.size());
+    std::vector<unsigned> parts;
+    while (!version.empty()) {
+        const size_t dot = version.find('.');
+        const std::string_view part = version.substr(0, dot);
+        if (part.empty() || part.size() > 9) {
+            return {};
+        }
+        unsigned value = 0;
+        for (const char c : part) {
+            if (c < '0' || c > '9') {
+                return {};
+            }
+            value = value * 10 + unsigned(c - '0');
+        }
+        parts.push_back(value);
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        version.remove_prefix(dot + 1);
+    }
+    return parts;
 }
 
 std::wstring Widen(std::string_view text) {
@@ -133,7 +157,7 @@ Xess::Xess() : impl{std::make_unique<Impl>()} {
     }
     std::filesystem::path library_path = directory / LibraryName;
     if (!selected.empty()) {
-        const bool valid = selected == "libxess.dll" || VersionedLibraryName(selected);
+        const bool valid = Gow3Settings::IsXessDllName(selected);
         const auto candidate = directory / Widen(selected);
         std::error_code error;
         if (valid && std::filesystem::is_regular_file(candidate, error)) {
@@ -427,13 +451,18 @@ std::vector<Xess::DllChoice> Xess::InstalledDlls() {
             continue;
         }
         const std::string name = entry.path().filename().string();
-        if (!VersionedLibraryName(name)) {
+        if (!Gow3Settings::IsVersionedXessDllName(name)) {
             continue;
         }
         const std::string version = name.substr(8, name.size() - 8 - 4);
         choices.push_back({name, "XeSS " + version});
     }
     std::sort(choices.begin() + 1, choices.end(), [](const DllChoice& a, const DllChoice& b) {
+        const auto a_parts = VersionParts(a.file);
+        const auto b_parts = VersionParts(b.file);
+        if (a_parts != b_parts) {
+            return a_parts > b_parts;
+        }
         return a.file > b.file;
     });
 #endif

@@ -90,6 +90,26 @@ int main(int argc, char** argv) {
     }
     assert(listed);
 
+    // InstalledDlls orders side-by-side runtimes by parsed version numbers, not file names:
+    // 3.9.9 > 2.10.0 > 2.9.0 (lexicographic names would put 2.9.0 before 2.10.0).
+    const auto older = out / "libxess-2.9.0.dll";
+    const auto newer = out / "libxess-2.10.0.dll";
+    for (const auto& path : {older, newer}) {
+        FILE* file = std::fopen(path.string().c_str(), "wb");
+        assert(file);
+        std::fclose(file);
+    }
+    const auto sorted = Vulkan::Xess::InstalledDlls();
+    int fake_at = -1, newer_at = -1, older_at = -1;
+    for (int i = 0; i < int(sorted.size()); ++i) {
+        if (sorted[i].file == "libxess-3.9.9.dll") fake_at = i;
+        if (sorted[i].file == "libxess-2.10.0.dll") newer_at = i;
+        if (sorted[i].file == "libxess-2.9.0.dll") older_at = i;
+    }
+    assert(fake_at > 0 && newer_at > fake_at && older_at > newer_at);
+    std::filesystem::remove(older);
+    std::filesystem::remove(newer);
+
     using Vulkan::Xess;
     assert(Xess::QualityForScale(1.0f) == XESS_QUALITY_SETTING_AA);
     assert(Xess::QualityForScale(1.5f) == XESS_QUALITY_SETTING_ULTRA_QUALITY);
