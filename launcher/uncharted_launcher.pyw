@@ -3163,12 +3163,15 @@ class Launcher:
                                   bg=PANEL, fg=MUTED, anchor="w")
         self.substatus.pack(side="top", fill="x")
         # Warning for missing/out-of-date upscaler DLLs, visible from any tab; shown by
-        # refresh_dll_ui and updated by update_warned_dlls. Its action button sits with the
-        # footer's right-side actions beside PLAY so both share the same vertical center.
+        # refresh_dll_ui and updated by update_warned_dlls. Its action button sits directly
+        # beside the warning label so it is clear which notice it belongs to.
         self.dll_footer_frame = tk.Frame(left, bg=PANEL)
         self.dll_footer_label = tk.Label(self.dll_footer_frame, text="", font=self.f_small, bg=PANEL,
                                          fg=GOLD, anchor="w")
-        self.dll_footer_label.pack(side="left", fill="x", expand=True)
+        self.dll_footer_label.pack(side="left")
+        self.dll_footer_button = self.gold_button(self.dll_footer_frame, "UPDATE",
+                                                  self.update_warned_dlls, small=True)
+        self.dll_footer_button.pack(side="left", padx=(self.px(10), 0))
         w, h = self.px(210), self.px(54)
         actions = tk.Frame(inner, bg=PANEL)
         actions.pack(side="right")
@@ -3178,8 +3181,6 @@ class Launcher:
         self.play_button.bind("<Enter>", lambda e: self.draw_play(hover=True))
         self.play_button.bind("<Leave>", lambda e: self.draw_play())
         self.draw_play()
-        self.dll_footer_button = self.gold_button(actions, "UPDATE", self.update_warned_dlls, small=True)
-        # Packed by refresh_dll_ui only while a DLL warning is shown: left of PLAY with a gap.
         self.update_button = tk.Label(inner, text="UPDATE", font=self.f_body_bold, bg=PANEL_HI, fg=GOLD,
                                       padx=self.px(16), pady=self.px(10), cursor="hand2",
                                       highlightthickness=1, highlightbackground=GOLD)
@@ -3211,8 +3212,6 @@ class Launcher:
             self.dll_warnings = []
             if self.dll_footer_frame.winfo_manager():
                 self.dll_footer_frame.pack_forget()
-            if self.dll_footer_button.winfo_manager():
-                self.dll_footer_button.pack_forget()
             return
         results = self.dll_results or {}
         if getattr(self, "dll_check_label", None) is not None:
@@ -3229,12 +3228,8 @@ class Launcher:
                                           else warnings[0]["button_text"])
             if not self.dll_footer_frame.winfo_manager():
                 self.dll_footer_frame.pack(side="top", fill="x", pady=(self.px(5), 0))
-            if not self.dll_footer_button.winfo_manager():
-                self.dll_footer_button.pack(side="right", padx=(0, self.px(14)))
         elif self.dll_footer_frame.winfo_manager():
             self.dll_footer_frame.pack_forget()
-        if not warnings and self.dll_footer_button.winfo_manager():
-            self.dll_footer_button.pack_forget()
         self.sync_sharpening()
 
     def check_dll_updates(self, manual=False):
