@@ -538,14 +538,20 @@ QUALITY_POKES = {
     "big3-ps4_Shipping.elf": {"hires_shadows": ["18c6444"], "full_res_textures": ["18c6a40"]},
 }
 # 1 Nov 2026 (GitHub #169 "disable the depth of field"): the same debug menus' "Enable Depth of
-# Field" (render-settings block + 0x1bd; U2 menu item 0xbca021, U3 0xe30f71) and "Enable Camera /
-# Object Motion Blur" (bytes 0x1b9 / 0x1ba of the block behind the pointer at U2 0x104ad90, U3
-# 0x16e3078; menu items U2 0xbca6f0 / 0xbca7d0, U3 0xe31660 / 0xe31740), kept at 0 while chosen
-# (launcher -> Advanced; UNCHARTED_NO_DOF=1, UNCHARTED_NO_MOTION_BLUR=1). Uncharted 1 not mapped.
-QUALITY_POKES["big2-ps4_Shipping.elf"].update({"no_dof": ["1247cfd=0"],
-                                              "no_motion_blur": ["*104ad90+1b9=0", "*104ad90+1ba=0"]})
-QUALITY_POKES["big3-ps4_Shipping.elf"].update({"no_dof": ["18c643d=0"],
-                                              "no_motion_blur": ["*16e3078+1b9=0", "*16e3078+1ba=0"]})
+# Field" (render-settings block + 0x1bd; U2 menu item 0xbca021, U3 0xe30f71), kept at 0 while
+# chosen (launcher -> Advanced; UNCHARTED_NO_DOF=1). Uncharted 1 not mapped.
+QUALITY_POKES["big2-ps4_Shipping.elf"].update({"no_dof": ["1247cfd=0"]})
+QUALITY_POKES["big3-ps4_Shipping.elf"].update({"no_dof": ["18c643d=0"]})
+# The same debug menus' "Enable Camera / Object Motion Blur" (bytes 0x1b9 / 0x1ba of the
+# render-settings block behind the pointer at U2 0x104ad90, U3 0x16e3078; menu items U2 0xbca6f0 /
+# 0xbca7d0, U3 0xe31660 / 0xe31740). Unlike the static GOW3_POKE switches these are passed to the
+# runtime as GOW3_MOTION_BLUR_POKE whenever update 1.02 has them: the runtime holds them at 0 while
+# the live no_motion_blur setting is on (launcher -> Advanced and the in-game Image tab) and puts
+# the original bytes back when it is turned off. Uncharted 1 not mapped.
+MOTION_BLUR_POKES = {
+    "big2-ps4_Shipping.elf": ["*104ad90+1b9=0", "*104ad90+1ba=0"],
+    "big3-ps4_Shipping.elf": ["*16e3078+1b9=0", "*16e3078+1ba=0"],
+}
 # Drake's Fortune keeps each reward's status in its own record (bit 0 unlocked) and its debug
 # switch also writes them, so its checks are patched instead: every reward reads as unlocked,
 # usable and counted ("Unlocked 47 of 47"), and the Story Cutscenes list skips no chapter. The
@@ -1625,9 +1631,13 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     else:
         extra_mib = 0
     env = os.environ.copy()
+    # The old launcher variable: an initial override for the live no_motion_blur setting (the
+    # launcher now writes the config key, which is the source of truth).
+    if os.environ.get("UNCHARTED_NO_MOTION_BLUR", "0") == "1":
+        env.setdefault("GOW3_NO_MOTION_BLUR", "1")
     wanted = cheat_names(executable)
     rewards = os.environ.get("UNCHARTED_UNLOCK_REWARDS", "0") == "1"
-    quality = [name for name in ("hires_shadows", "full_res_textures", "no_dof", "no_motion_blur")
+    quality = [name for name in ("hires_shadows", "full_res_textures", "no_dof")
                if os.environ.get("UNCHARTED_" + name.upper(), "0") == "1"
                and name in QUALITY_POKES.get(executable, {})]
     if (wanted or rewards or quality) and "GOW3_POKE" not in env:
@@ -1646,6 +1656,13 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
                 env["GOW3_POKE"] = ",".join(pokes)
         else:
             print("Cheats and unlocked rewards: need update 1.02 (not used)")
+    # Motion blur switches (launcher -> Advanced -> No motion blur, and the in-game Image tab):
+    # always passed when the running game has them so the live setting can be toggled while
+    # playing; the runtime reads no_motion_blur (Gow3Settings) itself.
+    if executable in MOTION_BLUR_POKES and (game_version(game) or "") >= "01.02":
+        env["GOW3_MOTION_BLUR_POKE"] = ",".join(MOTION_BLUR_POKES[executable])
+    else:
+        env.pop("GOW3_MOTION_BLUR_POKE", None)
     # Texture filtering (launcher -> Advanced -> Texture filtering): sampler.cpp GOW3_ANISOTROPY raises
     # mipmapped colour textures to at least that ratio (~0% FPS measured in Uncharted 2).
     if (aniso := os.environ.get("UNCHARTED_ANISOTROPY", "0")) in ("2", "4", "8", "16"):

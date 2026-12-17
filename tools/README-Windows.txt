@@ -37,6 +37,8 @@ Notes
   keep Frames queued at 1. The GPU commands then use a second CPU core; on fast desktop CPUs it makes
   no difference. With a weak GPU also pick the Low preset. If a game hangs while loading, turn it
   off again. (Experimental: with 2 frames queued Uncharted 2 can crash.)
+- No motion blur: Uncharted 2 and 3 with update 1.02 have a No motion blur switch in the
+  launcher's Advanced tab and in the in-game Image tab; it applies immediately.
 - Changes: CHANGELOG.md.
 
 System requirements and the lowest PC that plays

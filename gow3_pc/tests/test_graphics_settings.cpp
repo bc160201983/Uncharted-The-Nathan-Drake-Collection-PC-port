@@ -45,6 +45,8 @@ int main() {
     }
     SetTestEnv("GOW3_CONFIG", path);
     SetTestEnv("GOW3_ASYNC_SHADERS", "");
+    SetTestEnv("GOW3_NO_MOTION_BLUR", "");
+    SetTestEnv("GOW3_MOTION_BLUR_POKE", "");
     auto& v = Gow3Settings::Get();
     Gow3Settings::Load();
     assert(v.display_mode == G::Borderless && !v.vsync && v.fps_limit == G::MaxFpsLimit && !v.async_shaders);
@@ -94,6 +96,29 @@ int main() {
     const std::string cheats = Read(path);
     assert(cheats.find("cheat_double_jumps=1\n") != std::string::npos);
     assert(cheats.find("cheat_very_hard=1\n") != std::string::npos);
+    // No motion blur: default off, load/save the config key, environment override, and whether
+    // the running game's switches were passed (GOW3_MOTION_BLUR_POKE).
+    assert(!v.no_motion_blur && !v.motion_blur_supported);
+    {
+        std::ofstream out(path);
+        out << "no_motion_blur=1\nvsync=0\nkeep_me=yes\n";
+    }
+    SetTestEnv("GOW3_NO_MOTION_BLUR", "");
+    SetTestEnv("GOW3_MOTION_BLUR_POKE", "");
+    Gow3Settings::Load();
+    assert(v.no_motion_blur && !v.motion_blur_supported);
+    SetTestEnv("GOW3_NO_MOTION_BLUR", "0");
+    SetTestEnv("GOW3_MOTION_BLUR_POKE", "*100+1=0");
+    Gow3Settings::Load();
+    assert(!v.no_motion_blur && v.motion_blur_supported);
+    v.no_motion_blur = true;
+    Gow3Settings::Save();
+    const std::string motion = Read(path);
+    assert(motion.find("no_motion_blur=1\n") != std::string::npos);
+    assert(motion.find("vsync=0\n") != std::string::npos);
+    assert(motion.find("keep_me=yes\n") != std::string::npos);
+    SetTestEnv("GOW3_NO_MOTION_BLUR", "");
+    SetTestEnv("GOW3_MOTION_BLUR_POKE", "");
     std::remove(path);
     std::puts("PASS: graphics settings");
 }

@@ -103,6 +103,11 @@ struct Values {
     /// DLSS (gow3_dlss.dll, NVIDIA RTX) is ready, or why not (null before the device exists).
     std::atomic<bool> dlss_supported{false};
     std::atomic<const char*> dlss_problem{nullptr};
+    /// The games' own camera and object motion blur switches held off (Uncharted 2 and 3, update
+    /// 1.02; src/probe.c GOW3_MOTION_BLUR_POKE). Live: read by the poke thread every tick.
+    std::atomic<bool> no_motion_blur{false};
+    /// Set at start: the running game has the motion blur switches, so the tab offers the setting.
+    std::atomic<bool> motion_blur_supported{false};
     /// Set by the renderer: temporal anti-aliasing can run in this game (Uncharted: the camera
     /// from the motion blur's velocity pass; off with UNCHARTED_TEMPORAL_AA=0).
     std::atomic<bool> temporal_aa_available{false};

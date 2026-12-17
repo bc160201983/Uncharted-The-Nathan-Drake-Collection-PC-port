@@ -162,6 +162,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.rcas_strength = Gow3Graphics::ParseRcasStrength(value.empty() ? -1 : i);
     } else if (key == "frames_queued") {
         v.frames_queued = Gow3Graphics::ParseFramesQueued(value.empty() ? -1 : i);
+    } else if (key == "no_motion_blur") {
+        v.no_motion_blur = i != 0;
     } else if (key == "render_resolution") {
         v.render_resolution = Gow3Graphics::ParseResolution(value);
     } else if (key == "engine_fps") {
@@ -278,12 +280,17 @@ void Load() {
         {"GOW3_MOUSE_AIM_SENS", "mouse_aim_sens"},    {"GOW3_MOUSE_VERTICAL", "mouse_vertical"},
         {"GOW3_MOUSE_INVERT_X", "mouse_invert_x"},    {"GOW3_VIBRATION", "vibration"},
         {"GOW3_PROMPTS", "prompts"},                  {"GOW3_STICK_SPEED", "stick_speed"},
+        {"GOW3_NO_MOTION_BLUR", "no_motion_blur"},
     };
     for (const auto& [env, key] : env_keys) {
         if (const char* value = std::getenv(env); value && value[0]) {
             Set(v, key, value);
         }
     }
+    // tools/probe_uncharted.py passes the motion blur switches for the running game only when
+    // its executable has them (Uncharted 2 and 3, update 1.02).
+    const char* motion_blur = std::getenv("GOW3_MOTION_BLUR_POKE");
+    v.motion_blur_supported = motion_blur && motion_blur[0];
     v.startup_preset = v.preset;
     v.startup_upscaler = v.upscaler;
     v.startup_object_motion = v.object_motion;
@@ -424,6 +431,7 @@ KeyValues Current() {
                  int(v.fsr1.load()), int(v.rcas.load()), v.rcas_strength.load(), v.frames_queued.load(),
                  int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
+    Append(text, "no_motion_blur=%d\n", int(v.no_motion_blur.load()));
     // Read by run.sh at start.
     Append(text, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");

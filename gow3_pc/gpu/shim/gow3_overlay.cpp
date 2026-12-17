@@ -403,6 +403,13 @@ void ImageTab() {
         ChoiceRow("Display mode", s.display_mode, G::DisplayModeNames.data(), nullptr, G::DisplayModeCount,
                   "Windowed, borderless window or exclusive fullscreen.");
         CheckRow("VSync", s.vsync, "Waits for the monitor: no tearing, a little more input delay.");
+        ImGui::BeginDisabled(!s.motion_blur_supported);
+        CheckRow("No motion blur", s.no_motion_blur,
+                 s.motion_blur_supported
+                     ? "Turns off camera and object motion blur immediately (Uncharted 2 and 3, "
+                       "update 1.02). Also in the launcher's Advanced tab."
+                     : "Uncharted 2 and 3 with update 1.02 only.");
+        ImGui::EndDisabled();
         ImGui::EndTable();
     }
     const int iw = s.image_width, ih = s.image_height, ww = s.window_width, wh = s.window_height;

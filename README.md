@@ -92,7 +92,8 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
 
 **In game:** `Insert` or `LT + R3` opens the menu (display, anti-aliasing, draw distance, frame rate,
 overlay, controls). Both shortcuts can be changed in its Controls tab (any key; any one or two
-controller buttons).
+controller buttons). Uncharted 2 and 3 also have **No motion blur** in its Image tab (and in the
+launcher's Advanced tab); it applies immediately.
 
 **Under the hood**
 - Native execution of the three game executables; the Collection's game switching (LoadExec).

@@ -105,6 +105,9 @@ int gow3gpu_controls_mouse_invert_x(void);
 int gow3gpu_controls_vibration(void);
 int gow3gpu_controls_mouse_invert(void);
 float gow3gpu_controls_stick_speed(void);
+/* The live "No motion blur" setting (gow3_settings.h, Image tab): 1 while the game's camera and
+ * object motion blur switches should be held at 0 (src/probe.c GOW3_MOTION_BLUR_POKE). */
+int gow3gpu_no_motion_blur(void);
 /* The games' draw and shadow distances (menu Image tab, percent of the game's own;
  * src/runtime_gamesettings.c). */
 int gow3gpu_settings_fade_distance(void);

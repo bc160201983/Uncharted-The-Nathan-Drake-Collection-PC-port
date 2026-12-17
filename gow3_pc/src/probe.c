@@ -345,48 +345,135 @@ static void poll_exec_watch_file(void) {
  * 250 ms (launcher cheats: the games' own debug-menu switches, tools/probe_uncharted.py CHEATS).
  * An entry is <offset>[=<value>] (hex guest image offset, value 1 by default) or
  * *<offset>+<add>[=<value>] (the byte <add> past the pointer stored at <offset>). Reads and
- * writes go through Read/WriteProcessMemory: an address not mapped (yet) is skipped. */
+ * writes go through Read/WriteProcessMemory: an address not mapped (yet) is skipped.
+ * GOW3_MOTION_BLUR_POKE=<entries>: the games' "Enable Camera / Object Motion Blur" bytes
+ * (Uncharted 2 and 3, update 1.02). While the live setting no_motion_blur is on
+ * (gow3gpu_no_motion_blur) they are held at 0, remembering each byte's original value; when the
+ * setting is turned off the original bytes are put back and poking stops. Pointers that are not
+ * set yet are skipped until the game allocates the block; a new pointer gets its own original. */
 typedef struct { int deref; uint64_t offset, add; unsigned char value; } Poke;
+typedef struct {
+    Poke poke;
+    uintptr_t address;      /* resolved address whose original byte is remembered */
+    unsigned char original;
+    int saved;              /* original is valid for address */
+} MotionPoke;
 static Poke pokes[16];
 static int poke_count;
+static MotionPoke *motion_pokes;
+static int motion_poke_count;
+static int motion_blur_state;   /* last logged/observed setting: 0 off, 1 held at 0 */
+static int parse_poke_entry(const char **p, Poke *k) {
+    const char *s=*p;
+    while (*s==' ' || *s=='\n' || *s=='\r') ++s;
+    if (!*s) return 0;
+    memset(k,0,sizeof(*k));
+    if (*s=='*') { k->deref=1; ++s; }
+    char *end=NULL;
+    k->offset=strtoull(s,&end,16);
+    if (end==s) return 0;
+    s=end;
+    if (k->deref && *s=='+') { k->add=strtoull(s+1,&end,16); s=end; }
+    k->value=1;
+    if (*s=='=') { k->value=(unsigned char)strtoul(s+1,&end,16); s=end; }
+    while (*s && *s!=',') ++s;
+    if (*s==',') ++s;
+    *p=s;
+    return 1;
+}
+static int resolve_poke(const HANDLE self, const Poke *k, uintptr_t *address) {
+    uintptr_t a=(uintptr_t)image+(uintptr_t)k->offset;
+    if (k->deref) {
+        uint64_t pointer=0;
+        SIZE_T got=0;
+        if (!ReadProcessMemory(self,(LPCVOID)a,&pointer,sizeof(pointer),&got) || got!=sizeof(pointer) || !pointer)
+            return 0;
+        a=(uintptr_t)pointer+(uintptr_t)k->add;
+    }
+    *address=a;
+    return 1;
+}
+static void restore_motion_poke(const HANDLE self, MotionPoke *m) {
+    if (m->saved && m->address)
+        WriteProcessMemory(self,(LPVOID)m->address,&m->original,1,NULL);
+    m->saved=0;
+    m->address=0;
+}
+static void hold_motion_pokes(const HANDLE self) {
+    for (int i=0;i<motion_poke_count;++i) {
+        MotionPoke *m=&motion_pokes[i];
+        uintptr_t address=0;
+        if (!resolve_poke(self,&m->poke,&address)) continue; /* pointer not set (yet) */
+        if (m->saved && m->address!=address) restore_motion_poke(self,m);
+        if (!m->saved) {
+            unsigned char original=0;
+            SIZE_T got=0;
+            if (!ReadProcessMemory(self,(LPCVOID)address,&original,1,&got) || got!=1) continue;
+            m->address=address;
+            m->original=original;
+            m->saved=1;
+        }
+        unsigned char current=0;
+        SIZE_T got=0;
+        const unsigned char zero=0;
+        if (ReadProcessMemory(self,(LPCVOID)address,&current,1,&got) && got==1 && current!=zero)
+            WriteProcessMemory(self,(LPVOID)address,(LPCVOID)&zero,1,NULL);
+    }
+}
 static DWORD WINAPI poke_thread(LPVOID unused) {
     (void)unused;
     const HANDLE self=GetCurrentProcess();
     for (;;) {
         for (int i=0;i<poke_count;++i) {
-            uintptr_t address=(uintptr_t)image+(uintptr_t)pokes[i].offset;
-            SIZE_T got=0;
-            if (pokes[i].deref) {
-                uint64_t pointer=0;
-                if (!ReadProcessMemory(self,(LPCVOID)address,&pointer,sizeof(pointer),&got) || got!=sizeof(pointer) || !pointer) continue;
-                address=(uintptr_t)pointer+(uintptr_t)pokes[i].add;
-            }
+            uintptr_t address=0;
+            if (!resolve_poke(self,&pokes[i],&address)) continue;
             unsigned char current=0;
+            SIZE_T got=0;
             if (ReadProcessMemory(self,(LPCVOID)address,&current,1,&got) && got==1 && current!=pokes[i].value)
                 WriteProcessMemory(self,(LPVOID)address,&pokes[i].value,1,NULL);
+        }
+        if (motion_poke_count) {
+            const int hold=gow3gpu_no_motion_blur()!=0;
+            if (hold) {
+                hold_motion_pokes(self);
+            } else {
+                for (int i=0;i<motion_poke_count;++i) restore_motion_poke(self,&motion_pokes[i]);
+            }
+            if (hold!=motion_blur_state) {
+                printf("Motion blur: %s (%d switches)\n",hold ? "held off" : "restored",motion_poke_count);
+                fflush(stdout);
+                motion_blur_state=hold;
+            }
         }
         Sleep(250);
     }
     return 0;
 }
 static void start_pokes(void) {
+    if (!image) return;
     const char *env=getenv("GOW3_POKE");
-    if (!env || !*env || !image) return;
-    const char *p=env;
-    while (*p && poke_count<16) {
-        Poke k={0};
-        char *end;
-        if (*p=='*') { k.deref=1; ++p; }
-        k.offset=strtoull(p,&end,16);
-        p=end;
-        if (k.deref && *p=='+') { k.add=strtoull(p+1,&end,16); p=end; }
-        k.value=1;
-        if (*p=='=') { k.value=(unsigned char)strtoul(p+1,&end,16); p=end; }
-        pokes[poke_count++]=k;
-        while (*p && *p!=',') ++p;
-        if (*p==',') ++p;
+    if (env && *env) {
+        const char *p=env;
+        Poke k;
+        while (*p && poke_count<16 && parse_poke_entry(&p,&k)) pokes[poke_count++]=k;
+        printf("Runtime: %d memory switches kept set (GOW3_POKE: %s)\n",poke_count,env);
     }
-    printf("Runtime: %d memory switches kept set (GOW3_POKE: %s)\n",poke_count,env);
+    const char *motion=getenv("GOW3_MOTION_BLUR_POKE");
+    if (motion && *motion) {
+        const char *p=motion;
+        Poke k;
+        while (*p && parse_poke_entry(&p,&k)) {
+            MotionPoke *grown=realloc(motion_pokes,(size_t)(motion_poke_count+1)*sizeof(*grown));
+            if (!grown) fail("allocation failed");
+            motion_pokes=grown;
+            memset(&motion_pokes[motion_poke_count],0,sizeof(*motion_pokes));
+            motion_pokes[motion_poke_count].poke=k;
+            ++motion_poke_count;
+        }
+        printf("Runtime: %d motion blur switches ready (GOW3_MOTION_BLUR_POKE: %s)\n",motion_poke_count,motion);
+        fflush(stdout);
+    }
+    if ((!env || !*env) && (!motion || !*motion)) return;
     CloseHandle(CreateThread(NULL,0,poke_thread,NULL,0,NULL));
 }
 static void start_exec_watch(void) {

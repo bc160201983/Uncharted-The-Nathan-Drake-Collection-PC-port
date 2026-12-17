@@ -232,7 +232,7 @@ FPS_LIMITS = [(30, "30"), (40, "40"), (45, "45"), (50, "50"), (55, "55"), (60, "
 INI_DEFAULTS = {
     "display_mode": "windowed", "vsync": "1", "fps_limit": "60", "frames_queued": "1",
     "async_shaders": "1", "fsr1": "0", "rcas": "1", "rcas_strength": "75", "show_fps": "1",
-    "upscaler": "off",
+    "upscaler": "off", "no_motion_blur": "0",
     # The performance counter (Display tab): the items on its line, its corner, layout, text size
     # and background opacity. The runtime's defaults; the in-game Overlay tab writes them too.
     # Items as the runtime starts (DefaultItems: FPS, frame time, upscaler) until the game has
@@ -2794,6 +2794,10 @@ class Launcher:
         self.row(page, "No depth of field (Uncharted 2 and 3)",
                  "Turns off the background blur (while aiming, in cutscenes and in gameplay). Needs "
                  "update 1.02.", no_dof)
+
+        self.ini_toggle(page, "no_motion_blur", "No motion blur (Uncharted 2 and 3)",
+                        "Turns off camera and object motion blur immediately. Needs update 1.02. "
+                        "Also in the in-game Image tab.")
 
         def movie_stretch(parent):
             return Toggle(parent, self.s, self.config.get("movie_stretch", False),
