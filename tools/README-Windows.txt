@@ -29,8 +29,9 @@ Notes
 - Upscaler DLLs: the package ships the port's DLSS bridge (gow3_dlss.dll) but not NVIDIA's
   vendor DLLs. When DLSS/DLAA is selected, the launcher checks the installed nvngx_dlss.dll
   (and nvngx_dlssg.dll for DLSS Frame Generation where the runtime supports it); if they are
-  missing or out of date it shows a warning with an Update/Download button, and Advanced ->
-  Upscaler DLLs has per-DLL status, Download/Update and Check DLL updates. The DLLs come from
+  missing or out of date it shows a single warning in the footer with an Update/Download
+  button. Advanced -> Upscaler DLLs has one Check for DLL updates button and one short status
+  line. The DLLs come from
   NVIDIA's official DLSS SDK files on GitHub, are size/SHA-256 verified when published, and
   are replaced atomically with rollback. No download or online check is required to open the
   launcher; it falls back to the built-in catalog, and failures are reported. Close the game

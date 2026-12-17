@@ -166,10 +166,17 @@ class StatusAndWarningTests(unittest.TestCase):
         warning = self.manager.warnings(results, "dlss", False)[0]
         self.assertEqual(warning["missing"], ["nvngx_dlss.dll"])
         self.assertEqual(warning["button_text"], "DOWNLOAD")
+        self.assertTrue(warning["short"].startswith("NVIDIA DLSS DLLs are missing."))
         warning = self.manager.warnings(results, "dlss", True)[0]
         self.assertEqual(warning["missing"], ["nvngx_dlss.dll", "nvngx_dlssg.dll"])
+        self.assertTrue(warning["short"].startswith(
+            "NVIDIA DLSS and Frame Generation DLLs are missing."))
         self.assertEqual(self.manager.warnings(results, "fsr4", True), [])
         self.assertEqual(self.manager.warnings(results, "off", False), [])
+        warning = self.manager.warnings(results, "xess", False)[0]
+        self.assertEqual(warning["component_id"], "intel_xess")
+        self.assertEqual(warning["missing"], ["libxess.dll"])
+        self.assertTrue(warning["short"].startswith("Intel XeSS DLLs are missing."))
 
         self.write("nvngx_dlss.dll")
         self.write("nvngx_dlssg.dll")
@@ -183,6 +190,7 @@ class StatusAndWarningTests(unittest.TestCase):
             warning = self.manager.warnings(results, "dlss", False)[0]
             self.assertEqual(warning["outdated"], ["nvngx_dlss.dll"])
             self.assertEqual(warning["button_text"], "UPDATE")
+            self.assertTrue(warning["short"].startswith("NVIDIA DLSS DLLs are out of date."))
             warning = self.manager.warnings(results, "dlss", True)[0]
             self.assertEqual(warning["outdated"], ["nvngx_dlss.dll", "nvngx_dlssg.dll"])
 

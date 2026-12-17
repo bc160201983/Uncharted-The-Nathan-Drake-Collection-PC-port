@@ -1167,6 +1167,8 @@ class DllManager:
             latest_text = status.get("latest_text") or (version_text(candidate.get("version"))
                                                         if candidate.get("version") else None)
             title = component["title"]
+            if component_id == "nvidia_dlss" and need["roles"] == {"dlss"}:
+                title = "NVIDIA DLSS"
             installed_versions = [
                 f"{name} {((files.get(name) or {}).get('version_text') or 'version unknown')}"
                 for name in need["files"] if (files.get(name) or {}).get("exists")
