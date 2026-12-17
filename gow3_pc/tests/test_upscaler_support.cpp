@@ -44,8 +44,6 @@ int main() {
                 assert(s.fsr4_supported == fsr4);
                 assert(s.fsr411_supported == fsr411);
                 assert(bool(s.fsr4_problem.load()) == unsupported);
-                assert(bool(s.fsr4_reason.load()) == !fsr4);
-                assert(bool(s.fsr411_reason.load()) == !fsr411);
                 if (requested == UpscalerFsr4 && !fsr4) {
                     assert(std::string(s.fsr4_problem.load()).find("no model files") != std::string::npos);
                 }

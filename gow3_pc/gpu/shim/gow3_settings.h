@@ -108,9 +108,6 @@ struct Values {
     /// Why FSR 4 cannot run (assets, device features), or null. Set by the renderer.
     std::atomic<const char*> fsr4_problem{nullptr};
     std::atomic<bool> fsr4_supported{false}, fsr411_supported{false};
-    /// Why FSR 4 / FSR 4.1.1 is unavailable (null when supported).
-    std::atomic<const char*> fsr4_reason{nullptr};
-    std::atomic<const char*> fsr411_reason{nullptr};
     /// DLSS (gow3_dlss.dll, NVIDIA RTX) is ready, or why not (null before the device exists).
     std::atomic<bool> dlss_supported{false};
     std::atomic<const char*> dlss_problem{nullptr};

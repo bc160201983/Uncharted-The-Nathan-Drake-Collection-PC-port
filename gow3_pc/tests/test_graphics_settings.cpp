@@ -124,6 +124,20 @@ int main() {
     v.rcas = true;
     v.rcas_strength = 75;
     Gow3Settings::ConfigureDlssSupport(true, nullptr, true);
+    // AA sharpening applies to temporal upscalers only: TAA, FSR 1 and Off have none.
+    for (int upscaler : {Gow3Settings::UpscalerOff, Gow3Settings::UpscalerTaa}) {
+        v.upscaler = upscaler;
+        v.fsr1 = true;  // FSR 1 + TAA/Off: the spatial FSR 1 leg has no AA sharpening
+        assert(!Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.0f);
+        v.fsr1 = false;
+    }
+    v.upscaler = Gow3Settings::UpscalerFsr3;
+    assert(Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.3f);
+    v.upscaler = Gow3Settings::UpscalerFsr4;
+    assert(Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.3f);
+    v.upscaler = Gow3Settings::UpscalerFsr411;
+    assert(Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.3f);
+    v.upscaler = Gow3Settings::UpscalerDlss;
     assert(Gow3Settings::Dlss45Active());
     assert(!Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.0f);
     assert(!Gow3Settings::RcasActive() && Gow3Settings::EffectiveRcasStrength() == 0);

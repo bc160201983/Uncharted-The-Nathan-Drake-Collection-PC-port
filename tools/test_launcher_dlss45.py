@@ -69,7 +69,7 @@ class LauncherDlss45Tests(unittest.TestCase):
 
         self.reader = mock.patch.object(launcher.display, "read_file_version",
                                         side_effect=read_version)
-        self.reader.start()
+        self.reader_mock = self.reader.start()
         self.addCleanup(self.reader.stop)
         self.app = None
 
@@ -135,9 +135,31 @@ class LauncherDlss45Tests(unittest.TestCase):
         app = self.make_app("upscaler=off\nfsr1=0\nsharpen=1\nsharpness=0.30\nrcas=1\n"
                             "rcas_strength=75\n", DLSS_OLD)
         self.version[0] = DLSS45
+        (self.out / "nvngx_dlss.dll").write_bytes(b"MZ45")
         self.assertEqual(app.dlss_version(), DLSS45)
         app.change_upscaling("dlss")
         self.assert_dlss45_disabled(app)
+
+    def test_version_lookup_is_cached_until_the_file_changes(self):
+        app = self.make_app("upscaler=dlss\nfsr1=0\nsharpen=1\nsharpness=0.30\nrcas=1\n"
+                            "rcas_strength=75\n", DLSS45)
+        app.dlss_version()
+        calls = self.reader_mock.call_count
+        app.dlss_version()
+        app.sync_sharpening()
+        self.assertEqual(self.reader_mock.call_count, calls)
+        (self.out / "nvngx_dlss.dll").write_bytes(b"MZ45")
+        self.assertEqual(app.dlss_version(), DLSS45)
+        self.assertGreater(self.reader_mock.call_count, calls)
+
+    def test_sharpness_choices_cover_the_runtime_range_and_highlight_nearest_step(self):
+        self.assertEqual(max(float(key) for key, _ in launcher.AA_SHARPNESS_CHOICES), 2.0)
+        self.assertEqual(launcher.nearest_choice("0.37", launcher.AA_SHARPNESS_CHOICES), "0.30")
+        app = self.make_app("upscaler=fsr3\nfsr1=0\nsharpen=1\nsharpness=0.37\nrcas=1\n"
+                            "rcas_strength=75\n", DLSS_OLD)
+        self.assertEqual(app.aa_sharpness_widget.value, "0.37")
+        self.assertEqual(app.aa_sharpness_widget.display, "0.30")
+        self.assertEqual(app.aa_sharpness_widget.labels["0.30"].cget("bg"), launcher.GOLD)
 
     def test_non_45_dlss_keeps_sharpening_enabled(self):
         app = self.make_app("upscaler=dlss\nfsr1=0\nsharpen=1\nsharpness=0.30\nrcas=1\n"

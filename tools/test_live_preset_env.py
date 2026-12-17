@@ -1,0 +1,77 @@
+"""Launch-size and live scene-preset env rules shared by the launcher and probe."""
+import importlib.machinery
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "launcher"))
+sys.path.insert(0, str(ROOT / "tools"))
+import display_options as display  # noqa: E402
+import probe_uncharted as probe  # noqa: E402
+
+_loader = importlib.machinery.SourceFileLoader(
+    "uncharted_launcher_live_preset_tests",
+    str(ROOT / "launcher" / "uncharted_launcher.pyw"))
+_spec = importlib.util.spec_from_loader(_loader.name, _loader)
+launcher = importlib.util.module_from_spec(_spec)
+_loader.exec_module(launcher)
+
+
+class LauncherLaunchSizeTests(unittest.TestCase):
+    def test_non_scaled_launches_still_pass_the_native_output_size(self):
+        settings = {"resolution": "2560x1600", "aspect": "16:9", "upscale": "off"}
+        for upscaling in ("off", "fsr1"):
+            with self.subTest(upscaling=upscaling):
+                self.assertEqual(launcher.game_launch_sizes(settings, upscaling),
+                                 ("2560x1600", "2560x1600"))
+        self.assertEqual(launcher.TEMPORAL_UPSCALERS, display.TEMPORAL_UPSCALERS)
+        self.assertEqual(launcher.game_launch_sizes(settings, "fsr3"),
+                         ("2560x1600", "2560x1600"))
+
+    def test_scaled_fsr1_forwards_its_render_and_output_size(self):
+        settings = {"resolution": "2560x1600", "aspect": "16:9", "upscale": "quality"}
+        render, output = launcher.game_launch_sizes(settings, "fsr1")
+        self.assertEqual(output, "2560x1600")
+        self.assertNotEqual(render, output)
+
+
+class ProbeLivePresetEnvTests(unittest.TestCase):
+    def test_live_env_set_when_no_upscaler_was_active_at_launch(self):
+        env = {}
+        probe.apply_upscaling_launch_env(env, (2560, 1600), "", 2560, 1600)
+        self.assertEqual(env["GOW3_OUTPUT_RES"], "2560x1600")
+        self.assertNotIn("GOW3_RENDER_RES", env)
+        self.assertNotIn("GOW3_UI_COMPOSITE_PS", env)
+
+    def test_live_env_set_when_output_equals_render_size(self):
+        env = {}
+        probe.apply_upscaling_launch_env(env, (2560, 1600), "2560x1600", 2560, 1600)
+        self.assertEqual(env["GOW3_OUTPUT_RES"], "2560x1600")
+        self.assertNotIn("GOW3_RENDER_RES", env)
+
+    def test_scaled_launch_keeps_the_fixed_composite_path(self):
+        env = {}
+        probe.apply_upscaling_launch_env(env, (1712, 1068), "2560x1600", 2560, 1600)
+        self.assertEqual(env["GOW3_RENDER_RES"], "1712x1068")
+        self.assertEqual(env["GOW3_OUTPUT_RES"], "2560x1600")
+        self.assertEqual(env["GOW3_UI_COMPOSITE_PS"], "749bbec9")
+        self.assertEqual(env["GOW3_UI_TONEMAP_PS"], "484cdbf5")
+
+    def test_drakes_fortune_fallback_keeps_fsr1_and_composite_path(self):
+        env = {}
+        probe.apply_upscaling_launch_env(env, (2880, 1620), "", 3840, 2160)
+        self.assertEqual(env["GOW3_FSR1"], "1")
+        self.assertEqual(env["GOW3_RENDER_RES"], "2880x1620")
+        self.assertEqual(env["GOW3_OUTPUT_RES"], "3840x2160")
+
+    def test_temporal_aa_disabled_does_not_set_runtime_sizes(self):
+        env = {"UNCHARTED_TEMPORAL_AA": "0"}
+        probe.apply_upscaling_launch_env(env, (2560, 1600), "2560x1600", 2560, 1600)
+        self.assertNotIn("GOW3_OUTPUT_RES", env)
+        self.assertNotIn("GOW3_RENDER_RES", env)
+
+
+if __name__ == "__main__":
+    unittest.main()

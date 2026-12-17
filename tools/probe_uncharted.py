@@ -1290,6 +1290,50 @@ def ini_value(path, key, default):
     return default
 
 
+def apply_upscaling_launch_env(env, render_size, output, width, height):
+    """Set the runtime's resolution env from the launcher's launch sizes; return a log line.
+
+    `render_size` is the guest's own render size, `width`/`height` the chosen display size
+    and `output` the UNCHARTED_OUTPUT_RES target (empty when no scaling was selected at
+    launch). The live scene-preset path keeps the guest at its native size (no
+    GOW3_RENDER_RES) and records that native size in GOW3_OUTPUT_RES even when the launch
+    upscaler is not temporal: the in-game menu can switch to a temporal upscaler later, and
+    the live proxies need the actual native size as their base.
+    """
+    if "x" not in output and render_size != (width, height):
+        # Drake's Fortune above the size it can render at: that size is upscaled to the one
+        # chosen, with FSR 1 unless a temporal upscaler is chosen (the presets' FSR 1 to the
+        # screen before).
+        output = f"{width}x{height}"
+        env.setdefault("GOW3_FSR1", "1")
+    if env.get("UNCHARTED_TEMPORAL_AA", "1") == "0":
+        return None
+    if "x" not in output:
+        # No upscale target at launch: the guest stays at its native size. Record it so a
+        # later in-game switch to a temporal upscaler uses live presets at that native size.
+        env["GOW3_OUTPUT_RES"] = f"{render_size[0]}x{render_size[1]}"
+        return (f"Upscaling: live scene presets available at {render_size[0]}x{render_size[1]} "
+                "(native guest targets, preset switches in game)")
+    out_w, out_h = (int(value) for value in output.split("x"))
+    if out_w > render_size[0] or out_h > render_size[1]:
+        env["GOW3_RENDER_RES"] = f"{render_size[0]}x{render_size[1]}"
+        env["GOW3_OUTPUT_RES"] = f"{out_w}x{out_h}"
+        env.setdefault("GOW3_UI_COMPOSITE_PS", "749bbec9")
+        # The tonemap draw finishing the frame: Uncharted 3 draws world-anchored prompts
+        # into its target after it, so the upscale runs at the draw after it.
+        env.setdefault("GOW3_UI_TONEMAP_PS", "484cdbf5")
+        return f"Upscaling: {render_size[0]}x{render_size[1]} -> {out_w}x{out_h}"
+    if (out_w, out_h) == render_size:
+        # Live scene presets: the guest and all its targets stay at the output size; the
+        # runtime renders the scene into host proxies scaled by the live Quality preset and
+        # upscales back into the scene color at the same output size (no GOW3_RENDER_RES, so
+        # TemporalUpscaler does not take the fixed composite path).
+        env["GOW3_OUTPUT_RES"] = f"{out_w}x{out_h}"
+        return (f"Upscaling: live scene presets available at {out_w}x{out_h} "
+                "(native guest targets, preset switches in game)")
+    return None
+
+
 def run_once(args, executable, guest_args, loadexec):
     base = args.game.resolve()
     update = find_update(base)
@@ -1828,31 +1872,9 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     # anti-aliasing's camera tracking.
     output = (os.environ.get(f"UNCHARTED_OUTPUT_RES_{game_key.upper()}")
               or os.environ.get("UNCHARTED_OUTPUT_RES", "")).lower()
-    if "x" not in output and render_size != (width, height):
-        # Drake's Fortune above the size it can render at: that size is upscaled to the one chosen,
-        # with FSR 1 unless a temporal upscaler is chosen (the presets' FSR 1 to the screen before).
-        output = f"{width}x{height}"
-        env.setdefault("GOW3_FSR1", "1")
-    if "x" in output and os.environ.get("UNCHARTED_TEMPORAL_AA", "1") != "0":
-        out_w, out_h = (int(value) for value in output.split("x"))
-        if out_w > render_size[0] or out_h > render_size[1]:
-            env["GOW3_RENDER_RES"] = f"{render_size[0]}x{render_size[1]}"
-            env["GOW3_OUTPUT_RES"] = f"{out_w}x{out_h}"
-            env.setdefault("GOW3_UI_COMPOSITE_PS", "749bbec9")
-            # The tonemap draw finishing the frame: Uncharted 3 draws world-anchored prompts
-            # into its target after it, so the upscale runs at the draw after it.
-            env.setdefault("GOW3_UI_TONEMAP_PS", "484cdbf5")
-            print(f"Upscaling: {render_size[0]}x{render_size[1]} -> {out_w}x{out_h}")
-        elif (out_w, out_h) == render_size:
-            # Live scene presets: the guest and all its targets stay at the output size; the
-            # runtime renders the scene into host proxies scaled by the live Quality preset
-            # and upscales back into the scene color at the same output size (no
-            # GOW3_RENDER_RES, so TemporalUpscaler does not take the fixed composite path).
-            temporal = ini_value(Path(env["GOW3_CONFIG"]), "upscaler", "off").strip().lower()
-            if temporal in ("fsr3", "fsr4", "fsr411", "dlss"):
-                env["GOW3_OUTPUT_RES"] = f"{out_w}x{out_h}"
-                print(f"Upscaling: live scene presets at {out_w}x{out_h} "
-                      "(native guest targets, preset switches in game)")
+    message = apply_upscaling_launch_env(env, render_size, output, width, height)
+    if message:
+        print(message)
     pad_file=user / "probe-pad.txt"
     pad_file.write_text("",encoding="ascii")
     env["GOW3_PAD_FILE"] = str(pad_file)

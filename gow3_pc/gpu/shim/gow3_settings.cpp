@@ -325,8 +325,6 @@ void ConfigureUpscalerSupport(bool fsr4, bool fsr411, const char* fsr4_reason,
     static std::string fsr4_kept, fsr411_kept;
     fsr4_kept = fsr4_reason ? fsr4_reason : "";
     fsr411_kept = fsr411_reason ? fsr411_reason : "";
-    v.fsr4_reason = fsr4 || fsr4_kept.empty() ? nullptr : fsr4_kept.c_str();
-    v.fsr411_reason = fsr411 || fsr411_kept.empty() ? nullptr : fsr411_kept.c_str();
     const int requested = v.upscaler;
     const bool fsr4_missing = requested == UpscalerFsr4 && !v.fsr4_supported;
     const bool fsr411_missing = requested == UpscalerFsr411 && !v.fsr411_supported;
@@ -375,7 +373,13 @@ bool Dlss45Active() {
 }
 
 bool SharpenActive() {
-    return Get().sharpen.load() && !Dlss45Active();
+    const auto& v = Get();
+    const int upscaler = v.upscaler.load();
+    // TAA, FSR 1 and Off have no AA sharpening (the menu/launcher disable it); the temporal
+    // upscalers do, except DLSS 4.5 whose model is already sharp.
+    const bool supported = upscaler == UpscalerFsr3 || IsFsr4(upscaler) ||
+                           upscaler == UpscalerDlss;
+    return v.sharpen.load() && supported && !Dlss45Active();
 }
 
 float EffectiveSharpness() {
