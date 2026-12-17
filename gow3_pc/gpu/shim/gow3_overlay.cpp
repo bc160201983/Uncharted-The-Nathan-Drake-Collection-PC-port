@@ -823,6 +823,12 @@ void ResetControls() {
     s.vibration = true;
     s.mouse_aim_sens = 1.0f;
     s.mouse_vertical = 1.0f;
+    s.gyro = false;
+    s.gyro_sens = 1.0f;
+    s.gyro_vertical = 1.0f;
+    s.gyro_invert = false;
+    s.gyro_deadzone = 0.035f;
+    s.gyro_smoothing = 0.2f;
     s.prompts = -1;
     s.stick_speed = 1.0f;
     Gow3Settings::ControlsChanged();
@@ -1102,6 +1108,48 @@ void ControlsTab() {
         }
         Help("Moving the mouse left turns right.");
         ImGui::PopID();
+        ImGui::EndDisabled();
+        Row("Gyro aiming");
+        bool gyro = s.gyro;
+        if (ImGui::Checkbox("##value", &gyro)) {
+            s.gyro = gyro;
+            changed = true;
+        }
+        Help("Controllers with a gyro sensor (DualSense, DualShock 4, Switch Pro, Steam Controller) turn the "
+             "camera as you tilt the controller, only while aiming with a gun (hold the Aim action: L2 / LT or "
+             "its binding in Controls). Adds to the right stick, which keeps working; off by default.");
+        ImGui::PopID();
+        ImGui::BeginDisabled(!s.gyro);
+        changed |= PercentRow("Gyro sensitivity", s.gyro_sens, Gow3Settings::GyroSensMinPercent,
+                              Gow3Settings::GyroSensMaxPercent,
+                              "Left/right turn per controller turn. 100% is four times the controller's own "
+                              "turn (the old 400%); 200% is the old 800%, up to 500% (the old 2000%).");
+        changed |= PercentRow("Gyro up/down speed", s.gyro_vertical, Gow3Settings::GyroVerticalMinPercent,
+                              Gow3Settings::GyroVerticalMaxPercent,
+                              "Looking up and down compared with left and right.");
+        Row("Invert gyro up/down");
+        bool gyro_invert = s.gyro_invert;
+        if (ImGui::Checkbox("##value", &gyro_invert)) {
+            s.gyro_invert = gyro_invert;
+            changed = true;
+        }
+        Help("Tilting the controller up looks down.");
+        ImGui::PopID();
+        Row("Gyro noise threshold");
+        const int threshold_max = Gow3Settings::GyroDeadzoneMaxDegPerSec;
+        int threshold = std::clamp(int(std::lround(s.gyro_deadzone.load() * 57.29578f)), 0, threshold_max);
+        if (ImGui::SliderInt("##value", &threshold, 0, threshold_max, "%d deg/s",
+                             ImGuiSliderFlags_AlwaysClamp)) {
+            s.gyro_deadzone = std::clamp(threshold, 0, threshold_max) / 57.29578f;
+            changed = true;
+        }
+        Help("Angular speed below this is ignored, so a resting controller's sensor noise does not drift the "
+             "camera. 2 deg/s is a good start.");
+        ImGui::PopID();
+        changed |= PercentRow("Gyro smoothing", s.gyro_smoothing, 0,
+                              Gow3Settings::GyroSmoothingMaxPercent,
+                              "Lightens shaky movements at the cost of a little delay. 0% is off; 20% is about "
+                              "20 ms.");
         ImGui::EndDisabled();
         Row("Controller vibration");
         bool vibration = s.vibration;

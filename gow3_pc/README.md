@@ -24,3 +24,9 @@ Useful settings (environment, for diagnostics; the launcher sets the usual ones)
 | `GOW3_GPU_PROFILE=1` | GPU time per render pass (slows rendering). |
 | `GOW3_FAULT_TRACE=1` | The first 64 access violations, written straight to the log. |
 | `GOW3_DUMP_SHADERS=1` | Shader binaries, IR and SPIR-V to the shader dump folder. |
+| `GOW3_GYRO=1` | Gyro aiming on a controller with a gyro sensor, only while aiming with a gun (holding the aim action: L2/LT by default or its binding in Controls); off by default and the launcher and in-game Controls tab have it too. Also `GOW3_GYRO_SENS` (0.25..5.0 = 25..500%; 100% is four times the controller's own turn, the old 400%), `GOW3_GYRO_VERTICAL` (0.25..3.0 = 25..300%), `GOW3_GYRO_INVERT=1`, `GOW3_GYRO_DEADZONE` (0..0.5236 rad/s = 0..30 deg/s, default 0.035), `GOW3_GYRO_SMOOTHING` (0..0.9 = 0..90%, default 0.2). |
+
+Gyro aiming enables SDL3's gamepad gyro sensor only while `gyro` is on. A controller without a gyro
+sensor (most Xbox pads) is unaffected: the log says `Runtime: gyro aiming: <controller> has no gyro
+sensor; gyro has no effect`. If SDL cannot enable the sensor, the log says `Runtime: gyro aiming:
+cannot enable the gyro sensor: <SDL error>` once and the controller's normal controls keep working.

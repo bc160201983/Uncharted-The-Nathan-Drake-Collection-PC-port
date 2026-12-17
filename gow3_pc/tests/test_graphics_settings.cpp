@@ -94,6 +94,25 @@ int main() {
     const std::string cheats = Read(path);
     assert(cheats.find("cheat_double_jumps=1\n") != std::string::npos);
     assert(cheats.find("cheat_very_hard=1\n") != std::string::npos);
+    // Gyro options: same ranges as the launcher and the in-game Controls tab (gow3_settings.h).
+    {
+        std::ofstream out(path);
+        out << "gyro_sens=9.0\ngyro_vertical=5.0\ngyro_deadzone=1.0\ngyro_smoothing=1.5\n";
+    }
+    SetTestEnv("GOW3_GYRO_SENS", "");
+    SetTestEnv("GOW3_GYRO_VERTICAL", "");
+    Gow3Settings::Load();
+    assert(v.gyro_sens == Gow3Settings::GyroSensMax);
+    assert(v.gyro_vertical == Gow3Settings::GyroVerticalMax);
+    assert(v.gyro_deadzone == Gow3Settings::GyroDeadzoneMax);
+    assert(v.gyro_smoothing == Gow3Settings::GyroSmoothingMax);
+    SetTestEnv("GOW3_GYRO_SENS", "0.01");
+    SetTestEnv("GOW3_GYRO_VERTICAL", "0.01");
+    Gow3Settings::Load();
+    assert(v.gyro_sens == Gow3Settings::GyroSensMin);
+    assert(v.gyro_vertical == Gow3Settings::GyroVerticalMin);
+    SetTestEnv("GOW3_GYRO_SENS", "");
+    SetTestEnv("GOW3_GYRO_VERTICAL", "");
     std::remove(path);
     std::puts("PASS: graphics settings");
 }
