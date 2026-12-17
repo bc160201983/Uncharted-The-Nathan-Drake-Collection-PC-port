@@ -992,10 +992,6 @@ def upscaling_options():
     return display.upscaling_options(ROOT)
 
 
-def upscaling_availability_note():
-    return display.upscaling_availability_note(ROOT)
-
-
 def preset_values(name):
     return dict(PRESETS[name]["values"])
 
@@ -2184,8 +2180,9 @@ class Launcher:
             settings["aa"] = "off"
         self.sync_sharpening()
         settings["preset"] = name
+        self.ini["preset"] = display.upscale_preset_value(upscale)
         write_config(self.config)
-        self.save_ini({k: self.ini[k] for k in INI_DEFAULTS})
+        self.save_ini({**{k: self.ini[k] for k in INI_DEFAULTS}, "preset": self.ini["preset"]})
         self.refresh_render_size()
         self.redraw_presets()
         self.update_fps_note()
@@ -2243,15 +2240,13 @@ class Launcher:
             "menus stay sharp at the resolution. FSR 1 is the lightest and works on any card; FSR 3.1, "
             "FSR 4, FSR 4.1.1 and DLSS (NVIDIA RTX cards) use the previous frames: more detail, and they "
             "include TAA/anti-aliasing themselves. Also in the in-game menu.", upscaling)
-        self.upscaling_hint_base = (self.widgets["upscaling"].hint_label.cget("text")
-                                    if getattr(self.widgets["upscaling"], "hint_label", None) is not None else "")
 
         # Directly below Upscaling, shown with an upscaler only (refresh_upscale).
         def upscale(parent):
             box = tk.Frame(parent, bg=BG)
             self.widgets["upscale"] = Segmented(
                 box, UPSCALE_PRESETS, self.game_settings().get("upscale", "off"),
-                lambda v: (self.change_game_setting("upscale", v), self.refresh_render_size()), self.f_small)
+                self.change_upscale, self.f_small)
             self.widgets["upscale"].pack(side="top", anchor="e")
             self.upscale_note = tk.Label(box, text="", font=self.f_small, bg=BG, fg=GOLD, anchor="e")
             self.upscale_note.pack(side="top", anchor="e", pady=(self.px(4), 0))
@@ -2260,7 +2255,8 @@ class Launcher:
             page, "Quality preset",
             "How much below the resolution the game draws: Quality 1/1.5, Balanced 1/1.7, Performance 1/2, "
             "Ultra Performance 1/3 of its width and height. Native AA (DLAA with DLSS) draws at the "
-            "resolution and only smooths edges.", upscale)
+            "resolution and only smooths edges. Applies when the game starts: the render resolution is "
+            "fixed at launch.", upscale)
         self.upscale_row = self.upscale_control.master
 
         def anti_aliasing(parent):
@@ -3360,13 +3356,15 @@ class Launcher:
         settings = self.game_settings()
         taa = anti_aliasing_choice(self.ini) == "taa"
         updates = display.choice_updates(value, taa=taa)
+        if value == "fsr1" and settings.get("upscale", "off") == "off":
+            settings["upscale"] = "quality"
+        preset = display.upscale_preset_value(settings.get("upscale", "off"))
+        updates["preset"] = preset
         self.ini.update(updates)
         self.save_ini(updates)
         settings["aa"] = "taa" if updates.get("upscaler") == "taa" else "off"
         if display.anti_aliasing_locked(self.ini):
             settings["aa"] = "off"
-        if value == "fsr1" and settings.get("upscale", "off") == "off":
-            settings["upscale"] = "quality"
         if settings.get("preset") != "custom":
             settings["preset"] = "custom"
             self.redraw_presets()
@@ -3427,10 +3425,6 @@ class Launcher:
         settings = self.game_settings()
         upscaling = upscaling_choice(self.ini)
         self.widgets["upscaling"].set(upscaling)
-        note = upscaling_availability_note()
-        base = getattr(self, "upscaling_hint_base", "")
-        if hasattr(self.widgets["upscaling"], "hint_label") and self.widgets["upscaling"].hint_label is not None:
-            self.widgets["upscaling"].hint_label.config(text=base + ("  " + note if note else ""))
         active = display.upscaling_active(upscaling)
         if active:
             if not self.upscale_row.winfo_manager():
@@ -3458,6 +3452,15 @@ class Launcher:
             text=f"Draws {render.replace('x', ' × ')}, upscaled to {output.replace('x', ' × ')}"
             if output else "")
         self.sync_sharpening()
+
+    def change_upscale(self, value):
+        """The Quality preset picker: saved for the game and synced to the runtime `preset` ini
+        value (off/Native AA=0, quality=1, balanced=2, performance=3, ultra=4)."""
+        self.change_game_setting("upscale", value)
+        preset = display.upscale_preset_value(value)
+        self.ini["preset"] = preset
+        self.save_ini({"preset": preset})
+        self.refresh_render_size()
 
     def change_game_setting(self, key, value):
         self.game_settings()[key] = value
@@ -3502,7 +3505,10 @@ class Launcher:
                 not self.confirm_slow_drive():
             return
         self.follow_ini()  # the in-game menu's last changes, not older values kept here
-        self.save_ini({k: self.ini.get(k, v) for k, v in INI_DEFAULTS.items()})
+        preset = display.upscale_preset_value(self.game_settings().get("upscale", "off"))
+        self.ini["preset"] = preset
+        self.save_ini({**{k: self.ini.get(k, v) for k, v in INI_DEFAULTS.items()},
+                       "preset": preset})
         write_config(self.config)
         game = next(g for g in GAMES if g["key"] == "u2") if net else self.current_game()
         env = os.environ.copy()
@@ -3547,6 +3553,10 @@ class Launcher:
         env.pop("GOW3_VBLANK_HZ", None)
         for key in GAME_KEYS:
             settings = self.config["games"][key]
+            if key != self.config["game"]:
+                # The Collection menu starts the other games itself: keep each game's runtime
+                # Quality preset in sync with its launcher picker.
+                write_ini(key, {"preset": display.upscale_preset_value(settings.get("upscale", "off"))})
             # With upscaling the game draws below the resolution chosen, upscaled to it
             # (tools/probe_uncharted.py).
             render, output = game_sizes(settings, upscaling_choice(read_ini(key)))

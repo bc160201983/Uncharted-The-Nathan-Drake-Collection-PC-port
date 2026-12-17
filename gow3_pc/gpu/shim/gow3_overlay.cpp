@@ -416,60 +416,19 @@ void UpscalingPickerRow(const char* help) {
         const bool fsr1 = (chosen & 1) != 0;
         if (upscaler != Gow3Settings::UpscalerOff) {
             // Temporal upscalers include TAA/AA: force TAA and FSR 1 off.
-            Store(s.upscaler, upscaler, true);
-            Store(s.fsr1, false, true);
+            Gow3Settings::ApplyUpscaling(false, upscaler);
         } else {
             const bool keep_taa = s.upscaler.load() == Gow3Settings::UpscalerTaa;
-            Store(s.upscaler,
-                  int(keep_taa ? Gow3Settings::UpscalerTaa : Gow3Settings::UpscalerOff), true);
-            Store(s.fsr1, fsr1, true);
+            Gow3Settings::ApplyUpscaling(fsr1, keep_taa ? Gow3Settings::UpscalerTaa
+                                                        : Gow3Settings::UpscalerOff);
             if (fsr1 && s.preset.load() == Gow3Settings::NativeAA) {
                 // FSR 1 has no Native AA quality preset.
                 Store(s.preset, int(Gow3Settings::Quality), true);
             }
         }
+        dirty = true;
     }
     Help(help);
-    ImGui::PopID();
-}
-
-// Directly below Upscaling: Native AA/DLAA and the upscaling quality presets.
-void QualityPresetRow() {
-    auto& s = Gow3Settings::Get();
-    const int upscaler = s.upscaler.load();
-    const bool temporal = Gow3Settings::IsTemporalUpscaler(upscaler);
-    const bool fsr1 = s.fsr1.load();
-    if (!temporal && !fsr1) {
-        return;
-    }
-    const bool fsr1_only = fsr1 && !temporal;
-    const char* labels[5];
-    int values[5];
-    int count = 0;
-    if (!fsr1_only) {
-        labels[count] = upscaler == Gow3Settings::UpscalerDlss ? "Native AA / DLAA" : "Native AA";
-        values[count++] = Gow3Settings::NativeAA;
-    }
-    labels[count] = "Quality";
-    values[count++] = Gow3Settings::Quality;
-    labels[count] = "Balanced";
-    values[count++] = Gow3Settings::Balanced;
-    labels[count] = "Performance";
-    values[count++] = Gow3Settings::Performance;
-    labels[count] = "Ultra Performance";
-    values[count++] = Gow3Settings::UltraPerformance;
-    int current = 0;
-    for (int i = 0; i < count; ++i) {
-        if (values[i] == s.preset.load()) current = i;
-    }
-    Row("Quality preset");
-    if (ImGui::Combo("##value", &current, labels, count)) {
-        Store(s.preset, values[current], true);
-    }
-    Help(fsr1_only ? "FSR 1 quality preset: Quality 1/1.5, Balanced 1/1.7, Performance 1/2, "
-                     "Ultra Performance 1/3 of the width and height."
-                   : "Native AA draws at the output resolution. Quality 1/1.5, Balanced 1/1.7, "
-                     "Performance 1/2, Ultra Performance 1/3 of the width and height.");
     ImGui::PopID();
 }
 
@@ -482,8 +441,9 @@ void AntiAliasingPickerRow() {
     Row("Anti-aliasing");
     ImGui::BeginDisabled(locked);
     if (ImGui::Combo("##value", &current, labels, 2)) {
-        Store(s.upscaler,
-              int(current == 1 ? Gow3Settings::UpscalerTaa : Gow3Settings::UpscalerOff), true);
+        Gow3Settings::ApplyUpscaling(s.fsr1.load(), current == 1 ? Gow3Settings::UpscalerTaa
+                                                               : Gow3Settings::UpscalerOff);
+        dirty = true;
     }
     ImGui::EndDisabled();
     Help(locked ? "Controlled by the selected temporal upscaler (it includes TAA/anti-aliasing)."
@@ -527,27 +487,10 @@ void ImageTab() {
     if (s.temporal_aa_available) {
         ImGui::SeparatorText("Upscaling");
         if (BeginRows("##upscaling")) {
-            UpscalingPickerRow("Off, FSR 1 or a temporal upscaler (FSR 3.1, FSR 4, FSR 4.1.1, "
-                               "DLSS). Temporal upscalers include TAA/anti-aliasing and draw below "
-                               "the output size by the quality preset.");
-            QualityPresetRow();
+            UpscalingPickerRow("Off, FSR 1 or a temporal upscaler. Temporal upscalers include "
+                               "TAA/anti-aliasing. The launcher sets the quality preset and "
+                               "render resolution at launch.");
             AntiAliasingPickerRow();
-            if (!s.fsr4_supported) {
-                const char* reason = s.fsr4_reason.load();
-                InfoRow("AMD FSR 4", reason ? reason : "unavailable on this GPU");
-            }
-            if (!s.fsr411_supported) {
-                const char* reason = s.fsr411_reason.load();
-                InfoRow("AMD FSR 4.1.1", reason ? reason : "unavailable on this GPU");
-            }
-            if (!s.dlss_supported) {
-                const char* problem = s.dlss_problem.load();
-                InfoRow("NVIDIA DLSS", problem ? problem : "needs an NVIDIA RTX graphics card");
-            } else {
-                // NVIDIA's DLSS license asks for its attribution where DLSS is offered.
-                InfoRow("NVIDIA DLSS", "uses NVIDIA DLSS (DLAA at Native AA quality)");
-                Help("NVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation.");
-            }
             if (const char* problem = s.fsr4_problem.load()) {
                 InfoRow("FSR", problem);
             }

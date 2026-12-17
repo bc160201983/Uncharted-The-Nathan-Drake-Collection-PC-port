@@ -74,6 +74,13 @@ class UnifiedPickerTests(unittest.TestCase):
         self.assertTrue(display.fsr1_only("fsr1"))
         self.assertFalse(display.fsr1_only("fsr4"))
 
+    def test_quality_preset_maps_to_runtime_preset(self):
+        for choice, value in (("off", "0"), ("quality", "1"), ("balanced", "2"),
+                              ("performance", "3"), ("ultra", "4")):
+            self.assertEqual(display.upscale_preset_value(choice), value)
+        self.assertEqual(display.upscale_preset_value(None), "0")
+        self.assertEqual(display.upscale_preset_value("unknown"), "0")
+
 
 class AvailabilityTests(unittest.TestCase):
     def setUp(self):
@@ -86,14 +93,12 @@ class AvailabilityTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x")
 
-    def test_offsets_hide_missing_components_with_hints(self):
+    def test_missing_components_are_not_offered(self):
         options = dict(display.upscaling_options(self.root))
         self.assertEqual(list(options), ["off", "fsr1", "fsr3"])
-        note = display.upscaling_availability_note(self.root)
-        self.assertIn("FSR 4", note)
-        self.assertIn("FSR 4.1.1", note)
-        self.assertIn("DLSS", note)
-        self.assertNotIn("FSR 3.1", note)
+        self.assertNotIn("fsr4", options)
+        self.assertNotIn("fsr411", options)
+        self.assertNotIn("dlss", options)
 
     def test_options_detected_from_installed_files(self):
         self.touch("gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv")
@@ -104,7 +109,6 @@ class AvailabilityTests(unittest.TestCase):
         self.touch("gow3_pc/out/nvngx_dlss.dll")
         options = dict(display.upscaling_options(self.root))
         self.assertEqual(list(options), ["off", "fsr1", "fsr3", "fsr4", "fsr411", "dlss"])
-        self.assertEqual(display.upscaling_availability_note(self.root), "")
 
 
 class DlssSharpeningTests(unittest.TestCase):

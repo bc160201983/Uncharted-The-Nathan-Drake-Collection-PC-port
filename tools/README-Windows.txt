@@ -27,7 +27,9 @@ How to play
 
 Notes
 - Upscaling: the launcher and in-game Image tab have one Upscaling picker (Off, FSR 1,
-  FSR 3.1, FSR 4, FSR 4.1.1, DLSS) with the quality preset directly below it; a separate
+  FSR 3.1, FSR 4, FSR 4.1.1, DLSS). The launcher has the Quality preset below it; the preset
+  is written to the runtime `preset` setting and applies when the game starts (render
+  resolution is fixed at launch, so the in-game Image tab has no quality control). A separate
   Anti-aliasing picker (Off/TAA) is enabled only with Off/FSR 1. Temporal upscalers include
   their own anti-aliasing (DLSS at Native AA quality is DLAA). AA sharpening and RCAS are
   off/0 while DLSS 4.5 (nvngx_dlss.dll file version 310.x) is selected. FSR 4 needs its

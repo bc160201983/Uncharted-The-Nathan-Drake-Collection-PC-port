@@ -359,6 +359,16 @@ void ConfigureDlssSupport(bool available, const char* problem, bool dlss45) {
     }
 }
 
+void ApplyUpscaling(bool fsr1, int upscaler) {
+    auto& v = Get();
+    if (upscaler != UpscalerOff && upscaler != UpscalerTaa &&
+        !IsTemporalUpscaler(upscaler)) {
+        upscaler = UpscalerOff;
+    }
+    v.upscaler = upscaler;
+    v.fsr1 = fsr1 && (upscaler == UpscalerOff || upscaler == UpscalerTaa);
+}
+
 bool Dlss45Active() {
     const auto& v = Get();
     return v.dlss45.load() && v.upscaler.load() == UpscalerDlss;

@@ -33,6 +33,9 @@ UPSCALING_LABELS = (
 )
 ANTI_ALIASING_LABELS = (("off", "Off"), ("taa", "TAA"))
 UPSCALING_ACTIVE = ("fsr1",) + TEMPORAL_UPSCALERS
+# Runtime probe.ini `preset` values for the launcher Quality preset picker
+# (gow3_settings.cpp Preset: NativeAA=0, Quality=1, Balanced=2, Performance=3, UltraPerformance=4).
+UPSCALE_PRESET_VALUES = {"off": "0", "quality": "1", "balanced": "2", "performance": "3", "ultra": "4"}
 
 
 def unified_choice(ini):
@@ -97,6 +100,11 @@ def upscaling_active(choice):
     return choice in UPSCALING_ACTIVE
 
 
+def upscale_preset_value(choice):
+    """The runtime `preset` ini value for the launcher's Quality preset choice."""
+    return UPSCALE_PRESET_VALUES.get(str(choice or "off").strip().lower(), "0")
+
+
 def upscaling_temporal(choice):
     return choice in TEMPORAL_UPSCALERS
 
@@ -132,18 +140,6 @@ def upscaling_options(root):
     if _dlss_bridge(root):
         options.append(("dlss", "DLSS"))
     return options
-
-
-def upscaling_availability_note(root):
-    """One line explaining choices that are not offered (empty when everything is)."""
-    missing = []
-    if not _fsr4_assets(root):
-        missing.append("FSR 4 (model files missing; run tools/fetch_aa_files.sh fsr4)")
-    if not _fsr411_assets(root):
-        missing.append("FSR 4.1.1 (captured assets missing; tools/fsr4cap)")
-    if not _dlss_bridge(root):
-        missing.append("DLSS (gow3_dlss.dll bridge or nvngx_dlss.dll missing)")
-    return "Not offered: " + "; ".join(missing) if missing else ""
 
 
 def is_dlss45(version):

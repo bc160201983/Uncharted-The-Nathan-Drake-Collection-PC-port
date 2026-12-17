@@ -172,6 +172,9 @@ void ConfigureUpscalerSupport(bool fsr4, bool fsr411, const char* fsr4_reason = 
                               const char* fsr411_reason = nullptr);
 /// After device creation: DLSS availability; a DLSS setting falls back to FSR 3.1 without it.
 void ConfigureDlssSupport(bool available, const char* problem, bool dlss45 = false);
+/// Stores a unified Upscaling selection (Off/TAA/FSR 1/FSR 1 + TAA, or one temporal upscaler).
+/// Temporal upscalers clear `fsr1`; TAA only combines with Off/FSR 1.
+void ApplyUpscaling(bool fsr1, int upscaler);
 /// DLSS 4.5 is the selected upscaler on an installed 310.x nvngx_dlss.dll.
 bool Dlss45Active();
 /// Effective anti-aliasing sharpening: off/0 for DLSS 4.5, else the stored setting.

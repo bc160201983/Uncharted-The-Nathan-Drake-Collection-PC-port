@@ -103,6 +103,18 @@ int main() {
     SetTestEnv("GOW3_FSR1", "");
     Gow3Settings::Load();
     assert(v.upscaler == Gow3Settings::UpscalerFsr3 && !v.fsr1);
+    // Unified Upscaling picker state: temporal upscalers clear FSR 1/TAA; TAA combines with
+    // Off or FSR 1 only.
+    Gow3Settings::ApplyUpscaling(true, Gow3Settings::UpscalerDlss);
+    assert(v.upscaler == Gow3Settings::UpscalerDlss && !v.fsr1);
+    Gow3Settings::ApplyUpscaling(true, Gow3Settings::UpscalerTaa);
+    assert(v.upscaler == Gow3Settings::UpscalerTaa && v.fsr1);
+    Gow3Settings::ApplyUpscaling(false, Gow3Settings::UpscalerTaa);
+    assert(v.upscaler == Gow3Settings::UpscalerTaa && !v.fsr1);
+    Gow3Settings::ApplyUpscaling(true, Gow3Settings::UpscalerOff);
+    assert(v.upscaler == Gow3Settings::UpscalerOff && v.fsr1);
+    Gow3Settings::ApplyUpscaling(true, Gow3Settings::UpscalerFsr3);
+    assert(v.upscaler == Gow3Settings::UpscalerFsr3 && !v.fsr1);
     // DLSS 4.5 (file version 310.x): AA sharpening and RCAS are effectively off/0 while DLSS
     // is selected, and stored preferences return for other upscalers.
     assert(Gow3Settings::IsDlss45Version(310) && !Gow3Settings::IsDlss45Version(3));
