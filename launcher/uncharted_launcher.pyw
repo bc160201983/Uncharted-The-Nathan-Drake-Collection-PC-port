@@ -885,6 +885,10 @@ UPSCALE_PRESETS = [("off", "Native AA"), ("quality", "Quality"), ("balanced", "B
                    ("performance", "Performance"), ("ultra", "Ultra Performance")]
 UPSCALE_SCALES = {"quality": 1.5, "balanced": 1.7, "performance": 2.0, "ultra": 3.0}
 TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr411", "dlss")
+# Upscaler DLL roles this launcher can offer. The XeSS runtime PR adds "xess"; until then the
+# manifest's XeSS entry is carried for that PR and is never checked, downloaded or warned about
+# by this launcher.
+DLL_ROLES = ("dlss", "frame_gen")
 
 
 def upscaling_choice(ini):
@@ -1586,7 +1590,6 @@ class Launcher:
         self.dll_setup_error = None
         self.dll_results = {}
         self.dll_busy = None
-        self.dll_busy_state = None
         self.dll_check_busy = False
         self.dll_check_result = None
         self.dll_check_note = None
@@ -3234,12 +3237,30 @@ class Launcher:
 
     def check_dll_updates(self, manual=False):
         """Check the official release lists in a worker thread; the built-in catalog/cache is
-        used offline and any failure is shown, never raised into the UI."""
-        if self.dlls is None or self.dll_check_busy:
+        used offline and any failure is shown, never raised into the UI.  The automatic startup
+        check only checks the components needed by the selected upscaler/frame-generation role;
+        the manual action checks every component this launcher can load."""
+        if self.dlls is None:
+            return
+        if self.dll_check_busy:
+            if manual:
+                messagebox.showinfo(APP_TITLE, "A DLL update check is already running.")
             return
         if self.dll_busy:
             if manual:
                 messagebox.showinfo(APP_TITLE, "Wait for the DLL update to finish.")
+            return
+        if manual:
+            roles = set(DLL_ROLES)
+        else:
+            active = dlls.roles_for_selection(upscaling_choice(self.ini),
+                                              self.ini.get("frame_gen", "0") == "1")
+            roles = active & set(DLL_ROLES)
+        component_ids = self.dlls.component_ids_for_roles(roles)
+        if not component_ids:
+            if manual:
+                self.set_status("No updater-managed DLLs are needed by this build.",
+                                "Only NVIDIA DLSS/Frame Generation DLLs are managed here.")
             return
         self.dll_check_busy = True
         self.dll_check_result = None
@@ -3250,7 +3271,7 @@ class Launcher:
 
         def work():
             try:
-                result = self.dlls.check(timeout=15)
+                result = self.dlls.check(timeout=15, component_ids=component_ids)
             except Exception as error:
                 result = {"_error": str(error) or error.__class__.__name__}
             self.dll_check_result = result
@@ -3334,7 +3355,6 @@ class Launcher:
                 return
         state = {"progress": (0, 0), "done": False, "error": None, "result": None}
         self.dll_busy = component_id
-        self.dll_busy_state = state
 
         def progress(done, total):
             state["progress"] = (done, total)
@@ -3372,7 +3392,6 @@ class Launcher:
             self.root.after(150, lambda: self._dll_update_poll(component_id, state))
             return
         self.dll_busy = None
-        self.dll_busy_state = None
         result = state.get("result") or {}
         if state.get("error"):
             self.dll_check_note = f"Update failed: {state['error']}"

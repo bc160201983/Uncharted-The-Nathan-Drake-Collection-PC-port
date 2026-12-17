@@ -474,13 +474,42 @@ def download_url(url, target, *, progress=None, cancelled=None, timeout=60, atte
         if done:
             headers["Range"] = f"bytes={done}-"
         request = urllib.request.Request(url, headers=headers)
-        start = done
         total = expected_size
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 status = getattr(response, "status", 200)
                 if done and status != 206:
                     done = 0  # the range was ignored: start over
+                elif done:
+                    # A partial response must start exactly at the requested byte and say how
+                    # large the complete file is; otherwise the appended bytes would corrupt it.
+                    content_range = response.headers.get("Content-Range")
+                    parsed = _parse_content_range(content_range)
+                    if parsed is None:
+                        raise DllError("The server sent an invalid Content-Range for a resumed "
+                                       f"download: {content_range!r}")
+                    range_start, range_end, range_total = parsed
+                    if range_start != done:
+                        raise DllError(f"The server resumed the download at byte {range_start}, "
+                                       f"not {done}: not installed.")
+                    if range_total is None:
+                        if expected_size is None:
+                            raise DllError("The server did not say how large the resumed "
+                                           "download is: not installed.")
+                        total = expected_size
+                    else:
+                        if expected_size is not None and range_total != expected_size:
+                            raise DllError(f"The server reports {range_total} bytes for the "
+                                           f"download, expected {expected_size}: not installed.")
+                        total = range_total
+                    length = response.headers.get("Content-Length")
+                    if (length and length.isdigit()
+                            and int(length) != range_end - range_start + 1):
+                        raise DllError("The server's Content-Range and Content-Length disagree: "
+                                       "not installed.")
+                elif status == 206:
+                    raise DllError("The server sent a partial response to a full download: "
+                                   "not installed.")
                 if total is None:
                     length = response.headers.get("Content-Length")
                     if length and length.isdigit():
@@ -517,7 +546,7 @@ def download_url(url, target, *, progress=None, cancelled=None, timeout=60, atte
         except DllError:
             raise
         except (OSError, http.client.HTTPException, ConnectionError) as error:
-            failures = 0 if done - start >= (1 << 20) else failures + 1
+            failures += 1
             if failures >= attempts:
                 raise DllError(f"Download failed after {attempts} tries: "
                                f"{_network_error_text(error)}") from error
@@ -532,6 +561,21 @@ def download_url(url, target, *, progress=None, cancelled=None, timeout=60, atte
             raise DllError("The download does not match the expected SHA-256: not installed.")
     os.replace(partial, target)
     return target
+
+
+def _parse_content_range(value):
+    """'bytes 100-109/200' -> (100, 109, 200); the complete length may be '*'.  None when
+    invalid, so a resumed download cannot silently append bytes from another range."""
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", value.strip(), re.IGNORECASE)
+    if match is None:
+        return None
+    start, end = int(match.group(1)), int(match.group(2))
+    total = None if match.group(3) == "*" else int(match.group(3))
+    if end < start or (total is not None and end >= total):
+        return None
+    return start, end, total
 
 
 def validate_zip_entries(names):
@@ -626,6 +670,36 @@ def extract_zip_members(archive, members, dest_dir, *, cancelled=None,
 
 # -- atomic install and state ---------------------------------------------------------------
 
+_TEMP_INSTALL = re.compile(r"^\.(.+)\.[0-9]+-[0-9a-f]{8}\.(new|old)$")
+
+
+def cleanup_stale_installs(out_dir):
+    """Clean leftover `.new` copies and `.old` backups from an interrupted install.  An `.old`
+    backup whose target is missing is restored, so a crash between moving the old DLL aside and
+    placing the new one does not lose the installed DLL.  Best effort: a locked file is left for
+    the next call."""
+    out_dir = Path(out_dir)
+    if not out_dir.is_dir():
+        return
+    for path in list(out_dir.iterdir()):
+        match = _TEMP_INSTALL.fullmatch(path.name)
+        if match is None or not path.is_file():
+            continue
+        name, kind = match.group(1), match.group(2)
+        try:
+            validate_filename(name)
+        except DllError:
+            continue
+        target = out_dir / name
+        try:
+            if kind == "old" and not target.exists():
+                os.replace(path, target)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def atomic_install(out_dir, files):
     """Replace each file in `files` (name -> prepared source path) in `out_dir`, keeping the
     old copies aside until all replacements succeeded.  On any failure the old files are put
@@ -639,6 +713,7 @@ def atomic_install(out_dir, files):
         out_dir.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         raise DllError(f"Could not create the DLL folder {out_dir}: {error}") from error
+    cleanup_stale_installs(out_dir)
     token = f"{os.getpid()}-{secrets.token_hex(4)}"
     prepared = []
     backups = []
@@ -781,6 +856,18 @@ def _deserialize_candidate(data):
     return candidate
 
 
+def roles_for_selection(upscaler, frame_gen=False):
+    """The manifest roles a selected upscaler and frame-generation setting needs."""
+    roles = set()
+    if upscaler == "dlss":
+        roles.add("dlss")
+        if frame_gen in (True, "1", "dlss", 1):
+            roles.add("frame_gen")
+    elif upscaler == "xess":
+        roles.add("xess")
+    return roles
+
+
 class DllManager:
     """Manages the components of one manifest for a launcher root (the folder holding gow3_pc)."""
 
@@ -805,6 +892,13 @@ class DllManager:
     def components(self):
         """The manifest's components, in display order."""
         return list(self._components)
+
+    def component_ids_for_roles(self, roles):
+        """Loaded components that provide any of `roles`, in manifest order."""
+        wanted = set(roles)
+        return [component["id"] for component in self._components
+                if component["mode"] == MODE_LOADED
+                and wanted & set((component.get("roles") or {}).keys())]
 
     def state_file(self):
         return self.user_dir / "vendor-dlls.json"
@@ -904,6 +998,10 @@ class DllManager:
 
     def local_results(self):
         """Status for every component without using the network (cache or built-in manifest)."""
+        try:
+            cleanup_stale_installs(self.out_dir)
+        except OSError:
+            pass
         metadata = self._load_state().get("components", {})
         cache = self._load_cache()
         results = {}
@@ -919,10 +1017,18 @@ class DllManager:
                                             "status": self.status(component, None, metadata)}
         return results
 
-    def check(self, *, timeout=15, fetch_json_func=None, use_network=True):
-        """Check every component for the latest release.  Network is used only for loaded
-        components; failures fall back to the cache/built-in manifest and are returned as each
-        result's `error` (never raised), so a manual check can report them clearly."""
+    def check(self, *, timeout=15, fetch_json_func=None, use_network=True, component_ids=None):
+        """Check the requested components for the latest release (all when `component_ids` is
+        omitted).  Network is used only for the requested loaded components; failures fall back to
+        the cache/built-in manifest and are returned as each result's `error` (never raised), so a
+        manual check can report them clearly."""
+        if component_ids is None:
+            selected = set(self._by_id)
+        else:
+            selected = set(component_ids)
+            unknown = selected - set(self._by_id)
+            if unknown:
+                raise DllError(f"Unknown DLL component: {', '.join(sorted(unknown))}")
         fetcher = fetch_json_func or fetch_json
         metadata = self._load_state().get("components", {})
         cache = self._load_cache()
@@ -935,7 +1041,8 @@ class DllManager:
                 candidate = self._prefer(cached, pinned)
                 error = None
                 source = component["source"]
-                if (use_network and component["mode"] == MODE_LOADED
+                if (use_network and component["id"] in selected
+                        and component["mode"] == MODE_LOADED
                         and source["type"] in ("github_tag_files", "github_release_zip")):
                     try:
                         releases = fetcher(_api_url(source), timeout)
@@ -1050,7 +1157,7 @@ class DllManager:
         check_error = None
         if candidate is None:
             checked = self.check(timeout=timeout, fetch_json_func=fetch_json_func,
-                                 use_network=allow_network)
+                                 use_network=allow_network, component_ids=[component_id])
             result = checked.get(component_id) or {}
             candidate = result.get("candidate")
             check_error = result.get("error")
@@ -1130,13 +1237,7 @@ class DllManager:
 
     def warnings(self, results, upscaler, frame_gen=False):
         """Missing/outdated DLL warnings for the upscaler/frame-generation role in use."""
-        active_roles = set()
-        if upscaler == "dlss":
-            active_roles.add("dlss")
-            if frame_gen in (True, "1", "dlss", 1):
-                active_roles.add("frame_gen")
-        elif upscaler == "xess":
-            active_roles.add("xess")
+        active_roles = roles_for_selection(upscaler, frame_gen)
         required = {}
         for role in sorted(active_roles):
             for component in self._components:

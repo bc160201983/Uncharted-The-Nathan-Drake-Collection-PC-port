@@ -57,6 +57,30 @@ class LocalServer:
         return f"http://127.0.0.1:{self.port}"
 
 
+class FakeResponse:
+    """A minimal urlopen response for download/resume tests."""
+
+    def __init__(self, status=200, headers=None, chunks=(), error=None):
+        self.status = status
+        self.headers = headers or {}
+        self.chunks = list(chunks)
+        self.error = error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, size=-1):
+        if self.chunks:
+            return self.chunks.pop(0)
+        if self.error is not None:
+            error, self.error = self.error, None
+            raise error
+        return b""
+
+
 class VersionTests(unittest.TestCase):
     def test_parse_and_text(self):
         self.assertEqual(dlls.parse_version("v310.9.16"), (310, 9, 16))
@@ -249,6 +273,32 @@ class StatusAndWarningTests(unittest.TestCase):
             results = self.manager.local_results()
         self.assertEqual(self.manager.warnings(results, "xess", False), [])
 
+    def test_roles_and_component_selection(self):
+        self.assertEqual(dlls.roles_for_selection("dlss", False), {"dlss"})
+        self.assertEqual(dlls.roles_for_selection("dlss", True), {"dlss", "frame_gen"})
+        self.assertEqual(dlls.roles_for_selection("dlss", "1"), {"dlss", "frame_gen"})
+        self.assertEqual(dlls.roles_for_selection("xess", False), {"xess"})
+        self.assertEqual(dlls.roles_for_selection("fsr4", True), set())
+        self.assertEqual(dlls.roles_for_selection("off", False), set())
+        self.assertEqual(self.manager.component_ids_for_roles({"dlss"}), ["nvidia_dlss"])
+        self.assertEqual(self.manager.component_ids_for_roles({"frame_gen"}), ["nvidia_dlss"])
+        self.assertEqual(self.manager.component_ids_for_roles({"xess"}), ["intel_xess"])
+        self.assertEqual(self.manager.component_ids_for_roles({"dlss", "frame_gen"}),
+                         ["nvidia_dlss"])
+        self.assertEqual(self.manager.component_ids_for_roles({"dlss", "xess"}),
+                         ["nvidia_dlss", "intel_xess"])
+        self.assertEqual(self.manager.component_ids_for_roles({"fsr4"}), [])
+
+    def test_local_results_cleans_stale_install_files(self):
+        stale_new = self.out / ".nvngx_dlss.dll.1-deadbeef.new"
+        stale_old = self.out / ".nvngx_dlss.dll.2-deadbeef.old"
+        stale_new.write_bytes(b"stale-new")
+        stale_old.write_bytes(b"MZold")
+        self.manager.local_results()
+        self.assertFalse(stale_new.exists())
+        self.assertFalse(stale_old.exists())
+        self.assertEqual((self.out / "nvngx_dlss.dll").read_bytes(), b"MZold")
+
 
 class FakeGithubTests(unittest.TestCase):
     """Download/install through a loopback server mimicking GitHub's release API."""
@@ -396,6 +446,46 @@ class FakeGithubTests(unittest.TestCase):
         state = json.loads(self.manager.state_file().read_text(encoding="utf-8"))
         self.assertEqual(state["components"]["raw_files"]["files"]["app.dll"]["sha256"], sha256(self.dll_a))
 
+    def test_check_limits_network_to_requested_components(self):
+        calls = []
+        real_fetch = dlls.fetch_json
+
+        def spy(url, timeout):
+            calls.append(url)
+            return real_fetch(url, timeout)
+
+        with mock.patch.dict(os.environ, {dlls.API_ENV: self.server.base}):
+            results = self.manager.check(timeout=5, fetch_json_func=spy,
+                                         component_ids=["raw_files"])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("/repos/test/repo/releases", calls[0])
+        self.assertNotIn("ziprepo", calls[0])
+        self.assertIsNone(results["raw_files"]["error"])
+        self.assertEqual(results["raw_files"]["candidate"]["origin"], "remote")
+        # The component that was not requested keeps its local pinned status, with no network.
+        self.assertIsNone(results["zip_files"]["error"])
+        self.assertEqual(results["zip_files"]["candidate"]["origin"], "pinned")
+
+    def test_install_without_candidate_checks_only_that_component(self):
+        calls = []
+        real_fetch = dlls.fetch_json
+
+        def spy(url, timeout):
+            calls.append(url)
+            return real_fetch(url, timeout)
+
+        with mock.patch.dict(os.environ, {dlls.API_ENV: self.server.base}):
+            installed = self.manager.install("raw_files", fetch_json_func=spy, timeout=5)
+        self.assertEqual(installed["version"], "1.2.3")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("/repos/test/repo/releases", calls[0])
+        self.assertNotIn("ziprepo", calls[0])
+        self.assertEqual((self.out / "app.dll").read_bytes(), self.dll_a)
+
+    def test_check_rejects_unknown_component(self):
+        with self.assertRaises(dlls.DllError):
+            self.manager.check(use_network=False, component_ids=["not_a_component"])
+
     def test_remote_check_and_install_zip(self):
         with mock.patch.dict(os.environ, {dlls.API_ENV: self.server.base}):
             checked = self.manager.check(timeout=5)
@@ -479,6 +569,77 @@ class FakeGithubTests(unittest.TestCase):
         self.assertEqual((self.out / "libfake.dll").read_bytes(), before)
 
 
+class DownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = Path(self.folder.name)
+        self.addCleanup(self.folder.cleanup)
+
+    def test_resumed_download_requires_valid_content_range(self):
+        target = self.root / "file.bin"
+        partial = target.with_name("file.bin.part")
+        cases = (
+            ("missing", {"Content-Length": "6"}, "Content-Range"),
+            ("bad format", {"Content-Range": "bytes 4-x/10", "Content-Length": "6"},
+             "Content-Range"),
+            ("wrong start", {"Content-Range": "bytes 5-9/10", "Content-Length": "5"},
+             "resumed the download at byte"),
+            ("wrong total", {"Content-Range": "bytes 4-9/11", "Content-Length": "6"},
+             "reports 11 bytes"),
+            ("length mismatch", {"Content-Range": "bytes 4-9/10", "Content-Length": "5"},
+             "Content-Range"),
+        )
+        for label, headers, fragment in cases:
+            with self.subTest(label=label):
+                partial.write_bytes(b"abcd")
+                response = FakeResponse(206, headers, [b"efghij"])
+                with mock.patch.object(dlls.urllib.request, "urlopen",
+                                       return_value=response):
+                    with self.assertRaises(dlls.DllError) as caught:
+                        dlls.download_url("https://example.com/file.bin", target,
+                                          expected_size=10)
+                self.assertIn(fragment, str(caught.exception))
+                self.assertFalse(target.exists())
+        # A 206 answer to a full request (no Range header) is rejected too.
+        partial.unlink()
+        response = FakeResponse(206, {"Content-Range": "bytes 0-9/10", "Content-Length": "10"},
+                                [b"abcdefghij"])
+        with mock.patch.object(dlls.urllib.request, "urlopen", return_value=response):
+            with self.assertRaises(dlls.DllError):
+                dlls.download_url("https://example.com/file.bin", target, expected_size=10)
+
+    def test_resumed_download_appends_after_valid_range(self):
+        target = self.root / "file.bin"
+        partial = target.with_name("file.bin.part")
+        partial.write_bytes(b"abcd")
+        response = FakeResponse(206, {"Content-Range": "bytes 4-9/10", "Content-Length": "6"},
+                                [b"efghij"])
+        with mock.patch.object(dlls.urllib.request, "urlopen", return_value=response):
+            dlls.download_url("https://example.com/file.bin", target, expected_size=10)
+        self.assertEqual(target.read_bytes(), b"abcdefghij")
+        self.assertFalse(partial.exists())
+
+    def test_retry_count_does_not_reset_after_partial_progress(self):
+        target = self.root / "big.bin"
+        calls = {"count": 0}
+        chunk = b"x" * (1 << 20)
+
+        def fake_urlopen(request, timeout=None):
+            calls["count"] += 1
+            if calls["count"] > 3:
+                raise AssertionError("download retried past its attempt limit")
+            return FakeResponse(200, {"Content-Length": str(2 << 20)},
+                                [chunk, b"y" * (1 << 10)],
+                                error=ConnectionError("connection dropped"))
+
+        with mock.patch.object(dlls.urllib.request, "urlopen", side_effect=fake_urlopen):
+            with self.assertRaises(dlls.DllError) as caught:
+                dlls.download_url("https://example.com/big.bin", target, attempts=3,
+                                  pause=0.01, timeout=1)
+        self.assertIn("3 tries", str(caught.exception))
+        self.assertEqual(calls["count"], 3)
+
+
 class ArchiveAndAtomicTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -547,6 +708,40 @@ class ArchiveAndAtomicTests(unittest.TestCase):
         self.assertEqual((out / "a.dll").read_bytes(), b"old-a")
         self.assertEqual((out / "b.dll").read_bytes(), b"old-b")
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["a.dll", "b.dll"])
+
+    def test_atomic_install_cleans_stale_temp_files(self):
+        out = self.root / "out"
+        out.mkdir()
+        (out / "a.dll").write_bytes(b"old-a")
+        (out / ".a.dll.1-deadbeef.new").write_bytes(b"stale-new")
+        (out / ".a.dll.2-deadbeef.old").write_bytes(b"stale-old")
+        (out / ".b.dll.3-deadbeef.old").write_bytes(b"recover-b")
+        new_a = self.root / "new-a.dll"
+        new_a.write_bytes(b"new-a")
+        dlls.atomic_install(out, {"a.dll": new_a})
+        self.assertEqual((out / "a.dll").read_bytes(), b"new-a")
+        self.assertEqual((out / "b.dll").read_bytes(), b"recover-b")
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["a.dll", "b.dll"])
+
+    def test_atomic_install_cleans_backup_left_by_failed_unlink(self):
+        out = self.root / "out"
+        out.mkdir()
+        (out / "a.dll").write_bytes(b"old-a")
+        new_a = self.root / "new-a.dll"
+        new_a.write_bytes(b"new-a")
+        real_unlink = Path.unlink
+
+        def refusing_old(path, *args, **kwargs):
+            if path.name.endswith(".old"):
+                raise PermissionError("locked backup")
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", refusing_old):
+            dlls.atomic_install(out, {"a.dll": new_a})
+        self.assertEqual(len(list(out.glob(".a.dll.*.old"))), 1)
+        self.assertEqual((out / "a.dll").read_bytes(), b"new-a")
+        dlls.atomic_install(out, {"a.dll": new_a})
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["a.dll"])
 
 
 if __name__ == "__main__":
