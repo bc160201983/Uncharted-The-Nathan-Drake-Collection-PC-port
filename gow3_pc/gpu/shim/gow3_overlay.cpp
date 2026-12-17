@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+﻿// SPDX-License-Identifier: GPL-2.0-or-later
 #include "gow3_overlay.h"
 
 #include <algorithm>
@@ -484,6 +484,7 @@ void ImageTab() {
                 Help("Official XeSS SDK runtime used on the next restart: Default uses libxess.dll; "
                      "other installed versions are libxess-<version>.dll beside gow3-probe.exe. "
                      "Each version carries its own XeSS model.");
+                ImGui::PopID();
                 if (!found && !s.xess_dll.empty()) {
                     InfoRow("XeSS version", "the selected file is not installed; Default will be used");
                 }
