@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include "gow3_settings.h"
 
@@ -74,6 +75,73 @@ int main() {
     SetTestEnv("GOW3_RENDER_RES", "");
     assert(!FixedRenderSession() && !ResolutionNeedsRestart());
     SetTestEnv("GOW3_RENDER_RES", nullptr);
+
+    // Frame Generation is a provider picker (0 Off, 1 DLSS, 2 FSR 3), off by default; old
+    // frame_gen=1 means DLSS, the multiplier is 2..8 and capped by the provider.
+    {
+        assert(FrameGenOff == 0 && FrameGenDlss == 1 && FrameGenFsr3 == 2);
+        s.frame_gen = FrameGenOff;
+        s.frame_gen_multiplier = 2;
+        s.upscaler = UpscalerDlss;
+        FILE* config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "frame_gen=1\nframe_gen_multiplier=8\nupscaler=dlss\n");
+        std::fclose(config);
+        Load();
+        assert(s.frame_gen == FrameGenDlss && s.frame_gen_multiplier == 8);
+        ConfigureFrameGenSupport(true, nullptr, 3);
+        assert(s.dlss_frame_gen_supported && s.dlss_frame_gen_max_multiplier == 4);
+        assert(s.frame_gen_multiplier == 4);  // clamped to what the provider supports
+        assert(FrameGenActive());
+        ConfigureFrameGenSupport(false, "missing", 0);
+        assert(s.frame_gen == FrameGenOff);
+        // AMD FSR 3 Frame Generation is a 2x provider: it needs an upscaler/AA other than Off
+        // and forces the multiplier to 2.
+        config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "frame_gen=fsr3\nframe_gen_multiplier=8\nupscaler=fsr3\n");
+        std::fclose(config);
+        ConfigureFsr3FrameGenSupport(true, nullptr);
+        Load();
+        assert(s.frame_gen == FrameGenFsr3 && s.frame_gen_multiplier == 2);
+        assert(ActiveFrameGenProvider() == FrameGenFsr3 && FrameGenActive());
+        s.upscaler = UpscalerOff;
+        assert(ActiveFrameGenProvider() < 0 && !FrameGenActive());
+        s.upscaler = UpscalerTaa;
+        assert(ActiveFrameGenProvider() == FrameGenFsr3);
+        // Without an available FSR 3 Frame Generation the setting is switched off.
+        ConfigureFsr3FrameGenSupport(false, "not supported on this GPU");
+        assert(s.frame_gen == FrameGenOff && !FrameGenActive());
+        // The provider names round-trip, and the old numeric values still parse.
+        assert(ParseFrameGenProvider("dlss") == FrameGenDlss &&
+               ParseFrameGenProvider("fsr3") == FrameGenFsr3 &&
+               ParseFrameGenProvider("off") == FrameGenOff);
+        assert(std::strcmp(FrameGenProviderName(FrameGenDlss), "dlss") == 0 &&
+               std::strcmp(FrameGenProviderName(FrameGenFsr3), "fsr3") == 0);
+        config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "frame_gen=0\nframe_gen_multiplier=1\n");
+        std::fclose(config);
+        Load();
+        assert(s.frame_gen == FrameGenOff && s.frame_gen_multiplier == 2);
+        config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "frame_gen=1\nframe_gen_multiplier=99\n");
+        std::fclose(config);
+        Load();
+        assert(s.frame_gen == FrameGenDlss && s.frame_gen_multiplier == 8);
+        // Reflex is on by default and auto-enabled by Frame Generation; Anti-Lag is off by default.
+        s.reflex = false;
+        s.upscaler = UpscalerDlss;
+        ConfigureFrameGenSupport(true, nullptr, 3);
+        s.frame_gen = FrameGenDlss;
+        assert(ReflexActive());
+        s.frame_gen = FrameGenOff;
+        assert(!ReflexActive());
+        s.reflex = true;
+        assert(ReflexActive());
+        assert(!Get().anti_lag && !Get().anti_lag_supported);
+    }
     std::remove(path);
     std::puts("Upscaler support: saved choices and FSR 3.1 fallback PASS");
 }

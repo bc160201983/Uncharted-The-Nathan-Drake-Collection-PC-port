@@ -89,6 +89,9 @@ done
 # two out.
 if [[ -f gow3_pc/out/gow3_dlss.dll && -f gow3_pc/out/nvngx_dlss.dll ]]; then
     cp gow3_pc/out/gow3_dlss.dll gow3_pc/out/nvngx_dlss.dll "$stage/gow3_pc/out/"
+    if [[ -f gow3_pc/out/nvngx_dlssg.dll ]]; then
+        cp gow3_pc/out/nvngx_dlssg.dll "$stage/gow3_pc/out/"
+    fi
     mkdir -p "$licenses/nvidia-dlss" "$licenses/gow3-dlss-bridge"
     dlss_license=${NVIDIA_DLSS_LICENSE:-}
     if [[ -z $dlss_license ]]; then

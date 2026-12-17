@@ -402,7 +402,28 @@ void ImageTab() {
     if (BeginRows("##display")) {
         ChoiceRow("Display mode", s.display_mode, G::DisplayModeNames.data(), nullptr, G::DisplayModeCount,
                   "Windowed, borderless window or exclusive fullscreen.");
-        CheckRow("VSync", s.vsync, "Waits for the monitor: no tearing, a little more input delay.");
+        const bool frame_gen = Gow3Settings::FrameGenActive();
+        ImGui::BeginDisabled(frame_gen);
+        CheckRow("VSync", s.vsync,
+                 frame_gen ? "Disabled while Frame Generation is on: VSync off keeps input latency "
+                             "low with Frame Generation; NVIDIA recommends VSync off with DLSS "
+                             "Frame Generation and Reflex."
+                           : "Waits for the monitor: no tearing, a little more input delay.");
+        ImGui::EndDisabled();
+        // One dynamic latency row for the vendor API this GPU/driver actually offers.
+        if (s.anti_lag_supported) {
+            CheckRow("AMD Anti-Lag", s.anti_lag,
+                     "AMD Anti-Lag (VK_AMD_anti_lag): software pacing and input-stage timing. "
+                     "Independent of NVIDIA Reflex; off by default.");
+        } else if (s.reflex_supported) {
+            CheckRow("NVIDIA Reflex", s.reflex,
+                     "NVIDIA Reflex low-latency sleep before input sampling (VK_NV_low_latency2). "
+                     "Works with or without Frame Generation; Frame Generation enables it "
+                     "automatically.");
+        } else {
+            InfoRow("Low latency",
+                    "no vendor low-latency API is available on this GPU or driver");
+        }
         ImGui::EndTable();
     }
     const int iw = s.image_width, ih = s.image_height, ww = s.window_width, wh = s.window_height;
@@ -458,6 +479,69 @@ void ImageTab() {
             Help("How strong the sharpening is (30% by default).");
             ImGui::PopID();
             ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            const int provider = s.frame_gen.load();
+            const bool dlss_available = s.dlss_frame_gen_supported.load();
+            const bool fsr3_available = s.fsr3_frame_gen_supported.load();
+            const bool dlss_upscaler = upscaler == Gow3Settings::UpscalerDlss;
+            const bool any_upscaler = upscaler != Gow3Settings::UpscalerOff;
+            const char* provider_labels[] = {"Off", "NVIDIA DLSS", "AMD FSR 3"};
+            const int provider_values[] = {Gow3Settings::FrameGenOff, Gow3Settings::FrameGenDlss,
+                                           Gow3Settings::FrameGenFsr3};
+            ChoiceRow("Frame Generation", s.frame_gen, provider_labels,
+                      provider_values, 3,
+                      "Off by default. Generates in-between frames from the final frame, depth "
+                      "and camera motion. NVIDIA DLSS needs DLSS selected and an RTX 40/50 GPU "
+                      "with nvngx_dlssg.dll; AMD FSR 3 is 2x and needs any anti-aliasing/upscaler "
+                      "other than Off (FSR 3.1, FSR 4, TAA or DLSS). Experimental; costs some "
+                      "GPU time.");
+            if (provider == Gow3Settings::FrameGenDlss && !dlss_available) {
+                const char* problem = s.dlss_frame_gen_problem.load();
+                InfoRow("DLSS Frame Generation",
+                        problem ? problem : "needs an NVIDIA RTX 40/50 GPU and nvngx_dlssg.dll");
+            }
+            if (provider == Gow3Settings::FrameGenFsr3 && !fsr3_available) {
+                const char* problem = s.fsr3_frame_gen_problem.load();
+                InfoRow("AMD FSR 3 Frame Generation",
+                        problem ? problem : "not supported on this GPU");
+            }
+            if (provider == Gow3Settings::FrameGenDlss && dlss_available && !dlss_upscaler) {
+                InfoRow("Frame Generation", "select DLSS as the anti-aliasing/upscaler first");
+            } else if (provider == Gow3Settings::FrameGenFsr3 && fsr3_available && !any_upscaler) {
+                InfoRow("Frame Generation",
+                        "select an anti-aliasing/upscaler other than Off (FSR 3.1, FSR 4, TAA "
+                        "or DLSS)");
+            }
+            // Multiplier: 2x..8x, clamped to what the selected provider supports (FSR 3 is 2x).
+            int max_multiplier = 8;
+            if (provider == Gow3Settings::FrameGenFsr3) {
+                max_multiplier = 2;
+            } else if (provider == Gow3Settings::FrameGenDlss) {
+                max_multiplier = dlss_available
+                                     ? std::clamp(s.dlss_frame_gen_max_multiplier.load(), 2, 8)
+                                     : 2;
+            }
+            if (s.frame_gen_multiplier.load() > max_multiplier) {
+                s.frame_gen_multiplier = max_multiplier;
+            }
+            if (s.frame_gen_multiplier.load() < 2) {
+                s.frame_gen_multiplier = 2;
+            }
+            static constexpr const char* all_labels[] = {"2x", "3x", "4x", "5x",
+                                                         "6x", "7x", "8x"};
+            static constexpr int all_values[] = {2, 3, 4, 5, 6, 7, 8};
+            const char* fg_labels[7];
+            int fg_values[7];
+            for (int i = 0; i < max_multiplier - 1; ++i) {
+                fg_labels[i] = all_labels[i];
+                fg_values[i] = all_values[i];
+            }
+            ImGui::BeginDisabled(provider == Gow3Settings::FrameGenOff);
+            ChoiceRow("Frame Generation multiplier", s.frame_gen_multiplier, fg_labels, fg_values,
+                      max_multiplier - 1,
+                      "Total output multiplier: 2x presents one generated frame per rendered "
+                      "frame, up to 8x. AMD FSR 3 is 2x only; NVIDIA DLSS supports what the "
+                      "GPU/driver offers (3x/4x and above need Multi Frame Generation).");
             ImGui::EndDisabled();
             ImGui::EndTable();
         }

@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <deque>
 
 #include <condition_variable>
@@ -27,6 +29,16 @@ struct Liverpool;
 
 namespace Vulkan {
 
+struct FrameGenOutput {
+    vk::Image image{};
+    VmaAllocation allocation{};
+    vk::ImageView view{};
+    vk::Format format{};
+    u32 width{0}, height{0};
+    vk::ImageLayout layout{vk::ImageLayout::eUndefined};
+    bool storage{false}; ///< created with storage usage (DLSS); FSR 3 renders into it instead
+};
+
 struct Frame {
     u32 width;
     u32 height;
@@ -38,6 +50,11 @@ struct Frame {
     u64 ready_tick;
     bool is_hdr{false};
     u8 id{};
+    // Frame Generation outputs for this presentation frame (up to 8x: 7 generated frames).
+    std::array<FrameGenOutput, 7> fg_outputs{};
+    u32 fg_count{0};
+    /// Frame ID of this frame's FSR 3 Frame Generation bridge imports, retired after its fence.
+    u64 fg_fsr3_id{0};
 
 };
 
@@ -48,6 +65,7 @@ enum SchedulerType {
 };
 
 class Rasterizer;
+class Fsr3FrameGen;
 
 class Presenter {
 public:
@@ -118,12 +136,29 @@ public:
         return swapchain.long_acquire_waits.load(std::memory_order_relaxed);
     }
 
+    /// NVIDIA Reflex (VK_NV_low_latency2): delay the next guest input/frame when the driver
+    /// asks for it. Called on the guest thread after submitting a real flip.
+    void LatencySleep() {
+        swapchain.LatencySleep();
+    }
+    /// Guest input path: if a frame was presented and Reflex is active, sleep once before
+    /// sampling the next input.
+    void LatencySleepIfPending();
+    /// AMD Anti-Lag (VK_AMD_anti_lag): mark the INPUT stage before sampling the next input.
+    void AntiLagInputStage() {
+        swapchain.AntiLagInputStage();
+    }
+
 private:
     Frame* GetRenderFrame();
 
     void RecreateFrame(Frame* frame, u32 width, u32 height);
 
     void SetExpectedGameSize(s32 width, s32 height);
+    bool EnsureFrameGenImage(Frame* frame, u32 index, u32 width, u32 height, vk::Format format,
+                             bool storage);
+    void RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf);
+    bool PresentFrameGen(Frame* frame, u32 index);
 
 private:
     float expected_ratio{1920.0 / 1080.0f};
@@ -149,6 +184,15 @@ private:
     std::vector<Frame> present_frames;
     std::queue<Frame*> free_queue;
     Frame* last_submit_frame;
+    bool frame_gen_reset{true};
+    std::atomic<bool> reflex_sleep_pending{false};
+    u64 last_frame_gen_serial{};
+    u64 frame_gen_frame_id{};
+    int last_frame_gen_provider{-1};
+    std::unique_ptr<Fsr3FrameGen> fsr3_frame_gen;
+    std::chrono::steady_clock::time_point last_real_present{};
+    bool have_last_real_present{false};
+    std::chrono::nanoseconds frame_gen_interval{16'666'667};
     std::mutex free_mutex;
     std::condition_variable free_cv;
     std::atomic<u32> long_frame_waits{0};

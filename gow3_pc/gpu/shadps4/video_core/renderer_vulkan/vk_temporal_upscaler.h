@@ -125,6 +125,20 @@ public:
     };
     bool DisplayOverride(VAddr address, Display& display);
 
+    /// Frame Generation inputs captured by the last upscale (the camera pass data is
+    /// cleared at the display pass, before the presenter reads them).
+    struct FrameGenInputs {
+        vk::Image depth_image{}, motion_image{};
+        vk::ImageView depth_view{}, motion_view{};
+        vk::Format depth_format{};
+        u32 render_width = 0, render_height = 0;
+        Dlss::FrameGenCamera camera;
+        bool reset = true;
+        bool valid = false;
+        u64 serial = 0;
+    };
+    [[nodiscard]] bool GetFrameGenInputs(FrameGenInputs& out) const;
+
     /// gow3: Uncharted drawn below the output size (velocity mode, GOW3_RENDER_RES smaller than
     /// GOW3_OUTPUT_RES, GOW3_UI_COMPOSITE_PS). The game copies its finished frame back into the
     /// display buffer with that pixel shader and draws the HUD and menus over it. That copy is
@@ -265,11 +279,16 @@ private:
     };
     std::mutex display_mutex;
     std::unordered_map<VAddr, DisplayImage> displays;
+    mutable std::mutex frame_gen_mutex;
+    FrameGenInputs frame_gen_inputs;
+    u64 frame_gen_serial = 0;
     /// The host buffer for a display buffer at ui_width x ui_height (display_mutex held).
     DisplayImage& HostDisplay(VAddr address, vk::Format format);
     /// Upscales source (the finished frame at the render size) into ui_image; draws into source
     /// go to ui_image after it.
     void UpscaleToUi(VideoCore::ImageId source);
+    void CaptureFrameGen(u32 w, u32 h, vk::Image depth_image, vk::ImageView depth_view,
+                         vk::Format depth_format);
     u64 composite_ps = 0;
     u64 tonemap_ps = 0;               ///< the draw finishing the frame (GOW3_UI_TONEMAP_PS)
     VideoCore::ImageId tonemap_target{};

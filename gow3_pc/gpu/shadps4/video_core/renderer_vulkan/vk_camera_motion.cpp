@@ -50,6 +50,85 @@ std::array<float, 12> Multiply(const std::array<float, 12>& a, const std::array<
     return out;
 }
 
+using Mat4 = std::array<std::array<float, 4>, 4>;
+
+Mat4 Multiply4(const Mat4& a, const Mat4& b) {
+    Mat4 out{};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            for (int k = 0; k < 4; ++k) {
+                out[r][c] += a[r][k] * b[k][c];
+            }
+        }
+    }
+    return out;
+}
+
+Mat4 From3x4(const std::array<float, 12>& m) {
+    return {{{m[0], m[1], m[2], m[3]},
+             {m[4], m[5], m[6], m[7]},
+             {m[8], m[9], m[10], m[11]},
+             {0.0f, 0.0f, 0.0f, 1.0f}}};
+}
+
+Mat4 Projection(const std::array<float, 4>& proj) {
+    return {{{proj[0], 0.0f, 0.0f, 0.0f},
+             {0.0f, proj[1], 0.0f, 0.0f},
+             {0.0f, 0.0f, proj[2], proj[3]},
+             {0.0f, 0.0f, 1.0f, 0.0f}}};
+}
+
+Mat4 Identity4() {
+    return {{{1.0f, 0.0f, 0.0f, 0.0f},
+             {0.0f, 1.0f, 0.0f, 0.0f},
+             {0.0f, 0.0f, 1.0f, 0.0f},
+             {0.0f, 0.0f, 0.0f, 1.0f}}};
+}
+
+bool Inverse4(const Mat4& in, Mat4& out) {
+    std::array<std::array<double, 8>, 4> a{};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            a[r][c] = in[r][c];
+        }
+        a[r][r + 4] = 1.0;
+    }
+    for (int col = 0; col < 4; ++col) {
+        int pivot = col;
+        for (int r = col + 1; r < 4; ++r) {
+            if (std::abs(a[r][col]) > std::abs(a[pivot][col])) {
+                pivot = r;
+            }
+        }
+        if (std::abs(a[pivot][col]) < 1e-12) {
+            return false;
+        }
+        std::swap(a[pivot], a[col]);
+        const double d = a[col][col];
+        for (int c = 0; c < 8; ++c) {
+            a[col][c] /= d;
+        }
+        for (int r = 0; r < 4; ++r) {
+            if (r == col) {
+                continue;
+            }
+            const double f = a[r][col];
+            if (f == 0.0) {
+                continue;
+            }
+            for (int c = 0; c < 8; ++c) {
+                a[r][c] -= f * a[col][c];
+            }
+        }
+    }
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            out[r][c] = float(a[r][c + 4]);
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 CameraMotion::CameraMotion(const Instance& instance_, Scheduler& scheduler_,
@@ -224,7 +303,88 @@ std::array<std::array<float, 4>, 3> CameraMotion::TaaDepthParameters() const noe
     }
     const auto transform = Multiply(previous.view, current.inv_view);
     return {current.proj, previous.proj,
-            {transform[8], transform[9], transform[10], transform[11]}};
+                {transform[8], transform[9], transform[10], transform[11]}};
+}
+
+Dlss::FrameGenCamera CameraMotion::FrameGenCameraState(u32 width, u32 height) const noexcept {
+    Dlss::FrameGenCamera out{};
+    out.depth_inverted = false;
+    out.camera_motion_included = true;
+    out.jitter = jitter;
+    out.mvec_scale = {1.0f, 1.0f};
+    out.near_plane = Near();
+    out.far_plane = 3000.0f;
+    out.fov = VerticalFov();
+    out.aspect_ratio = height ? float(width) / float(height) : 16.0f / 9.0f;
+    if (velocity_mode) {
+        const auto& camera = velocity_camera;
+        if (!camera.valid || camera.uv_to_view[0] == 0.0f || camera.uv_to_view[1] == 0.0f) {
+            return out;
+        }
+        const std::array<float, 4> proj{2.0f / camera.uv_to_view[0],
+                                        -2.0f / camera.uv_to_view[1],
+                                        camera.depth_to_z[0], camera.depth_to_z[1]};
+        const Mat4 projection = Projection(proj);
+        Mat4 projection_inv{};
+        if (!Inverse4(projection, projection_inv)) {
+            return out;
+        }
+        const Mat4 view_to_prev_clip{{
+            {camera.to_previous_clip[0], camera.to_previous_clip[1],
+             camera.to_previous_clip[2], camera.to_previous_clip[3]},
+            {camera.to_previous_clip[4], camera.to_previous_clip[5],
+             camera.to_previous_clip[6], camera.to_previous_clip[7]},
+            {proj[2] * camera.to_previous_clip[8], proj[2] * camera.to_previous_clip[9],
+             proj[2] * camera.to_previous_clip[10],
+             proj[2] * camera.to_previous_clip[11] + proj[3]},
+            {camera.to_previous_clip[8], camera.to_previous_clip[9],
+             camera.to_previous_clip[10], camera.to_previous_clip[11]},
+        }};
+        out.view_to_clip = projection;
+        out.clip_to_view = projection_inv;
+        out.clip_to_lens_clip = Identity4();
+        out.clip_to_prev_clip = Multiply4(view_to_prev_clip, projection_inv);
+        if (!Inverse4(out.clip_to_prev_clip, out.prev_clip_to_clip)) {
+            return out;
+        }
+        // The velocity pass carries no absolute world pose; the relative matrices above are the
+        // camera motion frame generation reprojects with.
+        out.pos = {0.0f, 0.0f, 0.0f};
+        out.up = {0.0f, 1.0f, 0.0f};
+        out.right = {1.0f, 0.0f, 0.0f};
+        out.fwd = {0.0f, 0.0f, 1.0f};
+        out.valid = true;
+        return out;
+    }
+    if (!current.valid || !previous.valid) {
+        return out;
+    }
+    const Mat4 view = From3x4(current.view);
+    const Mat4 inverse_view = From3x4(current.inv_view);
+    const Mat4 prev_view = From3x4(previous.view);
+    const Mat4 prev_inverse_view = From3x4(previous.inv_view);
+    const Mat4 projection = Projection(current.proj);
+    const Mat4 prev_projection = Projection(previous.proj);
+    Mat4 projection_inv{}, prev_projection_inv{};
+    if (!Inverse4(projection, projection_inv) ||
+        !Inverse4(prev_projection, prev_projection_inv)) {
+        return out;
+    }
+    const Mat4 view_to_clip = Multiply4(projection, view);
+    const Mat4 prev_view_to_clip = Multiply4(prev_projection, prev_view);
+    const Mat4 clip_to_view = Multiply4(inverse_view, projection_inv);
+    const Mat4 prev_clip_to_view = Multiply4(prev_inverse_view, prev_projection_inv);
+    out.view_to_clip = view_to_clip;
+    out.clip_to_view = clip_to_view;
+    out.clip_to_lens_clip = Identity4();
+    out.clip_to_prev_clip = Multiply4(prev_view_to_clip, clip_to_view);
+    out.prev_clip_to_clip = Multiply4(view_to_clip, prev_clip_to_view);
+    out.pos = {current.inv_view[3], current.inv_view[7], current.inv_view[11]};
+    out.right = {current.inv_view[0], current.inv_view[4], current.inv_view[8]};
+    out.up = {current.inv_view[1], current.inv_view[5], current.inv_view[9]};
+    out.fwd = {current.inv_view[2], current.inv_view[6], current.inv_view[10]};
+    out.valid = true;
+    return out;
 }
 
 vk::ImageView CameraMotion::ObjectMotionView() const noexcept {

@@ -49,6 +49,9 @@ void gow3gpu_match_loading(int active, const char *title, const char *map, const
                            const char *picture);
 /* 1 while the in-game settings menu is open: the game's pad input is held neutral. */
 int gow3gpu_overlay_captures_input(void);
+/* Low-latency input hook (runtime_pad.c, before sampling input): NVIDIA Reflex sleeps once
+ * when a frame was presented; AMD Anti-Lag marks the INPUT stage of the current frame. */
+void gow3gpu_reflex_sleep(void);
 /* The game window is the foreground window (Windows): the gamepad is read only then. */
 int gow3gpu_window_foreground(void);
 /* Mouse movement since the last call (pixels) and held sources (bit 0 left, 1 middle, 2 right,

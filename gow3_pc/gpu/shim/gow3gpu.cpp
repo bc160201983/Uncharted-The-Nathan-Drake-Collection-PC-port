@@ -36,6 +36,9 @@
 #include "core/signals.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/renderer_vulkan/vk_presenter.h"
+
+extern std::unique_ptr<Vulkan::Presenter> presenter;
 
 extern "C" {
 // runtime_memory.c
@@ -606,6 +609,17 @@ ScreenshotRequests ConsumeScreenshotRequests() { return {}; }
 
 extern "C" int gow3gpu_overlay_captures_input(void) {
     return Gow3Overlay::CapturesInput() ? 1 : 0;
+}
+
+// Low-latency input hook, called by runtime_pad.c before sampling pad input. NVIDIA Reflex
+// sleeps here until the driver releases the next frame; AMD Anti-Lag marks the INPUT stage
+// of the current frame with the frameIndex its PRESENT stage will use. Both are no-ops when
+// their extension is unavailable or their toggle is off.
+extern "C" void gow3gpu_reflex_sleep(void) {
+    if (presenter) {
+        presenter->LatencySleepIfPending();
+        presenter->AntiLagInputStage();
+    }
 }
 
 extern "C" int gow3gpu_text_input_begin(const char* initial, const char* prompt) {

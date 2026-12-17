@@ -39,7 +39,7 @@ int main() {
     const char* path = "graphics-settings-test.ini";
     {
         std::ofstream out(path);
-        out << "display_mode=borderless\nvsync=0\nfps_limit=240\nasync_shaders=0\n"
+        out << "display_mode=borderless\nvsync=0\nanti_lag=1\nfps_limit=240\nasync_shaders=0\n"
                "render_resolution=1440p\nengine_fps=240\ndeferred_readback=0\nstale_readback=1\n"
                "fsr1=1\nrcas=0\nrcas_strength=40\nframes_queued=2\n";
     }
@@ -47,7 +47,7 @@ int main() {
     SetTestEnv("GOW3_ASYNC_SHADERS", "");
     auto& v = Gow3Settings::Get();
     Gow3Settings::Load();
-    assert(v.display_mode == G::Borderless && !v.vsync && v.fps_limit == G::MaxFpsLimit && !v.async_shaders);
+    assert(v.display_mode == G::Borderless && !v.vsync && v.anti_lag && v.fps_limit == G::MaxFpsLimit && !v.async_shaders);
     assert(v.render_resolution == 3 && v.engine_fps == 240 && !v.deferred_readback && v.stale_readback);
     assert(v.fsr1 && !v.rcas && v.rcas_strength == 40 && v.frames_queued == 2);
     assert(!Gow3Settings::GraphicsNeedRestart());
@@ -67,7 +67,7 @@ int main() {
 
     Gow3Settings::Save();
     const std::string saved = Read(path);
-    for (const char* line : {"display_mode=borderless\n", "vsync=0\n", "fps_limit=60\n", "async_shaders=0\n",
+    for (const char* line : {"display_mode=borderless\n", "vsync=0\n", "anti_lag=1\n", "fps_limit=60\n", "async_shaders=0\n",
                              "render_resolution=1440p\n", "engine_fps=240\n", "deferred_readback=0\n",
                              "stale_readback=1\n", "fsr1=1\n", "rcas=0\n", "rcas_strength=40\n",
                              "frames_queued=2\n"}) {

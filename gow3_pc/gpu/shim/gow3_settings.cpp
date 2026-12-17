@@ -150,6 +150,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.display_mode = Gow3Graphics::ParseDisplayMode(value);
     } else if (key == "vsync") {
         v.vsync = i != 0;
+    } else if (key == "reflex") {
+        v.reflex = i != 0;
+    } else if (key == "anti_lag") {
+        v.anti_lag = i != 0;
     } else if (key == "fps_limit") {
         v.fps_limit = Gow3Graphics::ParseFpsLimit(i);
     } else if (key == "async_shaders") {
@@ -162,6 +166,24 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.rcas_strength = Gow3Graphics::ParseRcasStrength(value.empty() ? -1 : i);
     } else if (key == "frames_queued") {
         v.frames_queued = Gow3Graphics::ParseFramesQueued(value.empty() ? -1 : i);
+    } else if (key == "frame_gen") {
+        // Provider enum. Old bool configs (0 off, 1 on) remain valid: 1 means DLSS.
+        int provider = FrameGenOff;
+        if (value == "dlss") {
+            provider = FrameGenDlss;
+        } else if (value == "fsr3") {
+            provider = FrameGenFsr3;
+        } else if (value == "off") {
+            provider = FrameGenOff;
+        } else {
+            provider = i == 1 ? FrameGenDlss : i == 2 ? FrameGenFsr3 : FrameGenOff;
+        }
+        v.frame_gen = provider;
+        if (provider == FrameGenFsr3) {
+            v.frame_gen_multiplier = 2; // FSR 3 Frame Generation is 2x only
+        }
+    } else if (key == "frame_gen_multiplier") {
+        v.frame_gen_multiplier = std::clamp(i, 2, 8);
     } else if (key == "render_resolution") {
         v.render_resolution = Gow3Graphics::ParseResolution(value);
     } else if (key == "engine_fps") {
@@ -206,6 +228,35 @@ void Set(Values& v, const std::string& key, const std::string& value) {
 Values& Get() {
     static Values values;
     return values;
+}
+
+int ActiveFrameGenProvider() {
+    const auto& v = Get();
+    const int provider = v.frame_gen.load();
+    if (provider == FrameGenOff) {
+        return -1;
+    }
+    const int upscaler = v.upscaler.load();
+    const bool dlss_ready = v.dlss_frame_gen_supported.load() && upscaler == UpscalerDlss;
+    // FSR 3 Frame Generation shares the temporal inputs captured by the upscaler path for
+    // FSR 3, FSR 4, DLSS and TAA. Off (also FSR 1) captures none.
+    const bool fsr3_ready = v.fsr3_frame_gen_supported.load() && upscaler != UpscalerOff;
+    switch (provider) {
+    case FrameGenDlss:
+        return dlss_ready ? FrameGenDlss : -1;
+    case FrameGenFsr3:
+        return fsr3_ready ? FrameGenFsr3 : -1;
+    default:
+        return -1;
+    }
+}
+
+bool FrameGenActive() {
+    return ActiveFrameGenProvider() >= 0;
+}
+
+bool ReflexActive() {
+    return FrameGenActive() || Get().reflex.load();
 }
 
 namespace {
@@ -272,6 +323,8 @@ void Load() {
         {"GOW3_ASYNC_SHADERS", "async_shaders"},      {"GOW3_DEFERRED_READBACK", "deferred_readback"},
         {"GOW3_STALE_READBACK", "stale_readback"},     {"GOW3_FSR1", "fsr1"},
         {"GOW3_RCAS", "rcas"},                        {"GOW3_FRAMES_AHEAD", "frames_queued"},
+        {"GOW3_FRAME_GEN", "frame_gen"},              {"GOW3_FRAME_GEN_MULTIPLIER", "frame_gen_multiplier"},
+        {"GOW3_REFLEX", "reflex"},                    {"GOW3_ANTI_LAG", "anti_lag"},
         {"GOW3_PAD_MAP", "pad_map"},                  {"GOW3_KEY_MAP", "key_map"},
         {"GOW3_MOUSE_MAP", "mouse_map"},              {"GOW3_MOUSE", "mouse"},
         {"GOW3_MOUSE_SENS", "mouse_sens"},            {"GOW3_MOUSE_INVERT", "mouse_invert"},
@@ -283,6 +336,10 @@ void Load() {
         if (const char* value = std::getenv(env); value && value[0]) {
             Set(v, key, value);
         }
+    }
+    // AMD FSR 3 Frame Generation is 2x only, whatever order the file or environment set the keys.
+    if (v.frame_gen.load() == FrameGenFsr3) {
+        v.frame_gen_multiplier = 2;
     }
     v.startup_preset = v.preset;
     v.startup_upscaler = v.upscaler;
@@ -330,6 +387,41 @@ void ConfigureDlssSupport(bool available, const char* problem) {
         std::printf("Upscaler: DLSS unavailable (%s); falling back to FSR 3.1\n",
                     kept.empty() ? "gow3_dlss.dll or nvngx_dlss.dll missing" : kept.c_str());
         v.upscaler = UpscalerFsr3;
+    }
+}
+
+void ConfigureFrameGenSupport(bool available, const char* problem, int max_frames) {
+    auto& v = Get();
+    v.dlss_frame_gen_supported = available;
+    v.dlss_frame_gen_max_multiplier = available ? std::clamp(max_frames + 1, 2, 8) : 0;
+    if (available && v.frame_gen_multiplier > v.dlss_frame_gen_max_multiplier) {
+        v.frame_gen_multiplier = v.dlss_frame_gen_max_multiplier.load();
+    }
+    static std::string kept;
+    kept = problem ? problem : "";
+    v.dlss_frame_gen_problem = available || kept.empty() ? nullptr : kept.c_str();
+    if (v.frame_gen.load() == FrameGenDlss && !available) {
+        std::printf("Frame Generation: DLSS unavailable (%s); switched off\n",
+                    kept.empty() ? "nvngx_dlssg.dll missing or GPU/driver unsupported"
+                                 : kept.c_str());
+        v.frame_gen = FrameGenOff;
+    }
+}
+
+void ConfigureFsr3FrameGenSupport(bool available, const char* problem) {
+    auto& v = Get();
+    v.fsr3_frame_gen_supported = available;
+    static std::string kept;
+    kept = problem ? problem : "";
+    v.fsr3_frame_gen_problem = available || kept.empty() ? nullptr : kept.c_str();
+    if (v.frame_gen.load() == FrameGenFsr3 && !available) {
+        std::printf("Frame Generation: unavailable (%s); switched off\n",
+                    kept.empty() ? "FSR 3 Frame Generation is not supported on this GPU"
+                                 : kept.c_str());
+        v.frame_gen = FrameGenOff;
+    }
+    if (v.frame_gen.load() == FrameGenFsr3) {
+        v.frame_gen_multiplier = 2;
     }
 }
 
@@ -415,15 +507,18 @@ KeyValues Current() {
                  int(v.overlay_items >> 6 & 1), v.overlay_scale.load(), v.overlay_corner.load(),
                  v.overlay_opacity.load(), v.overlay_layout.load(), v.menu_tab.load());
     Append(text,
-                 "display_mode=%s\nvsync=%d\nfps_limit=%d\nasync_shaders=%d\n"
+                 "display_mode=%s\nvsync=%d\nreflex=%d\nanti_lag=%d\nfps_limit=%d\nasync_shaders=%d\n"
                  "fsr1=%d\nrcas=%d\nrcas_strength=%d\nframes_queued=%d\n"
                  "deferred_readback=%d\nstale_readback=%d\n"
                  "restart_unconfirmed=%d\n",
                  Gow3Graphics::DisplayModeKeys[std::clamp(v.display_mode.load(), 0, 2)].data(),
-                 int(v.vsync.load()), v.fps_limit.load(), int(v.async_shaders.load()),
+                 int(v.vsync.load()), int(v.reflex.load()), int(v.anti_lag.load()),
+                 v.fps_limit.load(), int(v.async_shaders.load()),
                  int(v.fsr1.load()), int(v.rcas.load()), v.rcas_strength.load(), v.frames_queued.load(),
                  int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
+    Append(text, "frame_gen=%d\nframe_gen_multiplier=%d\n", int(v.frame_gen.load()),
+           v.frame_gen_multiplier.load());
     // Read by run.sh at start.
     Append(text, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");
@@ -495,6 +590,17 @@ const char* PresetName(int preset) {
 const char* UpscalerName(int upscaler) {
     static constexpr const char* names[UpscalerCount] = {"off", "fsr3", "fsr4", "fsr411", "taa", "dlss"};
     return names[std::clamp(upscaler, 0, UpscalerCount - 1)];
+}
+
+const char* FrameGenProviderName(int provider) {
+    static constexpr const char* names[FrameGenProviderCount] = {"off", "dlss", "fsr3"};
+    return names[std::clamp(provider, 0, FrameGenProviderCount - 1)];
+}
+
+int ParseFrameGenProvider(const std::string& value) {
+    if (value == "dlss") return FrameGenDlss;
+    if (value == "fsr3") return FrameGenFsr3;
+    return FrameGenOff;
 }
 
 } // namespace Gow3Settings
