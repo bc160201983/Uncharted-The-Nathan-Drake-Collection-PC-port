@@ -401,6 +401,10 @@ bool TemporalUpscaler::OnFrameStart() {
     ui_phase = false;
     ui_read_barrier = false;
     done_this_frame = false;
+    {
+        std::scoped_lock lock{frame_gen_mutex};
+        frame_gen_blocked = false;
+    }
     ldr_target = {};
     scene_color = {};
     snapshot_taken = false;
@@ -1144,7 +1148,9 @@ void TemporalUpscaler::Run() {
     } else {
         camera_motion.RecordMotion(cmdbuf, input_depth_view, *motion_view, w, h);
     }
-    CaptureFrameGen(w, h, input_depth, input_depth_view, depth_format);
+    if (Gow3Settings::FrameGenSelected()) {
+        CaptureFrameGen(w, h, input_depth, input_depth_view, depth_format);
+    }
     own_barrier(vk::Image(motion_image), vk::ImageLayout::eGeneral,
                 vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
                 vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eShaderRead);
@@ -1715,7 +1721,9 @@ void TemporalUpscaler::RunScaled() {
     } else {
         camera_motion.RecordMotion(cmdbuf, depth_view, *motion_view, w, h);
     }
-    CaptureFrameGen(w, h, depth_image, depth_view, depth_format);
+    if (Gow3Settings::FrameGenSelected()) {
+        CaptureFrameGen(w, h, depth_image, depth_view, depth_format);
+    }
     barrier(vk::Image(motion_image), vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
             vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
             vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eShaderRead);
@@ -2456,7 +2464,21 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
 bool TemporalUpscaler::GetFrameGenInputs(FrameGenInputs& out) const {
     std::scoped_lock lock{frame_gen_mutex};
     out = frame_gen_inputs;
-    return out.valid;
+    return UiComposition::FrameGenerationAllowed(out.valid, frame_gen_blocked);
+}
+
+void TemporalUpscaler::BlockFrameGenerationForUi3D() {
+    std::scoped_lock lock{frame_gen_mutex};
+    if (!frame_gen_blocked && Gow3Settings::ActiveFrameGenProvider() >= 0) {
+        static bool noted = false;
+        if (!noted) {
+            noted = true;
+            std::printf("Frame Generation: paused for post-upscale 3D UI/menu depth "
+                        "(Treasures/pickup model is not in the scene depth and motion)\n");
+            std::fflush(stdout);
+        }
+    }
+    frame_gen_blocked = true;
 }
 
 void TemporalUpscaler::CaptureFrameGen(u32 w, u32 h, vk::Image depth_image,

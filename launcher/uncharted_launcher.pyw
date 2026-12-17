@@ -2316,6 +2316,7 @@ class Launcher:
                         "FPS, temperatures and memory in a corner of the screen. Insert, then the Overlay "
                         "tab, changes it in the game too.")
         self.overlay_panel(page)
+        self.refresh_frame_gen_multiplier()
         return page
 
     # The performance counter's items: the ini key and the label on its pill.
@@ -2407,6 +2408,19 @@ class Launcher:
             self.latency_toggle.pack(side="top", anchor="e")
         self.latency_toggle.set_enabled(choice.get("enabled", True) and not locked)
         self.latency_toggle.set(True if locked else self.ini.get(choice["key"], "0") == "1")
+
+    def refresh_frame_gen_multiplier(self):
+        """AMD FSR 3 Frame Generation is 2x only; lock/clamp the multiplier widget for it."""
+        widget = self.widgets.get("frame_gen_multiplier")
+        if not isinstance(widget, Segmented):
+            return
+        fsr3 = latency_options.frame_gen_is_fsr3(self.ini)
+        if fsr3:
+            if self.ini.get("frame_gen_multiplier", "2") != "2":
+                self.ini["frame_gen_multiplier"] = "2"
+                self.save_ini({"frame_gen_multiplier": "2"})
+            widget.set("2")
+        widget.set_enabled(not fsr3)
 
     def page_performance(self):
         page = self.page()
@@ -3334,15 +3348,12 @@ class Launcher:
     # -- settings changes -------------------------------------------------------------------
 
     def change(self, key, value):
+        if key == "frame_gen_multiplier" and latency_options.frame_gen_is_fsr3(self.ini):
+            value = "2"  # AMD FSR 3 Frame Generation is 2x only.
         self.ini[key] = value
         self.save_ini({key: value})
-        if key == "frame_gen" and value == "2":
-            # AMD FSR 3 Frame Generation is 2x only.
-            self.ini["frame_gen_multiplier"] = "2"
-            self.save_ini({"frame_gen_multiplier": "2"})
-            widget = self.widgets.get("frame_gen_multiplier")
-            if isinstance(widget, Segmented):
-                widget.set("2")
+        if key in ("frame_gen", "frame_gen_multiplier"):
+            self.refresh_frame_gen_multiplier()
         if self.game_settings().get("preset") != "custom":
             self.game_settings()["preset"] = "custom"
             write_config(self.config)

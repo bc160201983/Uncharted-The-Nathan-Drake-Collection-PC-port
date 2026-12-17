@@ -271,7 +271,7 @@ bool Dlss::CreateFrameGen(vk::CommandBuffer command, const FrameGenDesc& desc) {
     }
     impl->frame_gen.reset();
     const Gow3DlssgFeature feature{desc.width, desc.height, desc.render_width, desc.render_height,
-                                   static_cast<VkFormat>(desc.format)};
+                                   static_cast<VkFormat>(desc.format), desc.multi_frame_count};
     if (!impl->api->CreateFrameGen(command, &feature)) {
         return false;
     }

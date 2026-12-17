@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -48,6 +49,7 @@ struct State {
     bool fg_device_ready{};
     bool fg_available{};
     int fg_max_frames{1};
+    uint32_t fg_created_frames{1};
     Gow3DlssFeature feature_desc{};
     VkDevice device{};
     bool configured{};
@@ -264,6 +266,7 @@ void ReleaseFeature() {
 }
 
 void ReleaseFrameGen() {
+    state.fg_created_frames = 1;
     if (state.fg_feature) {
         NVSDK_NGX_VULKAN_ReleaseFeature(state.fg_feature);
         state.fg_feature = nullptr;
@@ -371,6 +374,14 @@ int32_t CreateFrameGen(VkCommandBuffer command, const Gow3DlssgFeature* desc) {
     settings.RenderWidth = desc->render_width;
     settings.RenderHeight = desc->render_height;
     settings.DynamicResolutionScaling = false;
+    const uint32_t multi_frame_count = std::clamp<uint32_t>(
+        desc->multi_frame_count ? desc->multi_frame_count : 1u, 1u,
+        static_cast<uint32_t>(std::max(state.fg_max_frames, 1)));
+    // This is an input parameter; NGX reads it from the create parameter map as well as the
+    // per-evaluate options. Without it a 3x/4x feature is created as 2x (generated frames can
+    // duplicate/hold the real frame).
+    NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_MultiFrameCount,
+                              multi_frame_count);
     NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_InternalWidth,
                               desc->render_width);
     NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_InternalHeight,
@@ -395,8 +406,10 @@ int32_t CreateFrameGen(VkCommandBuffer command, const Gow3DlssgFeature* desc) {
         ReleaseFrameGen();
         return 0;
     }
-    Log(0, "DLSS Frame Generation %ux%u from %ux%u, format %d", desc->width, desc->height,
-        desc->render_width, desc->render_height, static_cast<int>(desc->format));
+    state.fg_created_frames = multi_frame_count;
+    Log(0, "DLSS Frame Generation %ux%u from %ux%u, format %d, %ux total", desc->width,
+        desc->height, desc->render_width, desc->render_height, static_cast<int>(desc->format),
+        multi_frame_count + 1);
     return 1;
 }
 
@@ -413,8 +426,9 @@ int32_t EvaluateFrameGen(VkCommandBuffer command, const Gow3DlssgEvaluate* evalu
     parameters.pMVecs = &motion;
     parameters.pOutputInterpFrame = &output;
     NVSDK_NGX_DLSSG_Opt_Eval_Params options{};
+    const uint32_t created_frames = std::max(state.fg_created_frames, 1u);
     options.multiFrameCount = std::clamp(evaluate->frame_count ? evaluate->frame_count : 1u, 1u,
-                                         unsigned(state.fg_max_frames));
+                                         std::min(created_frames, unsigned(state.fg_max_frames)));
     options.multiFrameIndex = std::clamp(evaluate->frame_index ? evaluate->frame_index : 1u, 1u,
                                          options.multiFrameCount);
     for (int r = 0; r < 4; ++r) {
@@ -445,8 +459,15 @@ int32_t EvaluateFrameGen(VkCommandBuffer command, const Gow3DlssgEvaluate* evalu
     options.colorBuffersHDR = evaluate->hdr != 0;
     options.depthInverted = evaluate->depth_inverted != 0;
     options.cameraMotionIncluded = evaluate->camera_motion_included != 0;
-    options.reset = evaluate->reset != 0;
+    // Reset is only meaningful for the first intermediate frame of a pair; the SDK ignores it
+    // for later indices (and passing it on every inner frame can break MFG history).
+    options.reset = evaluate->reset != 0 && options.multiFrameIndex == 1;
     options.notRenderingGameFrames = evaluate->not_rendering_game_frames != 0;
+    // 0 is a valid static-pixel motion vector; mark invalid pixels with a real sentinel so
+    // DLSS-G can distinguish them instead of trusting zero as optical-flow input.
+    options.motionVectorsInvalidValue = std::numeric_limits<float>::max();
+    options.motionVectorsDilated = false;
+    options.menuDetectionEnabled = false;
     NVSDK_NGX_Parameter_SetULL(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID,
                                evaluate->backbuffer_frame_id);
     return Check("DLSS Frame Generation evaluation",

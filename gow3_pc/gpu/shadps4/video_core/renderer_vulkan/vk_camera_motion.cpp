@@ -347,12 +347,19 @@ Dlss::FrameGenCamera CameraMotion::FrameGenCameraState(u32 width, u32 height) co
         if (!Inverse4(out.clip_to_prev_clip, out.prev_clip_to_clip)) {
             return out;
         }
-        // The velocity pass carries no absolute world pose; the relative matrices above are the
-        // camera motion frame generation reprojects with.
-        out.pos = {0.0f, 0.0f, 0.0f};
-        out.up = {0.0f, 1.0f, 0.0f};
-        out.right = {1.0f, 0.0f, 0.0f};
-        out.fwd = {0.0f, 0.0f, 1.0f};
+        out.pos = camera.pos;
+        out.up = camera.up;
+        out.right = camera.right;
+        out.fwd = camera.fwd;
+        // depth = zs + zo / z, so depth 1 is the far plane: z_far = zo / (1 - zs).
+        const float far_denom = 1.0f - camera.depth_to_z[0];
+        if (std::abs(far_denom) > 1e-6f) {
+            const float z_far = camera.depth_to_z[1] / far_denom;
+            if (std::isfinite(z_far) && std::abs(z_far) > out.near_plane &&
+                std::abs(z_far) < 1e7f) {
+                out.far_plane = std::abs(z_far);
+            }
+        }
         out.valid = true;
         return out;
     }
@@ -481,6 +488,11 @@ void CameraMotion::OnVelocityConstants(const float* c, u32 dwords) {
     }
     camera.uv_to_view = {c[0], c[1], c[2], c[3]};
     camera.depth_to_z = {c[8], c[9]};
+    // c[12..23] is the 3x4 view-to-world matrix [M|t] the velocity pass uses (p = M view + t).
+    camera.right = {c[12], c[16], c[20]};
+    camera.up = {c[13], c[17], c[21]};
+    camera.fwd = {c[14], c[18], c[22]};
+    camera.pos = {c[15], c[19], c[23]};
     camera.valid = c[9] != 0.0f &&
                    std::all_of(camera.to_previous_clip.begin(), camera.to_previous_clip.end(),
                                [](float v) { return std::isfinite(v); });

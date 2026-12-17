@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define GOW3_DLSS_BRIDGE_ABI 3
+#define GOW3_DLSS_BRIDGE_ABI 4
 
 typedef void (*Gow3DlssLogFn)(int warning, const char* message);
 
@@ -56,6 +56,7 @@ typedef struct Gow3DlssgFeature {
     uint32_t render_width;  // scene/depth/motion vector width
     uint32_t render_height; // scene/depth/motion vector height
     VkFormat format;        // display-ready color format (SDR 8-bit)
+    uint32_t multi_frame_count; // generated frames per rendered frame: 1=2x, 2=3x, 3=4x
 } Gow3DlssgFeature;
 
 typedef struct Gow3DlssgEvaluate {

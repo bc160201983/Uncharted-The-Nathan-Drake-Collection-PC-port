@@ -270,7 +270,7 @@ bool Swapchain::Present(bool latency_frame) {
     };
 
     const uint64_t present_id = ++latency_present_id;
-    if (set_latency_marker) {
+    if (set_latency_marker && latency_mode_enabled.load(std::memory_order_relaxed)) {
         const VkSetLatencyMarkerInfoNV marker{
             .sType = VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV,
             .pNext = nullptr,
@@ -290,7 +290,7 @@ bool Swapchain::Present(bool latency_frame) {
         Gow3Stats::WaitTimer timer{Gow3Stats::present_ns};
         result = instance.GetPresentQueue().presentKHR(present_info);
     }
-    if (set_latency_marker) {
+    if (set_latency_marker && latency_mode_enabled.load(std::memory_order_relaxed)) {
         const VkSetLatencyMarkerInfoNV marker{
             .sType = VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV,
             .pNext = nullptr,
@@ -526,6 +526,7 @@ void Swapchain::SetupLatency() {
         device.createSemaphore(vk::SemaphoreCreateInfo{.pNext = &timeline});
     if (result != vk::Result::eSuccess) {
         std::printf("Reflex: could not create the latency sleep semaphore\n");
+        Gow3Settings::Get().reflex_supported = false;
         return;
     }
     latency_semaphore = semaphore;
@@ -546,6 +547,7 @@ void Swapchain::SetupLatency() {
             latency_semaphore = nullptr;
         }
         latency_mode_enabled = false;
+        Gow3Settings::Get().reflex_supported = false;
         return;
     }
     latency_mode_enabled = active;
@@ -573,6 +575,8 @@ void Swapchain::SetLatencyMode(bool enabled) {
             logged_mode_failure = true;
             std::printf("Reflex: vkSetLatencySleepModeNV failed; low latency unavailable\n");
         }
+        Gow3Settings::Get().reflex_supported = false;
+        latency_mode_enabled = false;
         return;
     }
     latency_mode_enabled = enabled;

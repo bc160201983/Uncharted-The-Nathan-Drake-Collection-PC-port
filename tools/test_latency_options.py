@@ -45,6 +45,14 @@ class LatencyTests(unittest.TestCase):
                 self.assertTrue(latency.frame_gen_selected(ini))
                 self.assertTrue(latency.reflex_locked(ini))
 
+    def test_fsr3_frame_generation_is_2x_only(self):
+        for value in ("2", "fsr3"):
+            with self.subTest(value=value):
+                self.assertTrue(latency.frame_gen_is_fsr3({"frame_gen": value}))
+        for value in ("0", "1", "3", "dlss", "off", ""):
+            with self.subTest(value=value):
+                self.assertFalse(latency.frame_gen_is_fsr3({"frame_gen": value}))
+
 
 if __name__ == "__main__":
     unittest.main()

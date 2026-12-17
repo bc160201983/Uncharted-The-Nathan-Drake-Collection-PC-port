@@ -53,6 +53,12 @@ def frame_gen_selected(ini):
     return value in ("1", "2", "dlss", "fsr3")
 
 
+def frame_gen_is_fsr3(ini):
+    """True while AMD FSR 3 Frame Generation (2x only) is selected."""
+    value = str(ini.get("frame_gen", "0") or "0").strip().lower()
+    return value in ("2", "fsr3")
+
+
 def reflex_locked(ini):
     """Reflex is forced on and its control disabled while Frame Generation is selected."""
     return frame_gen_selected(ini)

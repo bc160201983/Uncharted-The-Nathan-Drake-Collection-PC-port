@@ -185,7 +185,7 @@ private:
     uint64_t latency_semaphore_value{};
     uint64_t latency_present_id{};
     std::mutex latency_mutex;
-    bool latency_mode_enabled = false;
+    std::atomic<bool> latency_mode_enabled{false};
     PFN_vkAntiLagUpdateAMD anti_lag_update{};
     std::mutex anti_lag_mutex;
     bool anti_lag_mode_on = false;

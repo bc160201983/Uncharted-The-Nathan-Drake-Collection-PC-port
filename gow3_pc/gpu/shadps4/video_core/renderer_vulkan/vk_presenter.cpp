@@ -448,7 +448,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     const u32 requested_multiplier = u32(std::clamp(settings.frame_gen_multiplier.load(), 2, 8));
     const u32 generated = std::min(max_generated, requested_multiplier - 1);
     const Dlss::FrameGenDesc desc{frame->width, frame->height, inputs.render_width,
-                                  inputs.render_height, format};
+                                  inputs.render_height, format, generated};
     if (!dlss->HasFrameGen(desc)) {
         draw_scheduler.WaitSubmitted();
         dlss->ReleaseFrameGen();
@@ -521,7 +521,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
                             frame->width, frame->height};
         frame_gen.camera = inputs.camera;
         frame_gen.camera.valid = true;
-        frame_gen.reset = reset;
+        frame_gen.reset = reset && i == 0; // MultiFrameIndex 1 is the reset frame
         frame_gen.frame_count = generated;
         frame_gen.frame_index = i + 1;
         frame_gen.not_rendering_game_frames = false;

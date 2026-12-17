@@ -68,6 +68,9 @@ public:
     /// Start of a frame in the command stream (display pass).
     bool OnFrameStart();
     bool RasterScaling() const;
+    /// A depth-tested HUD/menu draw is 3D content (e.g. the Treasures screen treasure model)
+    /// drawn after the upscale; its depth and motion are not in the frame-generation inputs.
+    void BlockFrameGenerationForUi3D();
     /// gow3: LOD bias for scene materials, log2(render / output) while a reduced scene is
     /// upscaled (0 at native size, for TAA and without an upscaler).
     [[nodiscard]] float SceneMipBias() const;
@@ -282,6 +285,10 @@ private:
     mutable std::mutex frame_gen_mutex;
     FrameGenInputs frame_gen_inputs;
     u64 frame_gen_serial = 0;
+    /// A post-upscale UI-phase draw used its own depth target this frame (3D menu/treasure
+    /// model): final colour no longer matches the captured scene depth/motion. Cleared at the
+    /// start of each frame.
+    bool frame_gen_blocked = false;
     /// The host buffer for a display buffer at ui_width x ui_height (display_mutex held).
     DisplayImage& HostDisplay(VAddr address, vk::Format format);
     /// Upscales source (the finished frame at the render size) into ui_image; draws into source

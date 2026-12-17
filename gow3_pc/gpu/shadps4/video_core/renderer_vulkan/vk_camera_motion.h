@@ -140,6 +140,9 @@ private:
         std::array<float, 12> to_previous_clip{};
         std::array<float, 4> uv_to_view{}; ///< view x = z (a u + c), view y = z (b v + d)
         std::array<float, 2> depth_to_z{}; ///< z = y / (depth - x)
+        /// Current camera pose from the same 3x4 view-to-world matrix (columns right/up/fwd/pos)
+        /// that the velocity pass uses: p = M * view + t.
+        std::array<float, 3> pos{}, right{}, up{}, fwd{};
         bool valid = false;
     } velocity_camera;
 

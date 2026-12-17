@@ -72,6 +72,7 @@ public:
         u32 width, height;
         u32 render_width, render_height;
         vk::Format format;
+        u32 multi_frame_count; // generated frames per rendered frame: 1=2x, 2=3x, 3=4x
         bool operator==(const FrameGenDesc&) const = default;
     };
     struct FrameGenCamera {
