@@ -393,24 +393,29 @@ private:
     std::unique_ptr<TemporalUpscaler> upscaler; // gow3: FSR (docs/upscaler.md)
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
-    // gow3: Uncharted 2 ultrawide HUD (hud_layout.h): the draws into a display buffer after the
-    // frame copy are drawn into the centred area of hud_aspect.
+    // gow3: the HUD and menus at non-16:9 sizes (hud_layout.h): each UI draw is fitted into the
+    // 16:9 area by its horizontal and vertical extent.
     float hud_aspect = 0.0f;   ///< GOW3_HUD_ASPECT (0: off)
     HudLayout::Tracker hud_tracker; ///< which draws are the HUD's
     bool hud_draw = false;     ///< the current draw is the HUD's
     bool hud_wide = false;     ///< GOW3_HUD_MODE=wide: side elements at the screen edges
     HudLayout::Anchor hud_anchor = HudLayout::Anchor::Centre; ///< where the current HUD draw goes
+    HudLayout::Vertical hud_vertical = HudLayout::Vertical::Full; ///< vertical fitting of the draw
     bool hud_trace = false;    ///< GOW3_HUD_TRACE: counts and shaders in the log
     float hud_k = 1.0f;        ///< this draw's horizontal squeeze (1: none)
+    float hud_k_y = 1.0f;      ///< this draw's vertical squeeze below 16:9 (1: none)
     u32 hud_width = 0;         ///< and its target's width
     bool hud_split = false;    ///< wide mode: this draw is recorded once per anchor (a third each)
     u32 hud_height = 0;        ///< and height
     float hud_wide_aspect = 0.0f; ///< GOW3_HUD_WIDE_ASPECT: area of the side elements (0: screen)
     void NoteHudDraw(u64 ps_hash, bool indexed);
-    /// The horizontal extent of a draw's vertex positions (its first float position attribute).
+    /// The extent of a draw's vertex positions (its lowest-semantic float position attribute).
     bool HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset,
-                   float& min_x, float& max_x, std::string* detail = nullptr) const;
+                   HudLayout::Extent& extent, std::string* detail = nullptr) const;
     void NoteHudTarget(const RenderState& state);
+    /// Clip-disabled UI draws get their HUD placement through the vertex shader's push-constant
+    /// viewport scale/offset instead of a Vulkan viewport.
+    void ApplyHudPushData(Shader::PushData& push_data, HudLayout::Anchor anchor) const;
     const bool host_markers_enabled;
     const bool guest_markers_enabled;
 

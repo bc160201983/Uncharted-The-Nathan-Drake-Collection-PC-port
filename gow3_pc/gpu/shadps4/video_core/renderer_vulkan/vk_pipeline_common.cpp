@@ -87,6 +87,14 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
     });
 }
 
+void Pipeline::PushConstants(const Shader::PushData& push_data) const {
+    const auto stage_flags = IsCompute() ? vk::ShaderStageFlagBits::eCompute : AllGraphicsStageBits;
+    const vk::PipelineLayout layout = *pipeline_layout;
+    scheduler.Record([layout, stage_flags, push_data](vk::CommandBuffer cmdbuf) {
+        cmdbuf.pushConstants(layout, stage_flags, 0u, sizeof(push_data), &push_data);
+    });
+}
+
 std::string Pipeline::GetDebugString() const {
     std::string stage_desc;
     for (const auto& stage : stages) {

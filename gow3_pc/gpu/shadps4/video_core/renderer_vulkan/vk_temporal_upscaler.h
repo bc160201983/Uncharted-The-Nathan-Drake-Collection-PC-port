@@ -140,6 +140,9 @@ public:
     [[nodiscard]] bool CompositeFrames() const noexcept {
         return composite_frames;
     }
+    /// The final output image size for the scaled presets; {0, 0} when the game's own target is
+    /// the output (the host image and UI are composed at target_width x target_height).
+    [[nodiscard]] std::array<u32, 2> OutputSize() const;
 
 private:
     /// gow3: views of guest images the upscaler reads, kept across frames: FSR 4 registers

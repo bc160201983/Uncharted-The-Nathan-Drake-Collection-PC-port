@@ -2485,60 +2485,19 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                          fragment ? fragment->pgm_hash : 0);
     NoteHudDraw(fragment ? fragment->pgm_hash : 0, is_indexed);
     hud_anchor = HudLayout::Anchor::Centre;
+    hud_vertical = HudLayout::Vertical::Full;
     hud_split = false;
+    HudLayout::Extent hud_extent;
+    bool hud_extent_valid = false;
+    std::string hud_detail;
     if (hud_draw) {
-        float min_x = 0.0f, max_x = 0.0f;
-        std::string detail;
-        const bool valid = HudExtent(pipeline, is_indexed, index_offset, min_x, max_x,
-                                     hud_trace ? &detail : nullptr);
+        hud_extent_valid = HudExtent(pipeline, is_indexed, index_offset, hud_extent,
+                                     hud_trace ? &hud_detail : nullptr);
+        const auto placement = HudLayout::Classify(hud_extent, false);
+        hud_anchor = placement.anchor;
+        hud_vertical = placement.vertical;
         // Only the in-game HUD is split by thirds in wide mode; menus stay in the 16:9 area.
-        hud_anchor = HudLayout::Classify(valid, min_x, max_x, false);
         hud_split = hud_wide && hud_tracker.last_over_frame && hud_anchor != HudLayout::Anchor::Full;
-        if (hud_trace) {
-            static std::mutex trace_mutex;
-            static std::unordered_map<u64, u32> traced;
-            const u64 ps = fragment ? fragment->pgm_hash : 0;
-            std::scoped_lock lock{trace_mutex};
-            if (auto& n = traced[ps]; n < 3 && traced.size() <= 32) {
-                ++n;
-                static constexpr const char* kNames[] = {"centre", "left", "right", "full"};
-                std::printf("HUD draw: vs %08x ps %08x %u %s, x %s %.3f..%.3f -> %s%s\n",
-                            u32(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash), u32(ps),
-                            Regs().num_indices, is_indexed ? "indices" : "vertices",
-                            valid ? "" : "(unknown)", min_x, max_x,
-                            kNames[u32(hud_anchor)], hud_split ? " (split)" : "");
-                const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
-                const auto& fetch = pipeline->GetFetchShader();
-                std::string text = fmt::format("HUD attribs: vs {:08x} ps {:08x}",
-                                               u32(vs.pgm_hash), u32(ps));
-                if (fetch && !fetch->attributes.empty()) {
-                    for (const auto& a : fetch->attributes) {
-                        const auto sharp = a.GetSharp(vs);
-                        text += fmt::format(
-                            "\n  attrib semantic {} step {} fmt {}/{} stride {} base {:#x} "
-                            "elements {} inst_offset {}",
-                            a.semantic, u32(a.GetStepRate()), u32(sharp.GetDataFmt()),
-                            u32(sharp.GetNumberFmt()), sharp.GetStride(), sharp.base_address,
-                            a.num_elements, a.inst_offset);
-                    }
-                } else {
-                    text += fetch ? "\n  fetch shader has no attributes"
-                                  : "\n  no fetch shader";
-                    for (u32 i = 0; i < vs.buffers.size(); ++i) {
-                        const auto sharp = vs.buffers[i].GetSharp(vs);
-                        text += fmt::format(
-                            "\n  vs buffer {}: base {:#x} stride {} records {} fmt {}/{}", i,
-                            sharp.base_address, sharp.GetStride(), sharp.num_records,
-                            u32(sharp.GetDataFmt()), u32(sharp.GetNumberFmt()));
-                    }
-                }
-                if (!detail.empty()) {
-                    text += "\n  " + detail;
-                }
-                std::printf("%s\n", text.c_str());
-                std::fflush(stdout);
-            }
-        }
     }
     // gow3 21 Oct 2026 diagnostics (U3 museum red carpet), GOW3_MESH_DUMP=<index buffer hex>:
     // for draws of that mesh, the vertex shader's user data and the 16 dwords behind each
@@ -2715,6 +2674,54 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     }
     const auto state = BeginRendering(pipeline);
+    if (hud_draw && hud_trace) {
+        static std::mutex trace_mutex;
+        static std::unordered_map<u64, u32> traced;
+        const u64 ps = fragment ? fragment->pgm_hash : 0;
+        std::scoped_lock lock{trace_mutex};
+        if (auto& n = traced[ps]; n < 3 && traced.size() <= 32) {
+            ++n;
+            static constexpr const char* kNames[] = {"centre", "left", "right", "full"};
+            static constexpr const char* kVerticalNames[] = {"centre", "min", "max", "full"};
+            std::printf("HUD draw: vs %08x ps %08x %u %s, x %s %.3f..%.3f, y %s %.3f..%.3f -> "
+                        "%s/%s k %.3f/%.3f%s\n",
+                        u32(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash), u32(ps),
+                        Regs().num_indices, is_indexed ? "indices" : "vertices",
+                        hud_extent_valid ? "" : "(unknown)", hud_extent.min_x, hud_extent.max_x,
+                        hud_extent_valid ? "" : "(unknown)", hud_extent.min_y, hud_extent.max_y,
+                        kNames[u32(hud_anchor)], kVerticalNames[u32(hud_vertical)], hud_k, hud_k_y,
+                        hud_split ? " (split)" : "");
+            const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
+            const auto& fetch = pipeline->GetFetchShader();
+            std::string text = fmt::format("HUD attribs: vs {:08x} ps {:08x}", u32(vs.pgm_hash),
+                                           u32(ps));
+            if (fetch && !fetch->attributes.empty()) {
+                for (const auto& a : fetch->attributes) {
+                    const auto sharp = a.GetSharp(vs);
+                    text += fmt::format(
+                        "\n  attrib semantic {} step {} fmt {}/{} stride {} base {:#x} "
+                        "elements {} inst_offset {}",
+                        a.semantic, u32(a.GetStepRate()), u32(sharp.GetDataFmt()),
+                        u32(sharp.GetNumberFmt()), sharp.GetStride(), sharp.base_address,
+                        a.num_elements, a.inst_offset);
+                }
+            } else {
+                text += fetch ? "\n  fetch shader has no attributes" : "\n  no fetch shader";
+                for (u32 i = 0; i < vs.buffers.size(); ++i) {
+                    const auto sharp = vs.buffers[i].GetSharp(vs);
+                    text += fmt::format(
+                        "\n  vs buffer {}: base {:#x} stride {} records {} fmt {}/{}", i,
+                        sharp.base_address, sharp.GetStride(), sharp.num_records,
+                        u32(sharp.GetDataFmt()), u32(sharp.GetNumberFmt()));
+                }
+            }
+            if (!hud_detail.empty()) {
+                text += "\n  " + hud_detail;
+            }
+            std::printf("%s\n", text.c_str());
+            std::fflush(stdout);
+        }
+    }
 
     if (!inputs_resolved) {
         ResolveVertexBuffers(pipeline, draw_prepared);
@@ -2844,6 +2851,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             });
         }
     }
+    auto base_push_data = push_data;
+    const bool hud_clip = hud_draw && regs.IsClipDisabled() &&
+                          (hud_k < 1.0f || hud_k_y < 1.0f);
+    if (hud_clip) {
+        ApplyHudPushData(push_data, hud_split ? HudLayout::Anchor::Left : hud_anchor);
+    }
     pipeline->BindResources(set_writes, push_data);
     // gow3: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
     // full-screen quad leaves an edge column unwritten).
@@ -2916,14 +2929,23 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     scheduler.Record(record_draw);
     if (hud_split) {
         // The other two passes: the same draw with the middle and right placement (viewport and
-        // scissor re-emitted; the dynamic state tracker only sends what changed).
+        // scissor re-emitted; the dynamic state tracker only sends what changed). A clip-disabled
+        // draw also gets its push-constant viewport placement per pass.
         for (const auto anchor : {HudLayout::Anchor::Centre, HudLayout::Anchor::Right}) {
             hud_anchor = anchor;
+            if (hud_clip) {
+                push_data = base_push_data;
+                ApplyHudPushData(push_data, anchor);
+                pipeline->PushConstants(push_data);
+            }
             UpdateDynamicState(pipeline, is_indexed);
             scheduler.Record(record_draw);
         }
         hud_split = false;
         hud_anchor = HudLayout::Anchor::Centre;
+    }
+    if (hud_clip) {
+        push_data = base_push_data;
     }
     // gow3: the camera of the game's velocity pass (GOW3_VELOCITY_PS, Uncharted): its constant
     // buffer, as this draw reads it, for the upscaler's motion vectors.
@@ -3084,7 +3106,9 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     {
         const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
         NoteHudDraw(fragment ? fragment->pgm_hash : 0, is_indexed);
-        hud_anchor = HudLayout::Anchor::Centre; // GPU-written arguments: no extent
+        // GPU-written arguments may be stale: no extent, so keep the whole target.
+        hud_anchor = HudLayout::Anchor::Full;
+        hud_vertical = HudLayout::Vertical::Full;
         hud_split = false;
     }
     PrepareRenderState(pipeline);
@@ -6704,7 +6728,7 @@ void Rasterizer::NoteHudDraw(u64 ps_hash, bool indexed) {
             for (u32 i = 0; i < shader_count; ++i) {
                 list += fmt::format(" {:08x}", shaders[i]);
             }
-            std::printf("HUD trace: %llu frames; over the frame %llu draws (%llu not indexed, kept), "
+            std::printf("HUD trace: %llu frames; over the frame %llu draws (%llu not indexed), "
                         "after the copy %llu; HUD shaders:%s\n",
                         static_cast<unsigned long long>(hud_tracker.frames),
                         static_cast<unsigned long long>(hud_tracker.over_frame_draws),
@@ -6716,10 +6740,11 @@ void Rasterizer::NoteHudDraw(u64 ps_hash, bool indexed) {
 }
 
 bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset,
-                           float& min_x, float& max_x, std::string* detail) const {
+                           HudLayout::Extent& extent, std::string* detail) const {
     using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
     const auto& regs = Regs();
     const auto& fetch = pipeline->GetFetchShader();
+    extent = {};
     if (regs.num_indices == 0) {
         return false;
     }
@@ -6766,9 +6791,9 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
                                     fmt == AmdGpu::DataFormat::Format32_32_32 ||
                                     fmt == AmdGpu::DataFormat::Format32_32_32_32) &&
                                    sharp.GetNumberFmt() == AmdGpu::NumberFormat::Float;
-            const bool raw = fmt == AmdGpu::DataFormat::FormatInvalid ||
-                             fmt == AmdGpu::DataFormat::Format32 ||
-                             fmt == AmdGpu::DataFormat::Format8;
+            // Raw bytes only (an untyped format invalid): Format32/Format8 declare one component,
+            // too little for an x/y extent (leave unknown -> the whole target).
+            const bool raw = fmt == AmdGpu::DataFormat::FormatInvalid;
             if (stride >= 8 && stride <= 256 && sharp.base_address != 0 && (float_fmt || raw)) {
                 buffer = sharp;
                 found = true;
@@ -6780,13 +6805,18 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
     }
     const u32 stride = buffer.GetStride();
     const auto [vertex_offset, instance_offset] = GetDrawOffsets(regs, vs, fetch);
-    const u32 count = std::min<u32>(regs.num_indices, 4096);
+    // HUD text can be batched into one draw with thousands of vertices; scan up to 64k and treat
+    // a larger unknown batch as the whole target (unsqueezed) rather than guessing its edge.
+    if (regs.num_indices > 65536) {
+        return false;
+    }
+    const u32 count = regs.num_indices;
     const auto readable = [&](VAddr address, u64 size) {
         return memory->IsValidGpuMapping(address, 0) &&
                memory->ClampRangeSize(address, size) == size;
     };
-    min_x = std::numeric_limits<float>::max();
-    max_x = std::numeric_limits<float>::lowest();
+    extent.min_x = extent.min_y = std::numeric_limits<float>::max();
+    extent.max_x = extent.max_y = std::numeric_limits<float>::lowest();
     bool any = false;
     if (detail) {
         // The first 4 vertices' first 4 floats of the chosen attribute (raw, before any index).
@@ -6819,20 +6849,26 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
     }
     const auto take = [&](u64 vertex) {
         const VAddr address = buffer.base_address + vertex * stride;
-        if (!readable(address, half ? sizeof(u16) : sizeof(float))) {
+        const u32 component = half ? sizeof(u16) : sizeof(float);
+        if (!readable(address, 2 * component)) {
             return;
         }
-        float x;
+        float x, y;
         if (half) {
-            u16 h;
-            std::memcpy(&h, reinterpret_cast<const void*>(address), sizeof(h));
-            x = HudLayout::HalfToFloat(h);
+            u16 hx, hy;
+            std::memcpy(&hx, reinterpret_cast<const void*>(address), sizeof(hx));
+            std::memcpy(&hy, reinterpret_cast<const void*>(address + 2), sizeof(hy));
+            x = HudLayout::HalfToFloat(hx);
+            y = HudLayout::HalfToFloat(hy);
         } else {
             std::memcpy(&x, reinterpret_cast<const void*>(address), sizeof(x));
+            std::memcpy(&y, reinterpret_cast<const void*>(address + 4), sizeof(y));
         }
-        if (std::isfinite(x)) {
-            min_x = std::min(min_x, x);
-            max_x = std::max(max_x, x);
+        if (std::isfinite(x) && std::isfinite(y)) {
+            extent.min_x = std::min(extent.min_x, x);
+            extent.max_x = std::max(extent.max_x, x);
+            extent.min_y = std::min(extent.min_y, y);
+            extent.max_y = std::max(extent.max_y, y);
             any = true;
         }
     };
@@ -6862,15 +6898,40 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
             take(u64(vertex_offset) + i);
         }
     }
-    return any;
+    extent.valid = any;
+    return extent.valid;
 }
 
 void Rasterizer::NoteHudTarget(const RenderState& state) {
     hud_k = 1.0f;
-    if (hud_draw && hud_anchor != HudLayout::Anchor::Full) {
-        hud_k = HudLayout::Factor(hud_aspect, state.width, state.height);
-        hud_width = state.width;
-        hud_height = state.height;
+    hud_k_y = 1.0f;
+    if (!hud_draw) {
+        return;
+    }
+    const std::array<u32, 2> output = upscaler->OutputSize();
+    const auto factors = HudLayout::Fit(hud_aspect, state.width, state.height, output[0],
+                                        output[1], hud_anchor, hud_vertical);
+    hud_k = factors.x;
+    hud_k_y = factors.y;
+    hud_width = state.width;
+    hud_height = state.height;
+    // Wide mode's three passes only matter when the horizontal squeeze is active.
+    if (hud_k >= 1.0f) {
+        hud_split = false;
+    }
+}
+
+void Rasterizer::ApplyHudPushData(Shader::PushData& push_data, HudLayout::Anchor anchor) const {
+    if (hud_k < 1.0f) {
+        const float bx = HudLayout::Place(0.0f, float(hud_width), float(hud_height), hud_k,
+                                          anchor, hud_wide_aspect);
+        push_data.xscale = hud_k * push_data.xscale;
+        push_data.xoffset = hud_k * push_data.xoffset + bx;
+    }
+    if (hud_k_y < 1.0f) {
+        const float by = HudLayout::PlaceY(0.0f, float(hud_height), hud_k_y, hud_vertical);
+        push_data.yscale = hud_k_y * push_data.yscale;
+        push_data.yoffset = hud_k_y * push_data.yoffset + by;
     }
 }
 
@@ -7946,6 +8007,14 @@ void Rasterizer::UpdateViewportScissorState() const {
                 viewport.x = x0;
                 viewport.width = x1 - x0;
             }
+            if (hud_k_y < 1.0f) {
+                const float y0 =
+                    HudLayout::PlaceY(viewport.y, float(hud_height), hud_k_y, hud_vertical);
+                const float y1 = HudLayout::PlaceY(viewport.y + viewport.height,
+                                                   float(hud_height), hud_k_y, hud_vertical);
+                viewport.y = y0;
+                viewport.height = y1 - y0;
+            }
         }
 
         // gow3 diagnostic ("clear far" in GOW3_DMA_TRIGGER): Uncharted's shadow map clear quad
@@ -7982,7 +8051,7 @@ void Rasterizer::UpdateViewportScissorState() const {
                 .extent = {vp_scsr.GetWidth(), vp_scsr.GetHeight()},
             });
         }
-        if (hud_k < 1.0f && (hud_split || !regs.IsClipDisabled())) {
+        if (hud_k < 1.0f) {
             auto& s = scissors.back();
             const s32 game_x0 = s.offset.x, game_x1 = s.offset.x + s32(s.extent.width);
             const auto columns =
@@ -7992,6 +8061,14 @@ void Rasterizer::UpdateViewportScissorState() const {
                                                hud_anchor, hud_wide_aspect);
             s.offset.x = columns.x0;
             s.extent.width = u32(std::max(columns.x1 - columns.x0, 0));
+        }
+        if (hud_k_y < 1.0f) {
+            auto& s = scissors.back();
+            const s32 game_y0 = s.offset.y, game_y1 = s.offset.y + s32(s.extent.height);
+            const auto rows =
+                HudLayout::ScissorY(game_y0, game_y1, hud_height, hud_k_y, hud_vertical);
+            s.offset.y = rows.y0;
+            s.extent.height = u32(std::max(rows.y1 - rows.y0, 0));
         }
     }
 
