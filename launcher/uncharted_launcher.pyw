@@ -237,10 +237,12 @@ INI_DEFAULTS = {
     "upscaler": "off", "frame_gen": "0", "frame_gen_multiplier": "2",
     # The performance counter (Display tab): the items on its line, its corner, layout, text size
     # and background opacity. The runtime's defaults; the in-game Overlay tab writes them too.
-    # Items as the runtime starts (DefaultItems: FPS, frame time, upscaler) until the game has
-    # written its ini once.
+    # Items as the runtime starts (DefaultItems: FPS, frame time, upscaler, frame generation and
+    # low latency) until the game has written its ini once. The new feature items only add a line
+    # when that feature is active.
     "overlay_fps": "1", "overlay_frametime": "1", "overlay_gpu": "0", "overlay_cpu": "0",
-    "overlay_ram": "0", "overlay_vram": "0", "overlay_upscaler": "1", "overlay_corner": "1",
+    "overlay_ram": "0", "overlay_vram": "0", "overlay_upscaler": "1", "overlay_frame_gen": "1",
+    "overlay_latency": "1", "overlay_corner": "1",
     "overlay_layout": "0", "overlay_scale": "100", "overlay_opacity": "50",
 }
 # Cheats (Advanced page): name, title, hint. tools/probe_uncharted.py turns on the games' own
@@ -1373,7 +1375,8 @@ class Toggle(tk.Canvas):
         w, h = int(46 * scale), int(24 * scale)
         super().__init__(parent, width=w, height=h, bg=parent["bg"], highlightthickness=0, cursor="hand2")
         self.w, self.h, self.value, self.command = w, h, bool(value), command
-        self.bind("<Button-1>", lambda e: self.set(not self.value, notify=True))
+        self.enabled = True
+        self.bind("<Button-1>", lambda e: self.enabled and self.set(not self.value, notify=True))
         self.draw()
 
     def set(self, value, notify=False):
@@ -1381,6 +1384,11 @@ class Toggle(tk.Canvas):
         self.draw()
         if notify:
             self.command(self.value)
+
+    def set_enabled(self, enabled):
+        self.enabled = bool(enabled)
+        self.configure(cursor="hand2" if self.enabled else "arrow")
+        self.draw()
 
     def draw(self):
         self.delete("all")
@@ -2269,8 +2277,7 @@ class Launcher:
                         "A normal window, a borderless window (quick Alt+Tab) or fullscreen.",
                         [("windowed", "Windowed"), ("borderless", "Borderless"), ("fullscreen", "Fullscreen")])
         self.ini_toggle(page, "vsync", "VSync", "Stops tearing (a line across the picture when the camera turns). "
-                                               "Recommended on. Automatically off while Frame Generation is on "
-                                               "(NVIDIA recommends VSync off with DLSS Frame Generation and Reflex).")
+                                               "Recommended on. Can be used with Frame Generation on or off.")
 
         # One latency row: NVIDIA Reflex on NVIDIA cards, AMD Anti-Lag on AMD cards.
         def latency(parent):
@@ -2296,8 +2303,8 @@ class Launcher:
                         "the picture). NVIDIA DLSS needs DLSS selected, an RTX 40/50 GPU and "
                         "nvngx_dlssg.dll; AMD FSR 3 is the built-in native Vulkan path (2x only) and "
                         "needs an anti-aliasing/upscaler other than Off (FSR 3.1, FSR 4, TAA or DLSS). "
-                        "For extra frames above the display rate, raise the frame limit above 60 and "
-                        "turn VSync off. Also in the in-game menu.",
+                        "For extra frames above the display rate, raise the frame limit above 60. "
+                        "VSync can be on or off. Also in the in-game menu.",
                         [("0", "Off"), ("1", "NVIDIA DLSS"), ("2", "AMD FSR 3")], recommended="0")
         self.ini_choice(page, "frame_gen_multiplier", "Frame Generation multiplier",
                         "Total output multiplier: 2x presents one generated frame per rendered frame. "
@@ -2314,7 +2321,8 @@ class Launcher:
     # The performance counter's items: the ini key and the label on its pill.
     OVERLAY_ITEMS = (("overlay_fps", "FPS"), ("overlay_frametime", "Frame time"), ("overlay_gpu", "GPU"),
                      ("overlay_cpu", "CPU"), ("overlay_ram", "RAM"), ("overlay_vram", "VRAM"),
-                     ("overlay_upscaler", "Upscaler"))
+                     ("overlay_upscaler", "Upscaler"), ("overlay_frame_gen", "Frame gen"),
+                     ("overlay_latency", "Latency"))
 
     def overlay_panel(self, page):
         """What the performance counter shows, where and how big (Display tab; probe-u*.ini's
@@ -2339,8 +2347,11 @@ class Launcher:
             return box
         self.row(page, "What it shows",
                  "The frame rate, the frame time in milliseconds, the graphics card and the processor "
-                 "with their temperatures, and memory. Pick any; with nothing picked the counter is "
-                 "just its box.", items)
+                 "with their temperatures, memory, the upscaler (with its active preset and render "
+                 "and output sizes), frame generation (real and generated frames) and the active "
+                 "low-latency mode. Frame generation and latency only add a line while that "
+                 "feature is active. Pick any; with nothing picked the counter is just its box.",
+                 items)
         self.ini_choice(page, "overlay_corner", "Counter corner", "Where the counter sits.",
                         [("0", "Top left"), ("1", "Top right"), ("2", "Bottom left"),
                          ("3", "Bottom right")])
@@ -2386,11 +2397,16 @@ class Launcher:
                 self.latency_toggle.pack_forget()
             return
         self.latency_control.title_label.config(text=choice["label"])
+        locked = choice["key"] == "reflex" and latency_options.reflex_locked(self.ini)
+        hint = choice["hint"]
+        if locked:
+            hint += " Forced on while Frame Generation is selected; turn Frame Generation off to change it."
         if self.latency_control.hint_label is not None:
-            self.latency_control.hint_label.config(text=choice["hint"])
+            self.latency_control.hint_label.config(text=hint)
         if not self.latency_toggle.winfo_manager():
             self.latency_toggle.pack(side="top", anchor="e")
-        self.latency_toggle.set(self.ini.get(choice["key"], "0") == "1")
+        self.latency_toggle.set_enabled(choice.get("enabled", True) and not locked)
+        self.latency_toggle.set(True if locked else self.ini.get(choice["key"], "0") == "1")
 
     def page_performance(self):
         page = self.page()
@@ -3335,7 +3351,7 @@ class Launcher:
             self.update_fps_note()
         if key in ("upscaler", "fsr1"):
             self.refresh_render_size()
-        if key in ("reflex", "anti_lag"):
+        if key in ("reflex", "anti_lag", "frame_gen"):
             self.refresh_latency_row()
 
     def change_upscaling(self, value):

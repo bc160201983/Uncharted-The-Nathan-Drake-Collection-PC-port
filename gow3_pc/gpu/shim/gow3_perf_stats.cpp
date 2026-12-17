@@ -29,6 +29,10 @@ namespace {
 std::mutex mutex;
 Sample latest;
 std::once_flag started;
+// Presented frames for the FPS readout (RecordPresentedFrame), kept for two seconds so the
+// one-second rate window in PresentedFrameRates always has its samples.
+std::mutex present_mutex;
+std::vector<PresentEvent> presented_events;
 
 // gow3 20 Oct 2026 (idle CPU): once started the thread sampled twice a second for good, the
 // overlay hidden or not; its GPU counter query reads the GPU engines of every process (the most
@@ -404,6 +408,28 @@ void Start(const Vulkan::Instance& instance) {
 Sample Latest() {
     std::scoped_lock lock{mutex};
     return latest;
+}
+
+void RecordPresentedFrame(bool generated) {
+    const int64_t now = NowNs();
+    std::scoped_lock lock{present_mutex};
+    if (presented_events.empty()) {
+        presented_events.reserve(512);
+    }
+    presented_events.push_back(PresentEvent{now, generated});
+    const int64_t keep = now - 2'000'000'000;
+    if (presented_events.front().time_ns < keep) {
+        const auto first_kept = std::lower_bound(
+            presented_events.begin(), presented_events.end(), keep,
+            [](const PresentEvent& event, int64_t time_ns) { return event.time_ns < time_ns; });
+        presented_events.erase(presented_events.begin(), first_kept);
+    }
+}
+
+FrameRates PresentedFrameRates() {
+    const int64_t now = NowNs();
+    std::scoped_lock lock{present_mutex};
+    return FrameRatesFromPresentEvents(presented_events.data(), presented_events.size(), now);
 }
 
 } // namespace Gow3PerfStats

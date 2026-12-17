@@ -13,6 +13,7 @@
 #include "video_core/renderdoc.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "gow3_overlay.h"
+#include "gow3_perf_stats.h"
 #include "gow3_settings.h"
 #include "gow3_graphics.h"
 #include "gow3_thumbnail.h"
@@ -688,6 +689,9 @@ bool Presenter::PresentFrameGen(Frame* frame, u32 index) {
         std::scoped_lock present_lock{PresentLock(instance)};
         // Generated frames are extra output, not a new input frame: no Anti-Lag PRESENT stage.
         presented = swapchain.Present(false);
+    }
+    if (presented) {
+        Gow3PerfStats::RecordPresentedFrame(true);
     }
     static bool noted_present = false;
     if (presented && !noted_present) {
@@ -1398,7 +1402,9 @@ void Presenter::PresentLoadingFrame() {
     {
         std::scoped_lock present_lock{PresentLock(instance)};
         // Loading/blank frames carry no input: no Anti-Lag PRESENT stage.
-        swapchain.Present(false);
+        if (swapchain.Present(false)) {
+            Gow3PerfStats::RecordPresentedFrame(false);
+        }
     }
     // A few frames a second during start-up: waiting keeps semaphores and the swapchain simple.
     present_scheduler.Finish();
@@ -1763,6 +1769,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         if (!presented && window.GetWidth() != 0 && window.GetHeight() != 0) {
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
         }
+    }
+    if (presented) {
+        Gow3PerfStats::RecordPresentedFrame(false);
     }
 
     free_frame();

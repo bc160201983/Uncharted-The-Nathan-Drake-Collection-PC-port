@@ -30,9 +30,10 @@ float Clamp(float v, float lo, float hi) {
 void Set(Values& v, const std::string& key, const std::string& value) {
     const float f = float(std::atof(value.c_str()));
     const int i = std::atoi(value.c_str());
-    static const char* const overlay_keys[] = {"overlay_fps", "overlay_frametime", "overlay_upscaler",
-                                               "overlay_gpu", "overlay_cpu", "overlay_ram", "overlay_vram"};
-    for (unsigned item = 0; item < 7; ++item) {
+    static const char* const overlay_keys[] = {
+        "overlay_fps",   "overlay_frametime", "overlay_upscaler", "overlay_gpu",     "overlay_cpu",
+        "overlay_ram",   "overlay_vram",      "overlay_frame_gen", "overlay_latency"};
+    for (unsigned item = 0; item < 9; ++item) {
         if (key == overlay_keys[item]) {
             const unsigned bit = 1u << item;
             v.overlay_items = i ? (v.overlay_items | bit) : (v.overlay_items & ~bit);
@@ -255,8 +256,13 @@ bool FrameGenActive() {
     return ActiveFrameGenProvider() >= 0;
 }
 
+bool FrameGenSelected() {
+    const int provider = Get().frame_gen.load();
+    return provider == FrameGenDlss || provider == FrameGenFsr3;
+}
+
 bool ReflexActive() {
-    return FrameGenActive() || Get().reflex.load();
+    return FrameGenSelected() || Get().reflex.load();
 }
 
 namespace {
@@ -500,11 +506,13 @@ KeyValues Current() {
     Append(text, "output_res=%dx%d\n", OutputWidths[v.output_res], OutputHeights[v.output_res]);
     Append(text,
                  "overlay_fps=%d\noverlay_frametime=%d\noverlay_upscaler=%d\noverlay_gpu=%d\n"
-                 "overlay_cpu=%d\noverlay_ram=%d\noverlay_vram=%d\noverlay_scale=%d\noverlay_corner=%d\n"
+                 "overlay_cpu=%d\noverlay_ram=%d\noverlay_vram=%d\noverlay_frame_gen=%d\n"
+                 "overlay_latency=%d\noverlay_scale=%d\noverlay_corner=%d\n"
                  "overlay_opacity=%d\noverlay_layout=%d\nmenu_tab=%d\n",
                  int(v.overlay_items >> 0 & 1), int(v.overlay_items >> 1 & 1), int(v.overlay_items >> 2 & 1),
                  int(v.overlay_items >> 3 & 1), int(v.overlay_items >> 4 & 1), int(v.overlay_items >> 5 & 1),
-                 int(v.overlay_items >> 6 & 1), v.overlay_scale.load(), v.overlay_corner.load(),
+                 int(v.overlay_items >> 6 & 1), int(v.overlay_items >> 7 & 1), int(v.overlay_items >> 8 & 1),
+                 v.overlay_scale.load(), v.overlay_corner.load(),
                  v.overlay_opacity.load(), v.overlay_layout.load(), v.menu_tab.load());
     Append(text,
                  "display_mode=%s\nvsync=%d\nreflex=%d\nanti_lag=%d\nfps_limit=%d\nasync_shaders=%d\n"

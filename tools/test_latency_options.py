@@ -33,6 +33,18 @@ class LatencyTests(unittest.TestCase):
         self.assertEqual(latency.latency_choice("NVIDIA GeForce RTX 5080")["key"], "reflex")
         self.assertEqual(latency.latency_choice("AMD Radeon RX 7900 XTX")["key"], "anti_lag")
 
+    def test_reflex_is_locked_while_frame_generation_is_selected(self):
+        for value in ("0", "3", "", "off"):
+            ini = {"frame_gen": value}
+            with self.subTest(value=value):
+                self.assertFalse(latency.frame_gen_selected(ini))
+                self.assertFalse(latency.reflex_locked(ini))
+        for value in ("1", "2", "dlss", "fsr3"):
+            ini = {"frame_gen": value}
+            with self.subTest(value=value):
+                self.assertTrue(latency.frame_gen_selected(ini))
+                self.assertTrue(latency.reflex_locked(ini))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -94,6 +94,19 @@ int main() {
     const std::string cheats = Read(path);
     assert(cheats.find("cheat_double_jumps=1\n") != std::string::npos);
     assert(cheats.find("cheat_very_hard=1\n") != std::string::npos);
+    // A saved reflex=0 plus an active Frame Generation provider still enables Reflex; the
+    // control unlocks when Frame Generation is turned off.
+    {
+        std::ofstream out(path);
+        out << "reflex=0\nframe_gen=1\nupscaler=dlss\n";
+    }
+    Gow3Settings::Load();
+    assert(!v.reflex && v.frame_gen == Gow3Settings::FrameGenDlss);
+    assert(Gow3Settings::FrameGenSelected());
+    Gow3Settings::ConfigureFrameGenSupport(true, nullptr, 3);
+    assert(Gow3Settings::FrameGenActive() && Gow3Settings::ReflexActive());
+    v.frame_gen = Gow3Settings::FrameGenOff;
+    assert(!Gow3Settings::FrameGenSelected() && !Gow3Settings::ReflexActive());
     std::remove(path);
     std::puts("PASS: graphics settings");
 }

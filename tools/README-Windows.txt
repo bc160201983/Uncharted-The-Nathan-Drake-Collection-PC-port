@@ -72,14 +72,15 @@ Known issues
     TAA or DLSS selected as the upscaler/anti-aliasing (not Off) on Vulkan GPUs supporting
     compute derivative groups and formatless storage-image writes. SDR output is supported.
   The port enables NVIDIA Reflex low latency (VK_NV_low_latency2) when the driver offers it,
-  paces generated frames between rendered frames, and automatically disables VSync while
-  Frame Generation is on (VSync off keeps input latency low with Frame Generation/Reflex).
-  Reflex low latency can also be enabled or disabled on its own in the launcher and
-  in-game Image tab for regular non-Frame-Generation play.
+  paces generated frames between rendered frames, and leaves VSync available while Frame
+  Generation is on (VSync can be chosen on or off). While a Frame Generation provider is
+  selected, NVIDIA Reflex is forced on and its control is locked; turn Frame Generation off
+  to toggle Reflex. Reflex low latency can also be enabled or disabled on its own in the
+  launcher and in-game Image tab for regular non-Frame-Generation play.
 - Latency: one row in the launcher and in-game Image tab shows the GPU vendor's API only:
   NVIDIA cards offer NVIDIA Reflex (VK_NV_low_latency2) and AMD cards offer AMD Anti-Lag
   (VK_AMD_anti_lag, off by default, when the driver exposes the extension and its antiLag
-  feature). Frame Generation enables Reflex automatically when available. Other GPUs show
+  feature). Frame Generation forces Reflex on automatically when available. Other GPUs show
   that no vendor low-latency API is available.
 
 Credits

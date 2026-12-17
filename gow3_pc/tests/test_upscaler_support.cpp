@@ -94,7 +94,7 @@ int main() {
         assert(s.frame_gen_multiplier == 4);  // clamped to what the provider supports
         assert(FrameGenActive());
         ConfigureFrameGenSupport(false, "missing", 0);
-        assert(s.frame_gen == FrameGenOff);
+        assert(s.frame_gen == FrameGenOff && !FrameGenSelected());
         // AMD FSR 3 Frame Generation is a 2x provider: it needs an upscaler/AA other than Off
         // and forces the multiplier to 2.
         config = std::fopen(path, "w");
@@ -130,14 +130,20 @@ int main() {
         std::fclose(config);
         Load();
         assert(s.frame_gen == FrameGenDlss && s.frame_gen_multiplier == 8);
-        // Reflex is on by default and auto-enabled by Frame Generation; Anti-Lag is off by default.
+        // Reflex is on by default and forced on while a Frame Generation provider is selected;
+        // Anti-Lag is off by default and not forced. Turning Frame Generation off unlocks Reflex.
         s.reflex = false;
         s.upscaler = UpscalerDlss;
         ConfigureFrameGenSupport(true, nullptr, 3);
         s.frame_gen = FrameGenDlss;
-        assert(ReflexActive());
+        assert(FrameGenSelected() && ReflexActive());
         s.frame_gen = FrameGenOff;
-        assert(!ReflexActive());
+        assert(!FrameGenSelected() && !ReflexActive());
+        s.frame_gen = FrameGenFsr3;
+        s.upscaler = UpscalerOff;
+        assert(FrameGenSelected() && !FrameGenActive() && ReflexActive());
+        s.frame_gen = FrameGenOff;
+        assert(!FrameGenSelected() && !ReflexActive());
         s.reflex = true;
         assert(ReflexActive());
         assert(!Get().anti_lag && !Get().anti_lag_supported);

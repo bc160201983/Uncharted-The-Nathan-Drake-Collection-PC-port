@@ -363,23 +363,19 @@ void Swapchain::FindPresentMode() {
 
     // gow3: VSync on is Fifo (no tearing, waits for the display); off is Mailbox when the
     // driver has it, else Immediate (tearing allowed), else Fifo.
-    const bool settings_vsync = Gow3Settings::Get().vsync;
-    const bool frame_gen = Gow3Settings::FrameGenActive();
-    vsync = settings_vsync && !frame_gen;
+    vsync = Gow3Settings::Get().vsync;
     const auto has = [&](vk::PresentModeKHR mode) { return std::ranges::find(modes, mode) != modes.cend(); };
     present_mode = vsync ? vk::PresentModeKHR::eFifo
                    : has(vk::PresentModeKHR::eMailbox) ? vk::PresentModeKHR::eMailbox
                    : has(vk::PresentModeKHR::eImmediate) ? vk::PresentModeKHR::eImmediate
                                                          : vk::PresentModeKHR::eFifo;
-    std::printf("Swapchain: VSync %s (%s)%s\n", vsync ? "on" : "off",
-                vk::to_string(present_mode).c_str(),
-                settings_vsync && frame_gen ? " - disabled for Frame Generation" : "");
+    std::printf("Swapchain: VSync %s (%s)\n", vsync ? "on" : "off",
+                vk::to_string(present_mode).c_str());
 }
 
 void Swapchain::UpdateVsync() {
     if (headless) return;
-    const bool desired = Gow3Settings::Get().vsync && !Gow3Settings::FrameGenActive();
-    if (desired == vsync) {
+    if (Gow3Settings::Get().vsync == vsync) {
         return;
     }
     if (const auto result = instance.GetDevice().waitIdle(); result != vk::Result::eSuccess) {

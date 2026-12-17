@@ -45,3 +45,14 @@ def latency_choice(gpu_name, supported_keys=("reflex", "anti_lag")):
     if info is None or info["key"] not in supported_keys:
         return None
     return {"vendor": vendor, **info}
+
+
+def frame_gen_selected(ini):
+    """True while a Frame Generation provider (DLSS or FSR 3) is selected."""
+    value = str(ini.get("frame_gen", "0") or "0").strip().lower()
+    return value in ("1", "2", "dlss", "fsr3")
+
+
+def reflex_locked(ini):
+    """Reflex is forced on and its control disabled while Frame Generation is selected."""
+    return frame_gen_selected(ini)

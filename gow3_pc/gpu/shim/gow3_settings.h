@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../../src/cheat_hook.h"
+#include "gow3_perf_stats.h"
 
 #include <atomic>
 #include <cstdint>
@@ -25,6 +26,10 @@ enum FrameGenProvider : int { FrameGenOff = 0, FrameGenDlss = 1, FrameGenFsr3 = 
 /// FSR 4 v07 or FSR 4.1.1: the same inputs, settings and placement in the frame.
 inline bool IsFsr4(int upscaler) {
     return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr411;
+}
+/// Temporal upscalers include their own TAA-equivalent history; TAA/FSR 1 cannot combine.
+inline bool IsTemporalUpscaler(int upscaler) {
+    return upscaler == UpscalerFsr3 || IsFsr4(upscaler) || upscaler == UpscalerDlss;
 }
 enum Preset : int { NativeAA = 0, Quality, Balanced, Performance, UltraPerformance, PresetCount };
 enum DebugView : int { DebugNone = 0, DebugReactive = 1, DebugMotion = 2, DebugViewCount };
@@ -51,7 +56,7 @@ struct Values {
     /// Performance overlay (gow3_perf_stats.h): items shown, font size and background opacity
     /// in percent, corner (0 top left, 1 top right, 2 bottom left, 3 bottom right), layout
     /// (0 one line, 1 one item per line). menu_tab: the menu's last tab.
-    std::atomic<unsigned> overlay_items{7};
+    std::atomic<unsigned> overlay_items{Gow3PerfStats::DefaultItems};
     std::atomic<int> overlay_scale{100}, overlay_corner{1}, overlay_opacity{50}, overlay_layout{0};
     std::atomic<int> menu_tab{0};
     std::atomic<float> red_orb_multiplier{1.0f};
@@ -70,7 +75,8 @@ struct Values {
     std::atomic<int> display_mode{0};
     std::atomic<bool> vsync{true};
     /// NVIDIA Reflex low-latency sleep (VK_NV_low_latency2), also usable with Frame Generation off.
-    /// Frame Generation always enables Reflex when the driver supports it.
+    /// While a Frame Generation provider is selected Reflex is forced on (ReflexActive), and its
+    /// control is locked until Frame Generation is turned off.
     std::atomic<bool> reflex{true};
     /// Set by the renderer when the swapchain has VK_NV_low_latency2 and its entry points.
     std::atomic<bool> reflex_supported{false};
@@ -173,7 +179,9 @@ Values& Get();
 int ActiveFrameGenProvider();
 /// Whether Frame Generation is actually requested and available this frame.
 bool FrameGenActive();
-/// Whether Reflex low latency should be active (manual toggle, or automatic with Frame Generation).
+/// Whether a Frame Generation provider is selected (not Off), regardless of current availability.
+bool FrameGenSelected();
+/// Whether Reflex low latency should be active (manual toggle, or forced by Frame Generation).
 bool ReflexActive();
 
 /// Guards the control maps (pad_map, key_map, mouse_map).

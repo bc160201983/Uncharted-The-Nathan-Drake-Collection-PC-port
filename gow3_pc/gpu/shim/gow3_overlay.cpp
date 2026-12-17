@@ -367,15 +367,79 @@ void SliderRow(const char* label, std::atomic<int>& value, int lo, int hi, const
     ImGui::PopID();
 }
 
-const char* UpscalerLabel(int upscaler) {
+std::string UpscalerLabel(const Gow3Settings::Values& s) {
+    const int upscaler = s.upscaler.load();
+    std::string label;
     switch (upscaler) {
     case Gow3Settings::UpscalerFsr3: return "FSR 3.1";
     case Gow3Settings::UpscalerFsr4: return "FSR 4";
     case Gow3Settings::UpscalerFsr411: return "FSR 4.1.1";
-    case Gow3Settings::UpscalerTaa: return "TAA";
+    case Gow3Settings::UpscalerTaa: label = "TAA"; break;
     case Gow3Settings::UpscalerDlss: return "DLSS";
-    default: return "";
+    default: break;
     }
+    if (s.fsr1.load() && !Gow3Settings::IsTemporalUpscaler(upscaler)) {
+        label = label.empty() ? "FSR 1" : label + " + FSR 1";
+    }
+    if (label.empty()) {
+        label = "Off";
+    }
+    return label;
+}
+
+/// The temporal upscaler's active quality preset and render -> output size ("Quality 1280x720 ->
+/// 1920x1080"); empty for Off, TAA and FSR 1 (no temporal quality preset).
+std::string UpscalerDetail(const Gow3Settings::Values& s) {
+    const int upscaler = s.upscaler.load();
+    if (!Gow3Settings::IsTemporalUpscaler(upscaler)) {
+        return {};
+    }
+    std::string detail = Gow3Settings::PresetName(Gow3Settings::RenderPreset());
+    const int render_width = s.active_render_width.load();
+    const int render_height = s.active_render_height.load();
+    const int output_width = s.image_width.load();
+    const int output_height = s.image_height.load();
+    if (render_width > 0 && render_height > 0 && output_width > 0 && output_height > 0) {
+        char size[80];
+        if (render_width != output_width || render_height != output_height) {
+            std::snprintf(size, sizeof(size), "%dx%d -> %dx%d", render_width, render_height,
+                          output_width, output_height);
+        } else {
+            std::snprintf(size, sizeof(size), "%dx%d", output_width, output_height);
+        }
+        detail += " ";
+        detail += size;
+    }
+    return detail;
+}
+
+/// Frame Generation provider and its effective multiplier ("DLSS FG 4x", "FSR 3 FG 2x"), or empty
+/// when Frame Generation is off or unavailable.
+std::string FrameGenLabel(const Gow3Settings::Values& s) {
+    const int provider = Gow3Settings::ActiveFrameGenProvider();
+    if (provider == Gow3Settings::FrameGenDlss) {
+        const int requested = std::clamp(s.frame_gen_multiplier.load(), 2, 8);
+        const int supported = std::max(2, s.dlss_frame_gen_max_multiplier.load());
+        return "DLSS FG " + std::to_string(std::min(requested, supported)) + "x";
+    }
+    if (provider == Gow3Settings::FrameGenFsr3) {
+        return "FSR 3 FG 2x";
+    }
+    return {};
+}
+
+/// The low-latency API the presenter actually enables this frame, with Frame Generation's forced
+/// Reflex marked; empty when none is active.
+std::string LatencyLabel(const Gow3Settings::Values& s) {
+    std::string label;
+    if (s.reflex_supported.load() && Gow3Settings::ReflexActive()) {
+        label = Gow3Settings::FrameGenSelected() ? "NVIDIA Reflex (forced by Frame Generation)"
+                                                 : "NVIDIA Reflex";
+    }
+    if (s.anti_lag_supported.load() && s.anti_lag.load()) {
+        label += label.empty() ? "AMD Anti-Lag" : " + AMD Anti-Lag";
+    }
+    return label;
 }
 
 const Vulkan::Instance* overlay_instance = nullptr; // for the overlay's measurements
@@ -389,9 +453,16 @@ std::string OverlayText() {
         P::Start(*overlay_instance);
     }
     P::Sample sample = P::Latest();
-    sample.fps = frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f;
-    sample.frame_ms = frame_ms_avg;
-    sample.upscaler = UpscalerLabel(s.upscaler);
+    const P::FrameRates rates = P::PresentedFrameRates();
+    sample.fps = rates.fps;
+    sample.frame_ms = rates.frame_ms;
+    sample.real_fps = rates.real_fps;
+    sample.generated_fps = rates.generated_fps;
+    sample.upscaler = UpscalerLabel(s);
+    sample.upscaler_detail = UpscalerDetail(s);
+    sample.frame_gen = FrameGenLabel(s);
+    sample.frame_gen_active = !sample.frame_gen.empty();
+    sample.latency = LatencyLabel(s);
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
@@ -402,24 +473,28 @@ void ImageTab() {
     if (BeginRows("##display")) {
         ChoiceRow("Display mode", s.display_mode, G::DisplayModeNames.data(), nullptr, G::DisplayModeCount,
                   "Windowed, borderless window or exclusive fullscreen.");
-        const bool frame_gen = Gow3Settings::FrameGenActive();
-        ImGui::BeginDisabled(frame_gen);
         CheckRow("VSync", s.vsync,
-                 frame_gen ? "Disabled while Frame Generation is on: VSync off keeps input latency "
-                             "low with Frame Generation; NVIDIA recommends VSync off with DLSS "
-                             "Frame Generation and Reflex."
-                           : "Waits for the monitor: no tearing, a little more input delay.");
-        ImGui::EndDisabled();
+                 "Waits for the monitor: no tearing, a little more input delay.");
         // One dynamic latency row for the vendor API this GPU/driver actually offers.
         if (s.anti_lag_supported) {
             CheckRow("AMD Anti-Lag", s.anti_lag,
                      "AMD Anti-Lag (VK_AMD_anti_lag): software pacing and input-stage timing. "
                      "Independent of NVIDIA Reflex; off by default.");
         } else if (s.reflex_supported) {
-            CheckRow("NVIDIA Reflex", s.reflex,
-                     "NVIDIA Reflex low-latency sleep before input sampling (VK_NV_low_latency2). "
-                     "Works with or without Frame Generation; Frame Generation enables it "
-                     "automatically.");
+            const bool reflex_locked = Gow3Settings::FrameGenSelected();
+            ImGui::BeginDisabled(reflex_locked);
+            if (reflex_locked) {
+                std::atomic<bool> forced{true};
+                CheckRow("NVIDIA Reflex", forced,
+                         "Forced on while Frame Generation is selected; turn Frame Generation "
+                         "off to change it.");
+            } else {
+                CheckRow("NVIDIA Reflex", s.reflex,
+                         "NVIDIA Reflex low-latency sleep before input sampling "
+                         "(VK_NV_low_latency2). Works with or without Frame Generation; Frame "
+                         "Generation turns it on automatically.");
+            }
+            ImGui::EndDisabled();
         } else {
             InfoRow("Low latency",
                     "no vendor low-latency API is available on this GPU or driver");
@@ -642,8 +717,9 @@ void OverlayTab() {
         ImGui::TableNextColumn();
         static const char* const names[] = {"FPS", "Frametime", "Upscaler", "GPU (use and temperature)",
                                             "CPU (game use and temperature)", "RAM (game)",
-                                            "VRAM (used / available)"};
-        for (unsigned item = 0; item < 7; ++item) {
+                                            "VRAM (used / available)", "Frame generation",
+                                            "Low latency"};
+        for (unsigned item = 0; item < 9; ++item) {
             const unsigned bit = 1u << item;
             bool on = (s.overlay_items & bit) != 0;
             if (ImGui::Checkbox(names[item], &on)) {
