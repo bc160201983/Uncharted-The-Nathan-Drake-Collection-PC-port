@@ -85,14 +85,23 @@ void gow3gpu_prompts_set_labels(int set, const char *const *labels, int count);
 void gow3gpu_prompts_set_device(int device);
 /* Controls: the in-game menu's Controls tab and the launcher's, kept in the settings file
  * (gow3_settings.h; GOW3_PAD_MAP, GOW3_KEY_MAP, GOW3_MOUSE_MAP, GOW3_MOUSE, GOW3_MOUSE_SENS,
- * GOW3_MOUSE_INVERT, GOW3_PROMPTS and GOW3_STICK_SPEED override the file at start). The pad
- * (src/runtime_pad.c) reapplies them when the generation changes. Maps in runtime_pad.c's syntax
- * on top of its defaults ("" = the defaults). prompts: -1 auto, 0 PlayStation, 1 keyboard,
- * 2 Xbox, 3 the connected controller's. stick_speed: controller camera and aim speed. */
+ * GOW3_MOUSE_INVERT, GOW3_GYRO, GOW3_GYRO_SENS, GOW3_GYRO_VERTICAL, GOW3_GYRO_INVERT,
+ * GOW3_GYRO_DEADZONE, GOW3_GYRO_SMOOTHING, GOW3_GYRO_ACTIVATION, GOW3_PROMPTS and
+ * GOW3_STICK_SPEED override the file at start). The pad (src/runtime_pad.c) reapplies them when
+ * the generation changes. Maps in runtime_pad.c's syntax on top of its defaults ("" = the
+ * defaults). prompts: -1 auto, 0 PlayStation, 1 keyboard, 2 Xbox, 3 the connected controller's.
+ * stick_speed: controller camera and aim speed. gyro: gyro aiming on a controller with a gyro
+ * sensor (off by default), adding to the right stick; gyro_sens: horizontal sensitivity
+ * (1.0 = about 1:1 camera turn), gyro_vertical: up/down speed compared with left/right,
+ * gyro_invert: invert up/down, gyro_deadzone: angular rate in rad/s ignored as noise,
+ * gyro_smoothing: 0..0.9 (time constant = smoothing * 100 ms), gyro_activation: 0 always,
+ * 1 while aiming (L2/LT), 2 while firing (R2/RT), 3 L3, 4 R3. */
 typedef struct {
     char pad_map[1024], key_map[2048], mouse_map[512];
     int mouse, mouse_invert, prompts;
     float mouse_sens, stick_speed;
+    int gyro, gyro_invert, gyro_activation;
+    float gyro_sens, gyro_vertical, gyro_deadzone, gyro_smoothing;
 } Gow3Controls;
 unsigned gow3gpu_controls_generation(void);
 void gow3gpu_controls_get(Gow3Controls *out);

@@ -280,7 +280,9 @@ GAME_KEYS = ("u1", "u2", "u3")
 GAME_SETTING_DEFAULTS = {"preset": "medium", "resolution": "1920x1080", "aspect": "16:9", "multithreaded": False, "save_profile": "1",
                          "async_readback": False, "controls": None, "mouse": True, "mouse_sens": "1.0",
                          "mouse_invert": False, "prompts": "auto", "mouse_aim_sens": "1.0",
-                         "mouse_vertical": "1.0", "mouse_invert_x": False, "vibration": True}
+                         "mouse_vertical": "1.0", "mouse_invert_x": False, "vibration": True,
+                         "gyro": False, "gyro_sens": "1.0", "gyro_vertical": "1.0", "gyro_invert": False,
+                         "gyro_deadzone": "0.035", "gyro_smoothing": "0.2", "gyro_activation": "always"}
 
 # Keyboard and mouse controls (runtime_pad.c): action -> up to two bindings, "key:<SDL key name>"
 # or "mouse:<left|middle|right|x1|x2|wheel_up|wheel_down>". Stick directions take keys only.
@@ -564,6 +566,16 @@ MOUSE_FACTORS = [("0.5", "0.5x"), ("0.75", "0.75x"), ("1.0", "1x"), ("1.25", "1.
                  ("2.0", "2x")]
 MOUSE_AIM_FACTORS = [("0.5", "0.5x"), ("1.0", "1x"), ("2.0", "2x"), ("3.0", "3x"), ("5.0", "5x"),
                      ("10.0", "10x")]
+# Gyro aiming (runtime_gyro.h, runtime_pad.c). Sensitivities as a multiplier (100% ~= 1:1);
+# noise threshold in rad/s (shown in degrees per second); smoothing 0..0.9 (time constant =
+# * 100 ms); activation "always", "aim" (L2/LT), "r2", "l3" or "r3".
+GYRO_SENSITIVITIES = [("0.25", "0.25x"), ("0.5", "0.5x"), ("0.75", "0.75x"), ("1.0", "1x"),
+                      ("1.5", "1.5x"), ("2.0", "2x"), ("3.0", "3x"), ("4.0", "4x")]
+GYRO_DEADZONES = [("0.0", "Off"), ("0.017", "1°/s"), ("0.035", "2°/s"), ("0.087", "5°/s"),
+                  ("0.175", "10°/s")]
+GYRO_SMOOTHING = [("0.0", "Off"), ("0.1", "10%"), ("0.2", "20%"), ("0.4", "40%"), ("0.6", "60%")]
+GYRO_ACTIVATIONS = [("always", "Always"), ("aim", "Aim (L2)"), ("r2", "Fire (R2)"), ("l3", "L3"),
+                    ("r3", "R3")]
 MOUSE_LABELS = {"left": "Left mouse", "middle": "Middle mouse", "right": "Right mouse", "x1": "Mouse back",
                 "x2": "Mouse forward", "wheel_up": "Wheel up", "wheel_down": "Wheel down"}
 # Tk key names -> SDL key names (letters and digits map to themselves, upper case).
@@ -664,7 +676,14 @@ def controls_to_ini(settings):
             "mouse_aim_sens": settings.get("mouse_aim_sens", "1.0"),
             "mouse_vertical": settings.get("mouse_vertical", "1.0"),
             "mouse_invert_x": "1" if settings.get("mouse_invert_x") else "0",
-            "vibration": "1" if settings.get("vibration", True) else "0"}
+            "vibration": "1" if settings.get("vibration", True) else "0",
+            "gyro": "1" if settings.get("gyro") else "0",
+            "gyro_sens": settings.get("gyro_sens", "1.0"),
+            "gyro_vertical": settings.get("gyro_vertical", "1.0"),
+            "gyro_invert": "1" if settings.get("gyro_invert") else "0",
+            "gyro_deadzone": settings.get("gyro_deadzone", "0.035"),
+            "gyro_smoothing": settings.get("gyro_smoothing", "0.2"),
+            "gyro_activation": settings.get("gyro_activation", "always")}
 
 
 def controls_from_ini(values, settings):
@@ -698,6 +717,17 @@ def controls_from_ini(values, settings):
         settings["vibration"] = values["vibration"] == "1"
     if "prompts" in values:
         settings["prompts"] = values["prompts"] if values["prompts"] in dict(PROMPT_MODES) else "auto"
+    if "gyro" in values:
+        settings["gyro"] = values["gyro"] != "0"
+    for key, options in (("gyro_sens", GYRO_SENSITIVITIES), ("gyro_vertical", MOUSE_FACTORS),
+                         ("gyro_deadzone", GYRO_DEADZONES), ("gyro_smoothing", GYRO_SMOOTHING)):
+        if key in values:
+            settings[key] = factor_value(values[key], options)
+    if "gyro_invert" in values:
+        settings["gyro_invert"] = values["gyro_invert"] == "1"
+    if "gyro_activation" in values:
+        settings["gyro_activation"] = values["gyro_activation"] if values["gyro_activation"] in \
+            dict(GYRO_ACTIVATIONS) else "always"
     return True
 
 
@@ -1868,6 +1898,13 @@ class Launcher:
             self.widgets["mouse_invert_x"].set(settings.get("mouse_invert_x", False))
             self.widgets["vibration"].set(settings.get("vibration", True))
             self.widgets["prompts"].set(settings.get("prompts", "auto"))
+            self.widgets["gyro"].set(settings.get("gyro", False))
+            self.widgets["gyro_sens"].set(settings.get("gyro_sens", "1.0"))
+            self.widgets["gyro_vertical"].set(settings.get("gyro_vertical", "1.0"))
+            self.widgets["gyro_invert"].set(settings.get("gyro_invert", False))
+            self.widgets["gyro_deadzone"].set(settings.get("gyro_deadzone", "0.035"))
+            self.widgets["gyro_smoothing"].set(settings.get("gyro_smoothing", "0.2"))
+            self.widgets["gyro_activation"].set(settings.get("gyro_activation", "always"))
             self.refresh_pad_slots()
         if hasattr(self, "binding_slots"):
             self.refresh_bindings()
@@ -2424,6 +2461,50 @@ class Launcher:
         self.widgets["mouse_invert_x"] = Toggle(aim, self.s, settings.get("mouse_invert_x", False),
                                                 lambda v: self.change_game_setting("mouse_invert_x", v))
         self.widgets["mouse_invert_x"].pack(side="left", padx=(self.px(8), 0))
+        # Gyro aiming (controllers with a gyro sensor): off by default, adds to the right stick.
+        gyro = tk.Frame(page, bg=BG)
+        gyro.pack(side="top", fill="x", pady=(self.px(10), 0))
+        tk.Label(gyro, text="Gyro aiming", font=self.f_body_bold, bg=BG, fg=TEXT).pack(side="left")
+        self.widgets["gyro"] = Toggle(gyro, self.s, settings.get("gyro", False),
+                                      lambda v: self.change_game_setting("gyro", v))
+        self.widgets["gyro"].pack(side="left", padx=(self.px(8), self.px(18)))
+        tk.Label(gyro, text="Sensitivity", font=self.f_body_bold, bg=BG, fg=TEXT).pack(side="left")
+        self.widgets["gyro_sens"] = Segmented(gyro, GYRO_SENSITIVITIES, settings.get("gyro_sens", "1.0"),
+                                              lambda v: self.change_game_setting("gyro_sens", v), self.f_small)
+        self.widgets["gyro_sens"].pack(side="left", padx=(self.px(8), self.px(18)))
+        tk.Label(gyro, text="Up/down", font=self.f_body_bold, bg=BG, fg=TEXT).pack(side="left")
+        self.widgets["gyro_vertical"] = Segmented(gyro, MOUSE_FACTORS,
+                                                  settings.get("gyro_vertical", "1.0"),
+                                                  lambda v: self.change_game_setting("gyro_vertical", v),
+                                                  self.f_small)
+        self.widgets["gyro_vertical"].pack(side="left", padx=(self.px(8), self.px(18)))
+        tk.Label(gyro, text="Invert Y", font=self.f_body_bold, bg=BG, fg=TEXT).pack(side="left")
+        self.widgets["gyro_invert"] = Toggle(gyro, self.s, settings.get("gyro_invert", False),
+                                             lambda v: self.change_game_setting("gyro_invert", v))
+        self.widgets["gyro_invert"].pack(side="left", padx=(self.px(8), 0))
+        gyro2 = tk.Frame(page, bg=BG)
+        gyro2.pack(side="top", fill="x", pady=(self.px(4), 0))
+        tk.Label(gyro2, text="Gyro activation", font=self.f_body_bold, bg=BG, fg=TEXT).pack(side="left")
+        self.widgets["gyro_activation"] = Segmented(gyro2, GYRO_ACTIVATIONS,
+                                                    settings.get("gyro_activation", "always"),
+                                                    lambda v: self.change_game_setting("gyro_activation", v),
+                                                    self.f_small)
+        self.widgets["gyro_activation"].pack(side="left", padx=(self.px(8), self.px(18)))
+        tk.Label(gyro2, text="Noise threshold", font=self.f_body_bold, bg=BG, fg=TEXT).pack(side="left")
+        self.widgets["gyro_deadzone"] = Segmented(gyro2, GYRO_DEADZONES,
+                                                  settings.get("gyro_deadzone", "0.035"),
+                                                  lambda v: self.change_game_setting("gyro_deadzone", v),
+                                                  self.f_small)
+        self.widgets["gyro_deadzone"].pack(side="left", padx=(self.px(8), self.px(18)))
+        tk.Label(gyro2, text="Smoothing", font=self.f_body_bold, bg=BG, fg=TEXT).pack(side="left")
+        self.widgets["gyro_smoothing"] = Segmented(gyro2, GYRO_SMOOTHING,
+                                                   settings.get("gyro_smoothing", "0.2"),
+                                                   lambda v: self.change_game_setting("gyro_smoothing", v),
+                                                   self.f_small)
+        self.widgets["gyro_smoothing"].pack(side="left", padx=(self.px(8), 0))
+        tk.Label(page, text="Gyro needs a controller with a gyro sensor (DualSense, DualShock 4, Switch Pro, "
+                            "Steam Controller); it adds to the right stick, which keeps working.",
+                 font=self.f_small, bg=BG, fg=MUTED, anchor="w").pack(side="top", fill="x")
         # Controller vibration (#166): off stops every rumble.
         rumble = tk.Frame(page, bg=BG)
         rumble.pack(side="top", fill="x", pady=(self.px(10), 0))
@@ -2691,7 +2772,9 @@ class Launcher:
         settings = self.game_settings()
         settings.update({"controls": None, "mouse": True, "mouse_sens": "1.0", "mouse_invert": False,
                          "prompts": "auto", "pad_controls": None, "mouse_aim_sens": "1.0",
-                         "mouse_vertical": "1.0", "mouse_invert_x": False, "vibration": True})
+                         "mouse_vertical": "1.0", "mouse_invert_x": False, "vibration": True,
+                         "gyro": False, "gyro_sens": "1.0", "gyro_vertical": "1.0", "gyro_invert": False,
+                         "gyro_deadzone": "0.035", "gyro_smoothing": "0.2", "gyro_activation": "always"})
         self.save_controls()
         self.refresh_controls()
 
@@ -3338,7 +3421,8 @@ class Launcher:
     def change_game_setting(self, key, value):
         self.game_settings()[key] = value
         if key in ("mouse", "mouse_sens", "mouse_invert", "prompts", "mouse_aim_sens", "mouse_vertical",
-                   "mouse_invert_x", "vibration"):
+                   "mouse_invert_x", "vibration", "gyro", "gyro_sens", "gyro_vertical", "gyro_invert",
+                   "gyro_deadzone", "gyro_smoothing", "gyro_activation"):
             self.save_controls()
         else:
             write_config(self.config)

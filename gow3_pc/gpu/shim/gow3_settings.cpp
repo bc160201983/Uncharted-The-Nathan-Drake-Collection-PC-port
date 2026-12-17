@@ -3,6 +3,7 @@
 #include "gow3_orbs.h"
 #include "gow3_graphics.h"
 #include "../gow3gpu.h"
+#include "../../src/runtime_gyro.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -82,6 +83,38 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     if (key == "mouse_aim_sens" || key == "mouse_vertical") {
         (key == "mouse_aim_sens" ? v.mouse_aim_sens : v.mouse_vertical) =
             f > 0.0f ? Clamp(f, 0.1f, 10.0f) : 1.0f;
+        return;
+    }
+    if (key == "gyro" || key == "gyro_invert") {
+        (key == "gyro" ? v.gyro : v.gyro_invert) = i != 0;
+        return;
+    }
+    if (key == "gyro_activation") {
+        struct Name { const char* id; int value; };
+        static const Name names[] = {{"always", GYRO_ACTIVATION_ALWAYS},
+                                     {"aim", GYRO_ACTIVATION_AIM}, {"l2", GYRO_ACTIVATION_AIM},
+                                     {"r2", GYRO_ACTIVATION_FIRE},
+                                     {"l3", GYRO_ACTIVATION_L3}, {"r3", GYRO_ACTIVATION_R3}};
+        v.gyro_activation = GYRO_ACTIVATION_ALWAYS;
+        for (const Name& name : names) {
+            if (value == name.id) v.gyro_activation = name.value;
+        }
+        if (value.size() == 1 && value[0] >= '0' && value[0] <= '4') {
+            v.gyro_activation = value[0] - '0';
+        }
+        return;
+    }
+    if (key == "gyro_sens" || key == "gyro_vertical") {
+        (key == "gyro_sens" ? v.gyro_sens : v.gyro_vertical) =
+            f > 0.0f ? Clamp(f, 0.1f, 10.0f) : 1.0f;
+        return;
+    }
+    if (key == "gyro_deadzone") {
+        v.gyro_deadzone = f >= 0.0f ? Clamp(f, 0.0f, 0.5f) : 0.035f;
+        return;
+    }
+    if (key == "gyro_smoothing") {
+        v.gyro_smoothing = f >= 0.0f ? Clamp(f, 0.0f, 0.9f) : 0.2f;
         return;
     }
     if (key == "mouse_sens") {
@@ -277,6 +310,10 @@ void Load() {
         {"GOW3_MOUSE_SENS", "mouse_sens"},            {"GOW3_MOUSE_INVERT", "mouse_invert"},
         {"GOW3_MOUSE_AIM_SENS", "mouse_aim_sens"},    {"GOW3_MOUSE_VERTICAL", "mouse_vertical"},
         {"GOW3_MOUSE_INVERT_X", "mouse_invert_x"},    {"GOW3_VIBRATION", "vibration"},
+        {"GOW3_GYRO", "gyro"},                        {"GOW3_GYRO_SENS", "gyro_sens"},
+        {"GOW3_GYRO_VERTICAL", "gyro_vertical"},      {"GOW3_GYRO_INVERT", "gyro_invert"},
+        {"GOW3_GYRO_DEADZONE", "gyro_deadzone"},      {"GOW3_GYRO_SMOOTHING", "gyro_smoothing"},
+        {"GOW3_GYRO_ACTIVATION", "gyro_activation"},
         {"GOW3_PROMPTS", "prompts"},                  {"GOW3_STICK_SPEED", "stick_speed"},
     };
     for (const auto& [env, key] : env_keys) {
@@ -373,6 +410,11 @@ const std::string* Find(const KeyValues& values, const std::string& key) {
     return nullptr;
 }
 
+const char* GyroActivationName(int activation) {
+    static constexpr const char* names[] = {"always", "aim", "r2", "l3", "r3"};
+    return names[std::clamp(activation, 0, int(GYRO_ACTIVATION_COUNT) - 1)];
+}
+
 KeyValues ReadFile() {
     KeyValues values;
     if (FILE* file = std::fopen(Path(), "r")) {
@@ -438,6 +480,10 @@ KeyValues Current() {
     Append(text, "mouse_aim_sens=%.2f\nmouse_vertical=%.2f\nmouse_invert_x=%d\nvibration=%d\n",
            v.mouse_aim_sens.load(), v.mouse_vertical.load(), int(v.mouse_invert_x.load()),
            int(v.vibration.load()));
+    Append(text, "gyro=%d\ngyro_sens=%.2f\ngyro_vertical=%.2f\ngyro_invert=%d\n"
+                 "gyro_deadzone=%.3f\ngyro_smoothing=%.2f\ngyro_activation=%s\n",
+           int(v.gyro.load()), v.gyro_sens.load(), v.gyro_vertical.load(), int(v.gyro_invert.load()),
+           v.gyro_deadzone.load(), v.gyro_smoothing.load(), GyroActivationName(v.gyro_activation.load()));
     {
         std::scoped_lock lock{ControlsMutex()};
         text += "pad_map=" + v.pad_map + "\nkey_map=" + v.key_map + "\nmouse_map=" + v.mouse_map + "\n";
@@ -516,6 +562,13 @@ extern "C" void gow3gpu_controls_get(Gow3Controls* out) {
     out->prompts = v.prompts;
     out->mouse_sens = v.mouse_sens;
     out->stick_speed = v.stick_speed;
+    out->gyro = v.gyro ? 1 : 0;
+    out->gyro_invert = v.gyro_invert ? 1 : 0;
+    out->gyro_activation = v.gyro_activation;
+    out->gyro_sens = v.gyro_sens;
+    out->gyro_vertical = v.gyro_vertical;
+    out->gyro_deadzone = v.gyro_deadzone;
+    out->gyro_smoothing = v.gyro_smoothing;
 }
 
 extern "C" float gow3gpu_controls_mouse_sens(void) {

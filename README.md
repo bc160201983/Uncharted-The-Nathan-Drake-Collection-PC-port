@@ -82,6 +82,10 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
 - **Keyboard and mouse:** mouse look (sensitivity, invert Y), right mouse aim, left mouse fire, WASD,
   and every action remappable per game in the **Controls** tab (two bindings per action, keys or
   mouse buttons). Controllers (DualSense, DualShock 4, Xbox) work at the same time.
+- **Gyro aiming** (controllers with a gyro sensor; off by default, Controls tab): tilt the controller
+  to aim; the gyro adds to the right stick, which keeps working. Sensitivity, up/down speed, invert
+  Y, activation (Always, while aiming L2/LT, while firing R2/RT, holding L3 or R3), noise threshold
+  and smoothing. Controllers without a gyro (most Xbox pads) are unaffected.
 - **Language** (Advanced tab): any of the 22 languages the games have text for; each game's main
   menu then offers it next to English (Square). Voices: the languages in your copy of the game.
 - **Unlock all chapters** (Advanced tab, off by default): every chapter and the Brutal difficulty

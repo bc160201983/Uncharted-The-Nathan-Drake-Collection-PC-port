@@ -24,3 +24,4 @@ Useful settings (environment, for diagnostics; the launcher sets the usual ones)
 | `GOW3_GPU_PROFILE=1` | GPU time per render pass (slows rendering). |
 | `GOW3_FAULT_TRACE=1` | The first 64 access violations, written straight to the log. |
 | `GOW3_DUMP_SHADERS=1` | Shader binaries, IR and SPIR-V to the shader dump folder. |
+| `GOW3_GYRO=1` | Gyro aiming on a controller with a gyro sensor (off by default; the launcher and in-game Controls tab have it too). Also `GOW3_GYRO_SENS` (1.0 = about 1:1), `GOW3_GYRO_VERTICAL`, `GOW3_GYRO_INVERT=1`, `GOW3_GYRO_DEADZONE` (rad/s, default 0.035), `GOW3_GYRO_SMOOTHING` (0..0.9, default 0.2), `GOW3_GYRO_ACTIVATION` (`always`, `aim`, `r2`, `l3`, `r3`). |
