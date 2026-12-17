@@ -84,6 +84,13 @@ struct Placement {
     Vertical vertical = Vertical::Full;
 };
 
+/// Menu content that is not a screen-space UI quad (depth-tested 3D models such as the
+/// Treasures screen's treasure) still belongs to the fitted 16:9 menu area: centred, like the
+/// rest of the menu. Its vertex positions are model-space and must not be classified as UI.
+inline Placement Centred() {
+    return {Anchor::Centre, Vertical::Centre};
+}
+
 /// The dimensions whose aspect decides the HUD correction: the final output image when the
 /// upscaler composes the frame there (output_width/output_height non-zero), otherwise the draw
 /// target (the game's own frame or display buffer). The aspect of the target the UI is drawn

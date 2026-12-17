@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -117,6 +118,16 @@ int main() {
     assert(x_anchor(bottom, Anchor::Full) && y_mode(bottom, Vertical::Max)); // bottom-edge banner
     const auto mid = Classify(E(true, -0.2f, 0.2f, -0.2f, 0.2f), false);
     assert(x_anchor(mid, Anchor::Centre) && y_mode(mid, Vertical::Centre));
+    // Depth-tested 3D menu content (the treasure model in the Treasures screen) has model-space
+    // vertices, not UI coordinates; it is fitted centred like the surrounding menu, whatever
+    // those vertices read as on a given frame.
+    const auto menu_model = Centred();
+    assert(x_anchor(menu_model, Anchor::Centre) && y_mode(menu_model, Vertical::Centre));
+    for (const auto [w, h] : {std::array<uint32_t, 2>{1728, 1080},
+                              std::array<uint32_t, 2>{2560, 1600}}) {
+        const auto model_fit = Fit(hud, w, h, 0, 0, menu_model.anchor, menu_model.vertical);
+        assert(model_fit.x == 1.0f && near(model_fit.y, 0.9f));
+    }
     // UI space: x 0..1280 and y 0..720 map to -1..1.
     const auto ui_full = Classify(E(true, 0, 1280, 0, 720), true);
     assert(x_anchor(ui_full, Anchor::Full) && y_mode(ui_full, Vertical::Full));

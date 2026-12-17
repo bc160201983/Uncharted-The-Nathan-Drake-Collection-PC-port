@@ -2491,13 +2491,23 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     bool hud_extent_valid = false;
     std::string hud_detail;
     if (hud_draw) {
-        hud_extent_valid = HudExtent(pipeline, is_indexed, index_offset, hud_extent,
-                                     hud_trace ? &hud_detail : nullptr);
-        const auto placement = HudLayout::Classify(hud_extent, false);
+        // gow3: depth-tested HUD draws are 3D models (the treasure model in the Treasures menu),
+        // not screen-space UI. Their vertices are in model space, so reading them as NDC or the
+        // 1280x720 UI space makes the placement vary from frame to frame (at 16:10 the model
+        // jumped between Min and Full). They are menu content: fit them like the surrounding UI.
+        const bool geometry =
+            Regs().depth_control.depth_enable || Regs().depth_control.depth_write_enable;
+        HudLayout::Placement placement = HudLayout::Centred();
+        if (!geometry) {
+            hud_extent_valid = HudExtent(pipeline, is_indexed, index_offset, hud_extent,
+                                         hud_trace ? &hud_detail : nullptr);
+            placement = HudLayout::Classify(hud_extent, false);
+        }
         hud_anchor = placement.anchor;
         hud_vertical = placement.vertical;
         // Only the in-game HUD is split by thirds in wide mode; menus stay in the 16:9 area.
-        hud_split = hud_wide && hud_tracker.last_over_frame && hud_anchor != HudLayout::Anchor::Full;
+        hud_split = !geometry && hud_wide && hud_tracker.last_over_frame &&
+                    hud_anchor != HudLayout::Anchor::Full;
     }
     // gow3 21 Oct 2026 diagnostics (U3 museum red carpet), GOW3_MESH_DUMP=<index buffer hex>:
     // for draws of that mesh, the vertex shader's user data and the 16 dwords behind each
