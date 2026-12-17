@@ -467,6 +467,10 @@ void ImageTab() {
         CheckRow("Upscale with FSR 1", s.fsr1,
                  "Upscales the game's image: before the HUD with the launcher's Upscaling (FSR 1), else a "
                  "smaller image to the window.");
+        CheckRow("FSR 1 for movies", s.movie_fsr1,
+                 "Upscales prerecorded movie/cutscene frames with FSR 1 (EASU + RCAS) when "
+                 "they are shown below the window size, while gameplay keeps its own "
+                 "upscaler; the HUD and this menu stay at the output size. Off by default.");
         ImGui::BeginDisabled(rcas_blocked);
         CheckRow("Sharpening (RCAS)", s.rcas,
                  rcas_blocked && downscaling ? "No effect: the game's image is larger than the window."
@@ -507,6 +511,9 @@ void ImageTab() {
                          : scaled && *scaled ? "upscales the game before the HUD"
                          : upscaling ? "active"
                                      : "no effect (image not smaller than window)");
+        InfoRow("FSR 1 for movies", !s.movie_fsr1 ? "off"
+                                    : s.movie_fsr1_applied ? "upscales the movie frame"
+                                                           : "on (movies only)");
         InfoRow("Sharpening", s.rcas_applied ? "applied" : "not applied");
         ImGui::EndTable();
     }

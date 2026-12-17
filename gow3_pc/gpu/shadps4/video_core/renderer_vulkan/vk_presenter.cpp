@@ -15,6 +15,7 @@
 #include "gow3_overlay.h"
 #include "gow3_settings.h"
 #include "gow3_graphics.h"
+#include "gow3_movie.h"
 #include "gow3_thumbnail.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
@@ -436,6 +437,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     }
 
     Frame* frame = GetRenderFrame();
+    // Shared per-frame movie flag (Gow3Movie display-buffer classification + decode activity):
+    // the optional movie-only FSR 1 pass before pp_pass reads it.
+    frame->movie = Gow3Movie::MovieFramePresented(cpu_address);
 
     const auto frame_subresources = vk::ImageSubresourceRange{
         .aspectMask = vk::ImageAspectFlagBits::eColor,
@@ -629,6 +633,35 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     fsr_settings.enable = graphics.fsr1;
     fsr_settings.use_rcas = graphics.rcas;
     fsr_settings.rcas_attenuation = Gow3Graphics::RcasAttenuation(graphics.rcas_strength);
+    // Movie-only FSR 1: an independent option that upscales prerecorded movie frames at the
+    // presenter when the game's own upscaler left them below the window (EASU + RCAS on the
+    // stored SDR values, before pp_pass). Off or non-movie frames leave the pass as it was;
+    // global FSR 1 and host-composited frames are not upscaled twice.
+    const bool movie_fsr =
+        Gow3Graphics::MovieFsrUpscales(graphics.movie_fsr1.load(), frame->movie, upscaled,
+                                       graphics.fsr1.load(), int(image_size.width),
+                                       int(image_size.height), int(frame->width),
+                                       int(frame->height));
+    if (movie_fsr) {
+        fsr_settings.enable = true;
+    }
+    Gow3Settings::Get().movie_fsr1_applied = movie_fsr;
+    if (movie_fsr) {
+        static bool logged = false;
+        static u32 logged_in_w = 0, logged_in_h = 0, logged_out_w = 0, logged_out_h = 0;
+        if (!logged || logged_in_w != image_size.width || logged_in_h != image_size.height ||
+            logged_out_w != frame->width || logged_out_h != frame->height) {
+            logged = true;
+            logged_in_w = image_size.width;
+            logged_in_h = image_size.height;
+            logged_out_w = frame->width;
+            logged_out_h = frame->height;
+            std::printf("Movie: FSR 1 upscales the movie frame %ux%u -> %ux%u (RCAS %s)\n",
+                        image_size.width, image_size.height, frame->width, frame->height,
+                        fsr_settings.use_rcas ? "on" : "off");
+            std::fflush(stdout);
+        }
+    }
     Gow3Settings::Get().image_width = int(image_size.width);
     Gow3Settings::Get().image_height = int(image_size.height);
     Gow3Settings::Get().window_width = int(frame->width);
@@ -787,6 +820,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     // Request a free presentation frame.
     Frame* frame = GetRenderFrame();
+    frame->movie = false;
+    Gow3Settings::Get().movie_fsr1_applied = false;
 
     auto& scheduler = present_thread ? present_scheduler : draw_scheduler;
     scheduler.EndRendering();

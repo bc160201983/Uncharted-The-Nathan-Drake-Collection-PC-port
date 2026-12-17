@@ -73,6 +73,17 @@ inline bool FsrPassRuns(bool fsr1, bool rcas, int in_w, int in_h, int out_w, int
     const bool same = in_w == out_w && in_h == out_h;
     return (fsr1 && upscale) || (rcas && same);
 }
+/// Whether the movie-only FSR 1 pass handles this presented frame: the movie FSR 1 setting is
+/// on, the frame is movie content, the host composite upscaler has not already produced an
+/// output-size display image, global FSR 1 is not already upscaling it, and the frame is
+/// smaller than the window. RCAS then follows the existing RCAS setting.
+inline bool MovieFsrUpscales(bool movie_fsr1, bool movie_frame, bool host_upscaled,
+                             bool global_fsr1, int in_w, int in_h, int out_w, int out_h) {
+    if (!movie_fsr1 || !movie_frame || host_upscaled || global_fsr1) {
+        return false;
+    }
+    return in_w < out_w && in_h < out_h;
+}
 
 /// What the present limit really allows: the engine ceiling caps it.
 inline int EffectiveFps(int limit, int engine_fps) {

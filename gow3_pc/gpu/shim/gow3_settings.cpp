@@ -156,6 +156,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.async_shaders = i != 0;
     } else if (key == "fsr1") {
         v.fsr1 = i != 0;
+    } else if (key == "movie_fsr1") {
+        v.movie_fsr1 = i != 0;
     } else if (key == "rcas") {
         v.rcas = i != 0;
     } else if (key == "rcas_strength") {
@@ -271,6 +273,7 @@ void Load() {
         {"GOW3_UPSCALE_PRESET", "preset"},            {"GOW3_OBJECT_MOTION", "object_motion"},
         {"GOW3_ASYNC_SHADERS", "async_shaders"},      {"GOW3_DEFERRED_READBACK", "deferred_readback"},
         {"GOW3_STALE_READBACK", "stale_readback"},     {"GOW3_FSR1", "fsr1"},
+        {"GOW3_MOVIE_FSR1", "movie_fsr1"},             {"GOW3_MOVIE_FSR", "movie_fsr1"},
         {"GOW3_RCAS", "rcas"},                        {"GOW3_FRAMES_AHEAD", "frames_queued"},
         {"GOW3_PAD_MAP", "pad_map"},                  {"GOW3_KEY_MAP", "key_map"},
         {"GOW3_MOUSE_MAP", "mouse_map"},              {"GOW3_MOUSE", "mouse"},
@@ -304,6 +307,10 @@ bool GraphicsNeedRestart() {
     const auto& v = Get();
     return v.deferred_readback != v.startup_deferred_readback ||
            v.stale_readback != v.startup_stale_readback;
+}
+
+bool MovieDetectionActive() {
+    return Get().movie_fsr1.load();
 }
 
 void ConfigureUpscalerSupport(bool fsr4, bool fsr411) {
@@ -416,12 +423,13 @@ KeyValues Current() {
                  v.overlay_opacity.load(), v.overlay_layout.load(), v.menu_tab.load());
     Append(text,
                  "display_mode=%s\nvsync=%d\nfps_limit=%d\nasync_shaders=%d\n"
-                 "fsr1=%d\nrcas=%d\nrcas_strength=%d\nframes_queued=%d\n"
+                 "fsr1=%d\nmovie_fsr1=%d\nrcas=%d\nrcas_strength=%d\nframes_queued=%d\n"
                  "deferred_readback=%d\nstale_readback=%d\n"
                  "restart_unconfirmed=%d\n",
                  Gow3Graphics::DisplayModeKeys[std::clamp(v.display_mode.load(), 0, 2)].data(),
                  int(v.vsync.load()), v.fps_limit.load(), int(v.async_shaders.load()),
-                 int(v.fsr1.load()), int(v.rcas.load()), v.rcas_strength.load(), v.frames_queued.load(),
+                 int(v.fsr1.load()), int(v.movie_fsr1.load()), int(v.rcas.load()),
+                 v.rcas_strength.load(), v.frames_queued.load(),
                  int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
     // Read by run.sh at start.

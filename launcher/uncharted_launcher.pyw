@@ -231,7 +231,8 @@ FPS_LIMITS = [(30, "30"), (40, "40"), (45, "45"), (50, "50"), (55, "55"), (60, "
 # Runtime options in probe.ini (key -> default) and launcher-only ones.
 INI_DEFAULTS = {
     "display_mode": "windowed", "vsync": "1", "fps_limit": "60", "frames_queued": "1",
-    "async_shaders": "1", "fsr1": "0", "rcas": "1", "rcas_strength": "75", "show_fps": "1",
+    "async_shaders": "1", "fsr1": "0", "movie_fsr1": "0", "rcas": "1", "rcas_strength": "75",
+    "show_fps": "1",
     "upscaler": "off",
     # The performance counter (Display tab): the items on its line, its corner, layout, text size
     # and background opacity. The runtime's defaults; the in-game Overlay tab writes them too.
@@ -2264,6 +2265,11 @@ class Launcher:
                              value, self.change_sharpening, self.f_small)
         self.widgets["sharpening"] = self.row(page, "Sharpening", "Makes the final picture crisper (AMD FidelityFX RCAS).",
                                               sharpening)
+        self.ini_toggle(
+            page, "movie_fsr1", "FSR 1 for movies (cutscenes)",
+            "Upscales the prerecorded cutscene movies with FSR 1 (EASU + RCAS) when they are shown "
+            "below the window size, while gameplay keeps its own Upscaling setting. Off by default; "
+            "already output-sized movie frames are not upscaled again.")
         self.ini_toggle(page, "show_fps", "Show performance counter",
                         "FPS, temperatures and memory in a corner of the screen. Insert, then the Overlay "
                         "tab, changes it in the game too.")
