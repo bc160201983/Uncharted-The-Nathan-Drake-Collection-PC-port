@@ -3163,21 +3163,23 @@ class Launcher:
                                   bg=PANEL, fg=MUTED, anchor="w")
         self.substatus.pack(side="top", fill="x")
         # Warning for missing/out-of-date upscaler DLLs, visible from any tab; shown by
-        # refresh_dll_ui and updated by update_warned_dlls.
+        # refresh_dll_ui and updated by update_warned_dlls. Its action button sits with the
+        # footer's right-side actions beside PLAY so both share the same vertical center.
         self.dll_footer_frame = tk.Frame(left, bg=PANEL)
         self.dll_footer_label = tk.Label(self.dll_footer_frame, text="", font=self.f_small, bg=PANEL,
                                          fg=GOLD, anchor="w")
         self.dll_footer_label.pack(side="left", fill="x", expand=True)
-        self.dll_footer_button = self.gold_button(self.dll_footer_frame, "UPDATE",
-                                                  self.update_warned_dlls, small=True)
-        self.dll_footer_button.pack(side="right", padx=(self.px(10), 0))
         w, h = self.px(210), self.px(54)
-        self.play_button = tk.Canvas(inner, width=w, height=h, bg=PANEL, highlightthickness=0, cursor="hand2")
+        actions = tk.Frame(inner, bg=PANEL)
+        actions.pack(side="right")
+        self.play_button = tk.Canvas(actions, width=w, height=h, bg=PANEL, highlightthickness=0, cursor="hand2")
         self.play_button.pack(side="right")
         self.play_button.bind("<Button-1>", lambda e: self.play_or_stop())
         self.play_button.bind("<Enter>", lambda e: self.draw_play(hover=True))
         self.play_button.bind("<Leave>", lambda e: self.draw_play())
         self.draw_play()
+        self.dll_footer_button = self.gold_button(actions, "UPDATE", self.update_warned_dlls, small=True)
+        # Packed by refresh_dll_ui only while a DLL warning is shown: left of PLAY with a gap.
         self.update_button = tk.Label(inner, text="UPDATE", font=self.f_body_bold, bg=PANEL_HI, fg=GOLD,
                                       padx=self.px(16), pady=self.px(10), cursor="hand2",
                                       highlightthickness=1, highlightbackground=GOLD)
@@ -3209,6 +3211,8 @@ class Launcher:
             self.dll_warnings = []
             if self.dll_footer_frame.winfo_manager():
                 self.dll_footer_frame.pack_forget()
+            if self.dll_footer_button.winfo_manager():
+                self.dll_footer_button.pack_forget()
             return
         results = self.dll_results or {}
         if getattr(self, "dll_check_label", None) is not None:
@@ -3225,8 +3229,12 @@ class Launcher:
                                           else warnings[0]["button_text"])
             if not self.dll_footer_frame.winfo_manager():
                 self.dll_footer_frame.pack(side="top", fill="x", pady=(self.px(5), 0))
+            if not self.dll_footer_button.winfo_manager():
+                self.dll_footer_button.pack(side="right", padx=(0, self.px(14)))
         elif self.dll_footer_frame.winfo_manager():
             self.dll_footer_frame.pack_forget()
+        if not warnings and self.dll_footer_button.winfo_manager():
+            self.dll_footer_button.pack_forget()
         self.sync_sharpening()
 
     def check_dll_updates(self, manual=False):
@@ -3328,21 +3336,6 @@ class Launcher:
             if candidate is None:
                 messagebox.showerror(APP_TITLE, f"No download source is available for "
                                        f"{component['title']}.")
-                return
-            version = dlls.version_text(candidate["version"])
-            size = candidate.get("size")
-            if not size and candidate.get("kind") == "files":
-                sizes = [spec.get("size") for spec in (candidate.get("files") or {}).values()]
-                if sizes and all(isinstance(item, int) and item > 0 for item in sizes):
-                    size = sum(sizes)
-            size_note = f" ({size / 1e6:.0f} MB)" if size else ""
-            source = ("NVIDIA's official DLSS SDK repository" if component_id == "nvidia_dlss"
-                      else "the official release")
-            question = (f"Download {component['title']} {version}{size_note} from {source}?\n\n"
-                        f"Files: {', '.join(component['files'])}\n"
-                        f"Destination: {self.dlls.out_dir}\n\n"
-                        "The existing DLLs are replaced only after verification. Close the game first.")
-            if not messagebox.askyesno(APP_TITLE, question):
                 return
         state = {"progress": (0, 0), "done": False, "error": None, "result": None}
         self.dll_busy = component_id
