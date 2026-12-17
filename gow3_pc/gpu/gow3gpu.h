@@ -93,9 +93,10 @@ void gow3gpu_prompts_set_device(int device);
  * stick_speed: controller camera and aim speed. gyro: gyro aiming on a controller with a gyro
  * sensor (off by default), adding to the right stick only while aiming with a gun (the Aim
  * action's button from Controls, L2/LT by default); gyro_sens: horizontal sensitivity
- * (1.0 = about 1:1 camera turn), gyro_vertical: up/down speed compared with left/right,
- * gyro_invert: invert up/down, gyro_deadzone: angular rate in rad/s ignored as noise,
- * gyro_smoothing: 0..0.9 (time constant = smoothing * 100 ms). */
+ * (1.0 = 100%: four times the controller's own turn, the old 400%; up to 5.0 = 500%, the old
+ * 2000%), gyro_vertical: up/down speed compared with left/right, gyro_invert: invert up/down,
+ * gyro_deadzone: angular rate in rad/s ignored as noise, gyro_smoothing: 0..0.9 (time constant
+ * = smoothing * 100 ms). */
 typedef struct {
     char pad_map[1024], key_map[2048], mouse_map[512];
     int mouse, mouse_invert, prompts;

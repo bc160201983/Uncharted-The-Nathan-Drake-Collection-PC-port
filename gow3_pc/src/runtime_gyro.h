@@ -20,10 +20,13 @@
  * the controller's angular speed instead of jumping at a stick dead zone. */
 #define GYRO_STICK_DEADZONE 0.15f
 #define GYRO_STICK_WIDTH 0.85f
-/* Camera turn at full right-stick deflection assumed for sensitivity 100%: with the 0.85 curve
- * (0.85^1.5 = 0.783) and about 200 degrees/s (3.49 rad/s) at full stick, 100% is ~= 1:1: a
- * controller turn of N radians turns the aim camera by about N radians. */
+/* Camera turn at full right-stick deflection assumed: with the 0.85 curve (0.85^1.5 = 0.783)
+ * and about 200 degrees/s (3.49 rad/s) at full stick, a normalized turn of 1 turns the camera
+ * at 2.74 rad/s. GYRO_BASE_GAIN is the strength at displayed sensitivity 100%: 4x the
+ * controller's own turn (what 400% gave before the sensitivity recalibration), so 200% is the
+ * old 800% and the 500% maximum is the old 2000%. */
 #define GYRO_FULL_STICK_RATE 2.74f
+#define GYRO_BASE_GAIN 4.0f
 
 /* Auto-calibration at enable/connect: average this many quiet readings (|rate| below
  * GYRO_CALIBRATION_MAX_RATE rad/s) into the zero-rate bias. While the user moves the controller
@@ -32,7 +35,7 @@
 #define GYRO_CALIBRATION_MAX_RATE 0.5f
 
 typedef struct {
-    float sens;       /* horizontal sensitivity multiplier, 1.0 = ~1:1 */
+    float sens;       /* horizontal sensitivity: 1.0 = 100% = 4x (GYRO_BASE_GAIN) */
     float vertical;   /* up/down speed compared with left/right */
     float deadzone;   /* angular rate in rad/s ignored as noise */
     float smoothing;  /* 0..0.9; exponential time constant = smoothing * 100 ms */
@@ -58,7 +61,7 @@ static inline void gyro_aim_vector(const GyroConfig *cfg, float pitch_rate, floa
                                    float *out_x, float *out_y) {
     *out_x = 0.0f;
     *out_y = 0.0f;
-    const float sens = cfg->sens > 0.0f ? cfg->sens : 1.0f;
+    const float sens = (cfg->sens > 0.0f ? cfg->sens : 1.0f) * GYRO_BASE_GAIN;
     const float vertical = cfg->vertical > 0.0f ? cfg->vertical : 1.0f;
     const float sign = cfg->invert ? -1.0f : 1.0f;
     const float x = -yaw_rate * sens / GYRO_FULL_STICK_RATE;

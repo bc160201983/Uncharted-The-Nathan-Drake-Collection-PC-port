@@ -197,7 +197,7 @@ int main(void) {
     d = read_pad();
     const uint8_t stick_right = d.right_x;
     assert(stick_right > 180);
-    send_gyro(joystick, 0.0f, 1.0f, 0.0f); /* gyro left, stick right: less right */
+    send_gyro(joystick, 0.0f, 0.1f, 0.0f); /* gyro left, stick right: less right */
     d = read_pad();
     assert(d.right_x < stick_right && d.right_x > 128);
     set_axis(joystick, SDL_GAMEPAD_AXIS_RIGHTX, 0);

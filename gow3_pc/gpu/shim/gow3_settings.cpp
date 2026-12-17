@@ -88,9 +88,13 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         (key == "gyro" ? v.gyro : v.gyro_invert) = i != 0;
         return;
     }
-    if (key == "gyro_sens" || key == "gyro_vertical") {
-        (key == "gyro_sens" ? v.gyro_sens : v.gyro_vertical) =
-            f > 0.0f ? Clamp(f, 0.1f, 10.0f) : 1.0f;
+    if (key == "gyro_sens") {
+        /* 100% is the 4x base (old 400%); the slider goes up to 500% (old 2000%). */
+        v.gyro_sens = f > 0.0f ? Clamp(f, 0.1f, 5.0f) : 1.0f;
+        return;
+    }
+    if (key == "gyro_vertical") {
+        v.gyro_vertical = f > 0.0f ? Clamp(f, 0.1f, 10.0f) : 1.0f;
         return;
     }
     if (key == "gyro_deadzone") {

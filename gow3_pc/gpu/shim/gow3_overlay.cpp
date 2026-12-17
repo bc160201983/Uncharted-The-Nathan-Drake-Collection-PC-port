@@ -1120,9 +1120,9 @@ void ControlsTab() {
              "its binding in Controls). Adds to the right stick, which keeps working; off by default.");
         ImGui::PopID();
         ImGui::BeginDisabled(!s.gyro);
-        changed |= PercentRow("Gyro sensitivity", s.gyro_sens, 25, 800,
-                              "Left/right turn per controller turn. 100% is about 1:1: a quarter turn of the "
-                              "controller turns the camera a quarter turn.");
+        changed |= PercentRow("Gyro sensitivity", s.gyro_sens, 25, 500,
+                              "Left/right turn per controller turn. 100% is four times the controller's own "
+                              "turn (the old 400%); 200% is the old 800%, up to 500% (the old 2000%).");
         changed |= PercentRow("Gyro up/down speed", s.gyro_vertical, 25, 300,
                               "Looking up and down compared with left and right.");
         Row("Invert gyro up/down");

@@ -94,6 +94,18 @@ int main() {
     const std::string cheats = Read(path);
     assert(cheats.find("cheat_double_jumps=1\n") != std::string::npos);
     assert(cheats.find("cheat_very_hard=1\n") != std::string::npos);
+    // Gyro sensitivity: 100% is the 4x base (the old 400%); the stored range is 0.1..5.0 (500%).
+    {
+        std::ofstream out(path);
+        out << "gyro_sens=9.0\ngyro_vertical=1.5\n";
+    }
+    SetTestEnv("GOW3_GYRO_SENS", "");
+    Gow3Settings::Load();
+    assert(v.gyro_sens == 5.0f && v.gyro_vertical == 1.5f);
+    SetTestEnv("GOW3_GYRO_SENS", "0.01");
+    Gow3Settings::Load();
+    assert(v.gyro_sens == 0.1f);
+    SetTestEnv("GOW3_GYRO_SENS", "");
     std::remove(path);
     std::puts("PASS: graphics settings");
 }

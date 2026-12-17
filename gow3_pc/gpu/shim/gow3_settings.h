@@ -119,7 +119,8 @@ struct Values {
     std::atomic<float> mouse_aim_sens{1.0f}, mouse_vertical{1.0f};
     /// Gyro aiming (src/runtime_gyro.h, runtime_pad.c): a controller's gyro adds to the right
     /// stick only while aiming with a gun (the Aim action's button from Controls, L2/LT by
-    /// default). Off by default; deadzone in rad/s, smoothing 0..0.9 (time constant = * 100 ms).
+    /// default). Off by default; gyro_sens 0.1..5.0 (1.0 = 100% = 4x base, old 400%);
+    /// deadzone in rad/s, smoothing 0..0.9 (time constant = * 100 ms).
     std::atomic<bool> gyro{false}, gyro_invert{false};
     std::atomic<float> gyro_sens{1.0f}, gyro_vertical{1.0f}, gyro_deadzone{0.035f}, gyro_smoothing{0.2f};
     std::atomic<int> prompts{-1};

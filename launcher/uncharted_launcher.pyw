@@ -567,11 +567,13 @@ MOUSE_FACTORS = [("0.5", "0.5x"), ("0.75", "0.75x"), ("1.0", "1x"), ("1.25", "1.
 MOUSE_AIM_FACTORS = [("0.5", "0.5x"), ("1.0", "1x"), ("2.0", "2x"), ("3.0", "3x"), ("5.0", "5x"),
                      ("10.0", "10x")]
 # Gyro aiming (runtime_gyro.h, runtime_pad.c), applied only while aiming with a gun (hold the
-# Aim action, L2/LT by default or its binding in Controls). Sensitivities as a multiplier
-# (100% ~= 1:1); noise threshold in rad/s (shown in degrees per second); smoothing 0..0.9
-# (time constant = * 100 ms).
-GYRO_SENSITIVITIES = [("0.25", "0.25x"), ("0.5", "0.5x"), ("0.75", "0.75x"), ("1.0", "1x"),
-                      ("1.5", "1.5x"), ("2.0", "2x"), ("3.0", "3x"), ("4.0", "4x")]
+# Aim action, L2/LT by default or its binding in Controls). Sensitivities as a multiplier of
+# the 4x base: 100% is the old 400% (four times the controller's own turn), 200% the old 800%,
+# up to 500% (old 2000%). Noise threshold in rad/s (shown in degrees per second); smoothing
+# 0..0.9 (time constant = * 100 ms).
+GYRO_SENSITIVITIES = [("0.25", "25%"), ("0.5", "50%"), ("0.75", "75%"), ("1.0", "100%"),
+                      ("1.5", "150%"), ("2.0", "200%"), ("3.0", "300%"), ("4.0", "400%"),
+                      ("5.0", "500%")]
 GYRO_DEADZONES = [("0.0", "Off"), ("0.017", "1°/s"), ("0.035", "2°/s"), ("0.087", "5°/s"),
                   ("0.175", "10°/s")]
 GYRO_SMOOTHING = [("0.0", "Off"), ("0.1", "10%"), ("0.2", "20%"), ("0.4", "40%"), ("0.6", "60%")]
