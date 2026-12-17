@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Uncharted: The Nathan Drake Collection - launcher (Windows, Tkinter + Pillow).
 
 Pick a game, set display and performance options (presets for low-end and high-end PCs) and play.
@@ -994,15 +994,16 @@ PRESET_ORDER = ("igpu", "low", "medium", "high", "ultra")
 
 def upscaling_options():
     """FSR 1 and FSR 3.1 always; FSR 4 when its model files are installed, DLSS when its files are
-    beside Uncharted.exe, Intel XeSS when its optional libxess.dll is installed."""
+    beside Uncharted.exe, Intel XeSS always (its optional libxess.dll can be downloaded)."""
     options = [("off", "Off"), ("fsr1", "FSR 1"), ("fsr3", "FSR 3.1")]
     if (ROOT / "gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv").is_file():
         options.append(("fsr4", "FSR 4"))
     out = ROOT / "gow3_pc/out"
     if (out / "gow3_dlss.dll").is_file() and (out / "nvngx_dlss.dll").is_file():
         options.append(("dlss", "DLSS"))
-    if xess_installed():
-        options.append(("xess", "XeSS"))
+    # XeSS runs on any Vulkan GPU libxess.dll supports; offer it before the optional runtime
+    # is downloaded so it can be selected and fetched by the launcher's DLL updater.
+    options.append(("xess", "XeSS"))
     return options
 
 
