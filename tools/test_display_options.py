@@ -80,6 +80,11 @@ class UnifiedPickerTests(unittest.TestCase):
             self.assertEqual(display.upscale_preset_value(choice), value)
         self.assertEqual(display.upscale_preset_value(None), "0")
         self.assertEqual(display.upscale_preset_value("unknown"), "0")
+        for choice, value in (("off", "0"), ("quality", "1"), ("balanced", "2"),
+                              ("performance", "3"), ("ultra", "4")):
+            self.assertEqual(display.upscale_from_preset(value), choice)
+        self.assertIsNone(display.upscale_from_preset("99"))
+        self.assertIsNone(display.upscale_from_preset(None))
 
 
 class AvailabilityTests(unittest.TestCase):

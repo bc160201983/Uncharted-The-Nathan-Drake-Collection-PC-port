@@ -105,6 +105,15 @@ def upscale_preset_value(choice):
     return UPSCALE_PRESET_VALUES.get(str(choice or "off").strip().lower(), "0")
 
 
+def upscale_from_preset(value):
+    """The launcher Quality preset choice for a runtime `preset` ini value, or None."""
+    text = str(value if value is not None else "").strip()
+    for choice, preset in UPSCALE_PRESET_VALUES.items():
+        if preset == text:
+            return choice
+    return None
+
+
 def upscaling_temporal(choice):
     return choice in TEMPORAL_UPSCALERS
 

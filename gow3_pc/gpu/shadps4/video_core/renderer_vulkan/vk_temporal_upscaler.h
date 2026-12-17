@@ -5,10 +5,10 @@
 // post-processing combine pass, with the scene depth and camera motion vectors, and writes the
 // result back so the game's own post, tonemap and UI continue unchanged (Native AA preset).
 //
-// Guest targets stay at 1920x1080. Host scene targets use output/preset dimensions,
-// resized at frame boundaries. At 1080p HDR reconstruction precedes post; other outputs
-// reconstruct tonemapped scene proxies before output-size UI/display composition.
-// GOW3_RENDER_RES retains the older startup-patched guest-resolution path.
+// Without GOW3_RENDER_RES the guest stays at its native output size/aspect and the host scene
+// targets are reduced live by the Quality preset (scene proxies, shader coordinates mapped
+// back to native space). GOW3_RENDER_RES retains the older startup-patched guest-resolution
+// path (fixed composite frames with the preset derived from that ratio).
 
 #pragma once
 
@@ -167,7 +167,7 @@ private:
     /// A target of the patched render size: the game allocates it with aligned dimensions
     /// (a 1916x1078 scene in 1916x1080 targets).
     [[nodiscard]] bool RenderTarget(u32 w, u32 h) const {
-        if (!scaled_session) return w == 1920 && h == 1080;
+        if (!scaled_session) return w == base_width && h == base_height;
         return w >= render_width && h >= render_height && w < render_width + 8 &&
                h < render_height + 8;
     }
@@ -230,6 +230,7 @@ private:
     u32 out_width = 0, out_height = 0;     ///< output size of the context
     bool context_hdr = true;
     u32 target_width = 1920, target_height = 1080; ///< output size of scaled presets
+    u32 base_width = 1920, base_height = 1080; ///< native guest scene size (live proxies)
     u64 ui_trigger_vs = 0x34e8a281;
     VideoCore::ImageId ldr_target{};
     VideoCore::ImageId ui_color{}, ui_depth{};

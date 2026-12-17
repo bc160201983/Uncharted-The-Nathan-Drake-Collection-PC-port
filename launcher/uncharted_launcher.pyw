@@ -912,6 +912,18 @@ def game_sizes(settings, upscaling):
     return render, output
 
 
+def game_launch_sizes(settings, upscaling):
+    """The UNCHARTED_RESOLUTION / UNCHARTED_OUTPUT_RES sizes passed to probe_uncharted.py.
+
+    Temporal upscalers keep the guest at the chosen output size; the runtime scales host
+    scene targets live from the Quality preset (`preset` in the game's settings) without
+    GOW3_RENDER_RES. Off/FSR 1/TAA keep their existing layout."""
+    if upscaling in TEMPORAL_UPSCALERS:
+        output = aspect_resolution(settings["resolution"], settings.get("aspect", "16:9"))
+        return output, output
+    return game_sizes(settings, upscaling)
+
+
 def aspect_resolution(resolution, aspect):
     """The render resolution at the aspect ratio: 1440p at 21:9 is 3440x1440 (widths in steps of 16),
     720p at 16:10 is 1280x800 (heights in steps of 4)."""
@@ -1824,6 +1836,14 @@ class Launcher:
             write_ini(self.config["game"], fixes)
             self.ini.update(fixes)
         settings = self.game_settings()
+        # The in-game Quality preset picker writes the runtime `preset`; bring the launcher's
+        # picker and config back in sync so both agree on the next launch.
+        choice = display.unified_choice(self.ini)
+        if choice in TEMPORAL_UPSCALERS or choice == "fsr1":
+            upscale = display.upscale_from_preset(self.ini.get("preset", "0"))
+            if upscale and settings.get("upscale") != upscale:
+                settings["upscale"] = upscale
+                write_config(self.config)
         if display.anti_aliasing_locked(self.ini) and settings.get("aa") != "off":
             settings["aa"] = "off"
             write_config(self.config)
@@ -3559,7 +3579,8 @@ class Launcher:
                 write_ini(key, {"preset": display.upscale_preset_value(settings.get("upscale", "off"))})
             # With upscaling the game draws below the resolution chosen, upscaled to it
             # (tools/probe_uncharted.py).
-            render, output = game_sizes(settings, upscaling_choice(read_ini(key)))
+            game_ini = read_ini(key)
+            render, output = game_launch_sizes(settings, upscaling_choice(game_ini))
             env[f"UNCHARTED_RESOLUTION_{key.upper()}"] = render
             if output:
                 env[f"UNCHARTED_OUTPUT_RES_{key.upper()}"] = output

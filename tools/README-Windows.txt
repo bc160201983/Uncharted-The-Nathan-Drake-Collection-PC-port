@@ -27,13 +27,14 @@ How to play
 
 Notes
 - Upscaling: the launcher and in-game Image tab have one Upscaling picker (Off, FSR 1,
-  FSR 3.1, FSR 4, FSR 4.1.1, DLSS). The launcher has the Quality preset below it; the preset
-  is written to the runtime `preset` setting and applies when the game starts (render
-  resolution is fixed at launch, so the in-game Image tab has no quality control). A separate
-  Anti-aliasing picker (Off/TAA) is enabled only with Off/FSR 1. Temporal upscalers include
-  their own anti-aliasing (DLSS at Native AA quality is DLAA). AA sharpening and RCAS are
-  off/0 while DLSS 4.5 (nvngx_dlss.dll file version 310.x) is selected. FSR 4 needs its
-  model files and FSR 4.1.1 its captured asset sets (gow3_pc/tools/fsr4cap).
+  FSR 3.1, FSR 4, FSR 4.1.1, DLSS), with the Quality preset directly below it. The
+  launcher writes its Quality preset to the runtime `preset` setting; the in-game Image tab
+  changes the scene render resolution live at frame boundaries and the GUI stays synced
+  with the launcher. FSR 1's preset applies at launch. A separate Anti-aliasing picker
+  (Off/TAA) is enabled only with Off/FSR 1. Temporal upscalers include their own
+  anti-aliasing (DLSS at Native AA quality is DLAA). AA sharpening and RCAS are off/0 while
+  DLSS 4.5 (nvngx_dlss.dll file version 310.x) is selected. FSR 4 needs its model files and
+  FSR 4.1.1 its captured asset sets (gow3_pc/tools/fsr4cap).
 - The first start of each game prepares files and compiles shaders: expect a slow first load
   and some stutter until the shader cache has filled.
 - Settings are kept per game. Saves and logs are kept in analysis\ next to the launcher.

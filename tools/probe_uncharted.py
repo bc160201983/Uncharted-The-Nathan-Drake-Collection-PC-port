@@ -1843,6 +1843,16 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
             # into its target after it, so the upscale runs at the draw after it.
             env.setdefault("GOW3_UI_TONEMAP_PS", "484cdbf5")
             print(f"Upscaling: {render_size[0]}x{render_size[1]} -> {out_w}x{out_h}")
+        elif (out_w, out_h) == render_size:
+            # Live scene presets: the guest and all its targets stay at the output size; the
+            # runtime renders the scene into host proxies scaled by the live Quality preset
+            # and upscales back into the scene color at the same output size (no
+            # GOW3_RENDER_RES, so TemporalUpscaler does not take the fixed composite path).
+            temporal = ini_value(Path(env["GOW3_CONFIG"]), "upscaler", "off").strip().lower()
+            if temporal in ("fsr3", "fsr4", "fsr411", "dlss"):
+                env["GOW3_OUTPUT_RES"] = f"{out_w}x{out_h}"
+                print(f"Upscaling: live scene presets at {out_w}x{out_h} "
+                      "(native guest targets, preset switches in game)")
     pad_file=user / "probe-pad.txt"
     pad_file.write_text("",encoding="ascii")
     env["GOW3_PAD_FILE"] = str(pad_file)

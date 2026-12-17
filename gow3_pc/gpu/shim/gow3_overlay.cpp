@@ -432,6 +432,47 @@ void UpscalingPickerRow(const char* help) {
     ImGui::PopID();
 }
 
+// Directly below Upscaling: Native AA/DLAA and the live scene quality presets.
+void QualityPresetRow() {
+    auto& s = Gow3Settings::Get();
+    const int upscaler = s.upscaler.load();
+    const bool temporal = Gow3Settings::IsTemporalUpscaler(upscaler);
+    const bool fsr1 = s.fsr1.load();
+    if (!temporal && !fsr1) {
+        return;
+    }
+    const bool fsr1_only = fsr1 && !temporal;
+    const char* labels[5];
+    int values[5];
+    int count = 0;
+    if (!fsr1_only) {
+        labels[count] = upscaler == Gow3Settings::UpscalerDlss ? "Native AA / DLAA" : "Native AA";
+        values[count++] = Gow3Settings::NativeAA;
+    }
+    labels[count] = "Quality";
+    values[count++] = Gow3Settings::Quality;
+    labels[count] = "Balanced";
+    values[count++] = Gow3Settings::Balanced;
+    labels[count] = "Performance";
+    values[count++] = Gow3Settings::Performance;
+    labels[count] = "Ultra Performance";
+    values[count++] = Gow3Settings::UltraPerformance;
+    int current = 0;
+    for (int i = 0; i < count; ++i) {
+        if (values[i] == s.preset.load()) current = i;
+    }
+    Row("Quality preset");
+    if (ImGui::Combo("##value", &current, labels, count)) {
+        Store(s.preset, values[current], true);
+    }
+    Help(fsr1_only ? "FSR 1 quality preset: Quality 1/1.5, Balanced 1/1.7, Performance 1/2, "
+                     "Ultra Performance 1/3 of the width and height. Applied on next launch."
+                   : "Applied live: Native AA draws the scene at the output resolution. "
+                     "Quality 1/1.5, Balanced 1/1.7, Performance 1/2, Ultra Performance 1/3 "
+                     "of the width and height; the upscaler restores the output size.");
+    ImGui::PopID();
+}
+
 // Separate Anti-aliasing picker (Off/TAA); disabled and forced Off with temporal upscalers.
 void AntiAliasingPickerRow() {
     auto& s = Gow3Settings::Get();
@@ -487,9 +528,10 @@ void ImageTab() {
     if (s.temporal_aa_available) {
         ImGui::SeparatorText("Upscaling");
         if (BeginRows("##upscaling")) {
-            UpscalingPickerRow("Off, FSR 1 or a temporal upscaler. Temporal upscalers include "
-                               "TAA/anti-aliasing. The launcher sets the quality preset and "
-                               "render resolution at launch.");
+            UpscalingPickerRow("Off, FSR 1 or a temporal upscaler (FSR 3.1, FSR 4, FSR 4.1.1, "
+                               "DLSS). Temporal upscalers include TAA/anti-aliasing and draw the "
+                               "scene below the output size by the live Quality preset.");
+            QualityPresetRow();
             AntiAliasingPickerRow();
             if (const char* problem = s.fsr4_problem.load()) {
                 InfoRow("FSR", problem);

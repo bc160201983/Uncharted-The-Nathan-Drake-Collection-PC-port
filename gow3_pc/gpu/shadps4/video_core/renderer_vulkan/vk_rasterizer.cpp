@@ -1487,6 +1487,11 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
             (depth.info.pixel_format == vk::Format::eD32SfloatS8Uint ||
              depth.info.pixel_format == vk::Format::eD32Sfloat)) {
             camera_motion->OnGBufferPass(db_desc.first);
+            // The Uncharted scene has no 5-target G-buffer: its scene starts at this pass,
+            // so the live preset's host scene proxies cover its draws and later passes too.
+            if (db_desc.first == camera_motion->Depth() && scene_targets->EligibleScene(depth)) {
+                scene_started = true;
+            }
         }
     }
     if (upscaler->Enabled() && cb_descs[0].first) {
@@ -7004,7 +7009,8 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         }
         std::printf("Scene pass: reduced %d %s\n", reduced, why.c_str());
     }
-    push_data.scene_size = reduced ? SceneResolution::Pack(scene_targets->Size()) : 0;
+    push_data.scene_size =
+        reduced ? SceneResolution::PackScale(scene_targets->Size(), scene_targets->Base()) : 0;
     if (Gow3Stats::enabled) {
         Gow3Stats::reduced_draws.fetch_add(reduced, std::memory_order_relaxed);
         Gow3Stats::scene_draws.fetch_add(scene_started, std::memory_order_relaxed);

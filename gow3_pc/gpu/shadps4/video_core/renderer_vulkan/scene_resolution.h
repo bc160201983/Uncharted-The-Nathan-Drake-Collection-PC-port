@@ -21,6 +21,17 @@ constexpr uint32_t Pack(Size size) { return size.width | (size.height << 16); }
 constexpr Size Unpack(uint32_t packed) {
     return packed ? Size{packed & 65535u, packed >> 16} : Size{};
 }
+/// Fixed-point proxy/native ratio per axis in 16 bits each (Q0.16): the shader maps a
+/// reduced framebuffer's FragCoord to the game's native coordinate space. Zero means the
+/// framebuffer is native and coordinates stay unchanged.
+inline uint32_t PackScale(Size proxy, Size base) {
+    if (proxy == base) return 0;
+    const auto ratio = [](uint32_t reduced, uint32_t native) {
+        const uint64_t scaled = (uint64_t(reduced) * 65536u + native / 2) / native;
+        return uint32_t(std::clamp<uint64_t>(scaled, 1u, 65535u));
+    };
+    return ratio(proxy.width, base.width) | (ratio(proxy.height, base.height) << 16);
+}
 // A proxy and the guest-size image hold the same logical surface. Native shader reads
 // need a resolve after proxy writes; native writes invalidate the cached proxy.
 struct Coherence {

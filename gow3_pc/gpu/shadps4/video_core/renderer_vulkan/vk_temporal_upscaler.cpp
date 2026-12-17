@@ -330,25 +330,31 @@ bool TemporalUpscaler::OnFrameStart() {
         }
     }
     const auto& settings = Gow3Settings::Get();
-    // The guest's startup resolution patch remains in effect until restart. Keep the FSR
-    // model at the applied preset while the menu saves the requested one for run.sh.
-    // Velocity mode (Uncharted) runs at the game's own (patched) size: anti-aliasing (Native AA)
-    // only, as in the reference port; below the output size the preset (FSR 4's model) follows
-    // the scale: 1.5 Quality, 1.7 Balanced, 2 Performance, more Ultra Performance.
-    // By the height: ultrawide widths are rounded to steps of 8.
+    // The explicit GOW3_RENDER_RES compatibility path keeps the guest's startup resolution
+    // patch until restart: in its composite frames the preset follows the fixed render/target
+    // ratio (1.5 Quality, 1.7 Balanced, 2 Performance, 3 Ultra Performance); its equal-size
+    // velocity frames stay Native AA as in the reference port. Without GOW3_RENDER_RES the
+    // scene proxies follow the live RenderPreset() at frame boundaries for every game.
     const float scale = float(target_height) / float(std::max(1u, render_height));
     const int preset = composite_frames ? (scale <= 1.01f ? 0 : scale <= 1.51f ? 1 : scale <= 1.71f ? 2
                                                           : scale <= 2.01f ? 3 : 4)
-                       : camera_motion.VelocityMode() ? 0 : Gow3Settings::RenderPreset();
+                       : scaled_session ? (camera_motion.VelocityMode() ? 0
+                                                                        : Gow3Settings::RenderPreset())
+                                        : Gow3Settings::RenderPreset();
     if (applied_preset != preset || settings.upscaler == Gow3Settings::UpscalerOff) failed = false;
     const bool active = Active();
     const bool jitter_on = active && settings.jitter && !Gow3Toggle::Disabled(1u << 25);
     const int upscaler = settings.upscaler.load();
-    // Velocity mode keeps the native output (Scaled() false); the game's patched render size
-    // (1440p, ultrawide) reaches the native path through the images' own sizes.
+    // Velocity mode keeps the native guest/display targets; the game's patched resolution
+    // (1080p, 1440p, 16:10, ultrawide) reaches the live scene-proxy path through the images'
+    // own sizes.
     const int output =
         camera_motion.VelocityMode() ? Gow3Settings::OutputDefault : settings.output_res.load();
-    const bool output_changed = !scaled_session && applied_output != output;
+    // Uncharted's guest resolution is fixed at launch: the output target comes from
+    // GOW3_OUTPUT_RES (the guest's native size in the live scene-proxy path), not from the
+    // menu's output_res setting.
+    const bool output_changed = !scaled_session && !camera_motion.VelocityMode() &&
+                                applied_output != output;
     if (output_changed) {
         target_width = Gow3Settings::OutputWidths[output];
         target_height = Gow3Settings::OutputHeights[output];
@@ -365,11 +371,15 @@ bool TemporalUpscaler::OnFrameStart() {
         if (Gow3Settings::IsFsr4(upscaler)) Gow3Settings::Get().fsr4_problem = nullptr;
     }
     if (applied_upscaler != upscaler) fsr4_failed = false; // retry after a menu change
-    // Dynamic scene resolution scaling (live preset switching) works on all GPUs.
-    // On GPUs without D32S8 blit support, UI depth is cleared instead of copied from scene.
+    // Dynamic scene resolution scaling (live preset switching) works on all GPUs and for
+    // native guest resolutions/aspects: the guest renders at the output size and the host
+    // scene targets are reduced by the live preset.
     if (!scaled_session) {
+        base_width = target_width;
+        base_height = target_height;
         scene_targets.SetSize(SceneResolution::ForPreset(active ? preset : 0,
-                                                        {target_width, target_height}));
+                                                        {base_width, base_height}),
+                              {base_width, base_height});
         render_width = scene_targets.Size().width;
         render_height = scene_targets.Size().height;
     }
@@ -405,8 +415,7 @@ bool TemporalUpscaler::OnFrameStart() {
     }
     // CameraMotion::OnDisplayPass has already cleared Depth(). Use the context's render
     // size, which survives the frame boundary (Performance 960 -> 1920 needs 32 phases).
-    const u32 phases = Scaled() ? Motion::JitterPhases(render_width, target_width)
-        : Motion::JitterPhases(scene_targets.Size().width, 1920);
+    const u32 phases = Motion::JitterPhases(render_width, target_width);
     jitter_index = jitter_index % phases + 1;
     jitter = {Halton(jitter_index, 2) - 0.5f, Halton(jitter_index, 3) - 0.5f};
     return changed;
@@ -1361,12 +1370,12 @@ std::array<u32, 2> TemporalUpscaler::SceneSize(u32 w, u32 h) const {
 float TemporalUpscaler::SceneMipBias() const {
     if (!Active() || Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa) return 0.0f;
     const float render = float(Gow3Settings::Get().active_render_width.load());
-    const float output = float(Scaled() ? target_width : 1920u);
+    const float output = float(target_width);
     return render > 0.0f && render < output ? std::log2(render / output) : 0.0f;
 }
 
 bool TemporalUpscaler::Scaled() const {
-    return scaled_session || target_width != 1920 || target_height != 1080;
+    return scaled_session;
 }
 
 void TemporalUpscaler::OnColorTarget(VideoCore::ImageId color) {
