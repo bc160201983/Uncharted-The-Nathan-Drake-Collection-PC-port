@@ -61,12 +61,15 @@ Known issues
 - Uncharted 1 renders at most 2880x1620 and upscales to 4K (turn on FSR 1).
 - Frame rates above 120 are not offered: the games' movement breaks.
 - FSR 1 for movies (launcher Display and in-game Image tab, off by default; gow3.ini
-  movie_fsr1=1 or GOW3_MOVIE_FSR1=1) upscales prerecorded cutscene movie frames shown below the
-  window size to the window with FSR 1 (EASU + RCAS, following the existing RCAS setting),
-  independently of the game's upscaler: the game scene, HUD and menus stay as chosen. Movies are
-  1080p content; frames already at the output/window size (such as a 4K game resolution, where
-  the decoder scales the movie to 4K) are not upscaled again, and global FSR 1 or host-composited
-  frames are not upscaled twice.
+  movie_fsr1=1 or GOW3_MOVIE_FSR1=1) upscales the native decoded movie picture itself (720p or
+  1080p) to the size it is shown at (for example 2560x1440 inside a 2560x1600 window) with FSR 1
+  EASU on luma and movie-only RCAS (Movie sharpening, on by default at 75%, gow3.ini movie_rcas /
+  movie_rcas_strength or GOW3_MOVIE_RCAS / GOW3_MOVIE_RCAS_STRENGTH, independent of the
+  gameplay/final-image Sharpening setting); chroma keeps the decoder's bicubic 4:2:0 scale.
+  Movies shown at the output/window size, including 4K, are upscaled from their native
+  resolution; the game's upscaler, HUD, subtitles and menus stay as chosen. If the displayed
+  movie image is still smaller than the window, the presenter FSR 1 pass finishes it; global
+  FSR 1 or host-composited frames are not upscaled twice.
 
 Credits
 - Port, launcher and game fixes: BilalReloaded.

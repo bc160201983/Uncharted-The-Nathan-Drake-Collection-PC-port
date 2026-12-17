@@ -51,7 +51,8 @@ int main() {
         std::ofstream out(path);
         out << "display_mode=borderless\nvsync=0\nfps_limit=240\nasync_shaders=0\n"
                "render_resolution=1440p\nengine_fps=240\ndeferred_readback=0\nstale_readback=1\n"
-               "fsr1=1\nmovie_fsr1=1\nrcas=0\nrcas_strength=40\nframes_queued=2\n";
+               "fsr1=1\nmovie_fsr1=1\nrcas=0\nrcas_strength=40\nmovie_rcas=0\n"
+               "movie_rcas_strength=50\nframes_queued=2\n";
     }
     SetTestEnv("GOW3_CONFIG", path);
     SetTestEnv("GOW3_ASYNC_SHADERS", "");
@@ -60,7 +61,8 @@ int main() {
     Gow3Settings::Load();
     assert(v.display_mode == G::Borderless && !v.vsync && v.fps_limit == G::MaxFpsLimit && !v.async_shaders);
     assert(v.render_resolution == 3 && v.engine_fps == 240 && !v.deferred_readback && v.stale_readback);
-    assert(v.fsr1 && v.movie_fsr1 && !v.rcas && v.rcas_strength == 40 && v.frames_queued == 2);
+    assert(v.fsr1 && v.movie_fsr1 && !v.rcas && v.rcas_strength == 40 && !v.movie_rcas &&
+           v.movie_rcas_strength == 50 && v.frames_queued == 2);
     assert(Gow3Settings::MovieDetectionActive());
     assert(!Gow3Settings::GraphicsNeedRestart());
     assert(v.applied_engine_fps == 240);  // no GOW3_ENGINE_FPS: the configured rate
@@ -82,7 +84,7 @@ int main() {
     for (const char* line : {"display_mode=borderless\n", "vsync=0\n", "fps_limit=60\n", "async_shaders=0\n",
                              "render_resolution=1440p\n", "engine_fps=240\n", "deferred_readback=0\n",
                              "stale_readback=1\n", "fsr1=1\n", "movie_fsr1=1\n", "rcas=0\n", "rcas_strength=40\n",
-                             "frames_queued=2\n"}) {
+                             "movie_rcas=0\n", "movie_rcas_strength=50\n", "frames_queued=2\n"}) {
         assert(saved.find(line) != std::string::npos);
     }
 
@@ -134,6 +136,21 @@ int main() {
     v.movie_fsr1 = true;   // a menu change after the load
     Gow3Settings::Save();
     assert(Read(path).find("movie_fsr1=1\n") != std::string::npos);
+    // Movie sharpening (movie RCAS) is separate from gameplay/final-image RCAS.
+    {
+        std::ofstream out(path);
+        out << "rcas=0\nrcas_strength=40\nmovie_rcas=1\nmovie_rcas_strength=25\n";
+    }
+    SetTestEnv("GOW3_MOVIE_RCAS", "");
+    SetTestEnv("GOW3_MOVIE_RCAS_STRENGTH", "");
+    Gow3Settings::Load();
+    assert(!v.rcas && v.rcas_strength == 40 && v.movie_rcas && v.movie_rcas_strength == 25);
+    SetTestEnv("GOW3_MOVIE_RCAS", "0");
+    SetTestEnv("GOW3_MOVIE_RCAS_STRENGTH", "125");
+    Gow3Settings::Load();
+    assert(!v.movie_rcas && v.movie_rcas_strength == 75);
+    SetTestEnv("GOW3_MOVIE_RCAS", "");
+    SetTestEnv("GOW3_MOVIE_RCAS_STRENGTH", "");
     std::remove(path);
     std::puts("PASS: graphics settings");
 }

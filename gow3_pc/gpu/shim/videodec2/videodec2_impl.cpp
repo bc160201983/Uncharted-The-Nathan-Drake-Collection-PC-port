@@ -398,6 +398,11 @@ bool VdecDecoder::WriteMovieCopy(const AVFrame& frame, u64 base) {
                                       m_scaled->data, m_scaled->linesize) < 0) {
         return false;
     }
+    // Movie FSR 1: upscale the native decoded luma plane to the picture area with EASU/RCAS.
+    // Chroma keeps the bicubic scale above (4:2:0 chroma is low resolution anyway), so the
+    // downstream movie shader, subtitles, HUD, HDR/AutoHDR and colour conversion are unchanged.
+    const bool fsr1 = Gow3Movie::MovieFsr1Active() &&
+                      (fit_width > (u32)frame.width || fit_height > (u32)frame.height);
     const u32 pitch = Gow3Movie::ScaledPitch(), rows = Gow3Movie::ScaledRows();
     const u32 chroma_pitch = Gow3Movie::ScaledChromaPitch();
     const u64 bytes = Gow3Movie::ScaledFrameBytes();
@@ -407,11 +412,31 @@ bool VdecDecoder::WriteMovieCopy(const AVFrame& frame, u64 base) {
     u8* chroma = copy + (u64)pitch * rows;
     std::memset(copy, 16, (u64)pitch * rows);
     for (u32 y = 0; y < fit_height; ++y) {
-        std::memcpy(copy + (u64)(top + y) * pitch + left,
-                    m_scaled->data[0] + (u64)y * m_scaled->linesize[0], fit_width);
+        if (!fsr1) {
+            std::memcpy(copy + (u64)(top + y) * pitch + left,
+                        m_scaled->data[0] + (u64)y * m_scaled->linesize[0], fit_width);
+        }
         if (y < fit_height / 2) {
             std::memcpy(chroma + (u64)(top / 2 + y) * chroma_pitch + left,
                         m_scaled->data[1] + (u64)y * m_scaled->linesize[1], fit_width);
+        }
+    }
+    if (fsr1) {
+        Gow3Movie::ScaleMovieLumaFsr1(frame.data[0], frame.linesize[0], frame.width, frame.height,
+                                      copy, pitch, left, top, fit_width, fit_height);
+        static bool logged = false;
+        static u32 logged_sw = 0, logged_sh = 0, logged_fw = 0, logged_fh = 0;
+        if (!logged || logged_sw != (u32)frame.width || logged_sh != (u32)frame.height ||
+            logged_fw != fit_width || logged_fh != fit_height) {
+            logged = true;
+            logged_sw = (u32)frame.width;
+            logged_sh = (u32)frame.height;
+            logged_fw = fit_width;
+            logged_fh = fit_height;
+            std::printf("Movie: FSR 1 upscales the movie frame %dx%d -> %dx%d (EASU luma, RCAS %s)\n",
+                        frame.width, frame.height, fit_width, fit_height,
+                        Gow3Movie::MovieFsr1Rcas() ? "on" : "off");
+            std::fflush(stdout);
         }
     }
     // The rows up to the aligned height repeat the last one (sampling at the bottom edge reads

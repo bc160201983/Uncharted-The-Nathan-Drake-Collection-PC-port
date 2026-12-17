@@ -633,6 +633,16 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     fsr_settings.enable = graphics.fsr1;
     fsr_settings.use_rcas = graphics.rcas;
     fsr_settings.rcas_attenuation = Gow3Graphics::RcasAttenuation(graphics.rcas_strength);
+    // Movie FSR 1 (decoder path): upscale the native decoded movie picture to the size the
+    // game displays it at, before the movie shader converts it (subtitles/HUD stay untouched).
+    // When global FSR 1 will upscale this final frame at the presenter, leave the movie at the
+    // game's image size so it is not upscaled twice.
+    const bool global_movie_upscale =
+        graphics.fsr1.load() && image_size.width < frame->width &&
+        image_size.height < frame->height;
+    Gow3Movie::ConfigureMovieFsr1(graphics.movie_fsr1.load() && !global_movie_upscale,
+                                  graphics.movie_rcas.load(),
+                                  Gow3Graphics::RcasAttenuation(graphics.movie_rcas_strength.load()));
     // Movie-only FSR 1: an independent option that upscales prerecorded movie frames at the
     // presenter when the game's own upscaler left them below the window (EASU + RCAS on the
     // stored SDR values, before pp_pass). Off or non-movie frames leave the pass as it was;
@@ -644,8 +654,16 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                                        int(frame->height));
     if (movie_fsr) {
         fsr_settings.enable = true;
+        fsr_settings.use_rcas = graphics.movie_rcas.load();
+        fsr_settings.rcas_attenuation =
+            Gow3Graphics::RcasAttenuation(graphics.movie_rcas_strength.load());
+    } else if (frame->movie && graphics.movie_fsr1.load()) {
+        // The decoder path already applied the movie's own RCAS (if on); the gameplay/final
+        // image sharpening setting must not sharpen movie frames a second time.
+        fsr_settings.use_rcas = false;
     }
-    Gow3Settings::Get().movie_fsr1_applied = movie_fsr;
+    Gow3Settings::Get().movie_fsr1_applied =
+        movie_fsr || (frame->movie && Gow3Movie::MovieFsr1Applied());
     if (movie_fsr) {
         static bool logged = false;
         static u32 logged_in_w = 0, logged_in_h = 0, logged_out_w = 0, logged_out_h = 0;

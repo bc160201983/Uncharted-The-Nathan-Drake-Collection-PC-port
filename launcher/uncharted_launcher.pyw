@@ -232,6 +232,7 @@ FPS_LIMITS = [(30, "30"), (40, "40"), (45, "45"), (50, "50"), (55, "55"), (60, "
 INI_DEFAULTS = {
     "display_mode": "windowed", "vsync": "1", "fps_limit": "60", "frames_queued": "1",
     "async_shaders": "1", "fsr1": "0", "movie_fsr1": "0", "rcas": "1", "rcas_strength": "75",
+    "movie_rcas": "1", "movie_rcas_strength": "75",
     "show_fps": "1",
     "upscaler": "off",
     # The performance counter (Display tab): the items on its line, its corner, layout, text size
@@ -1873,6 +1874,7 @@ class Launcher:
         if hasattr(self, "binding_slots"):
             self.refresh_bindings()
         self.sync_sharpening()
+        self.sync_movie_sharpening()
         if hasattr(self, "preset_cards"):
             self.redraw_presets()
         self.update_fps_note()
@@ -2167,6 +2169,7 @@ class Launcher:
                 self.widgets["multithreaded"].set(settings["multithreaded"])
             settings["aa"] = "off"
         self.sync_sharpening()
+        self.sync_movie_sharpening()
         settings["preset"] = name
         write_config(self.config)
         self.save_ini({k: self.ini[k] for k in INI_DEFAULTS})
@@ -2267,9 +2270,20 @@ class Launcher:
                                               sharpening)
         self.ini_toggle(
             page, "movie_fsr1", "FSR 1 for movies (cutscenes)",
-            "Upscales the prerecorded cutscene movies with FSR 1 (EASU + RCAS) when they are shown "
-            "below the window size, while gameplay keeps its own Upscaling setting. Off by default; "
-            "already output-sized movie frames are not upscaled again.")
+            "Upscales the native decoded cutscene movie picture itself to the size it is shown at "
+            "with FSR 1 EASU on luma and Movie sharpening (RCAS); chroma keeps bicubic. "
+            "Gameplay keeps its own Upscaling setting. Off by default.")
+
+        def movie_sharpening(parent):
+            value = (self.ini.get("movie_rcas_strength", "75")
+                     if self.ini.get("movie_rcas", "1") == "1" else "off")
+            self.movie_sharpening_widget = Segmented(
+                parent, [("off", "Off"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%")],
+                value, self.change_movie_sharpening, self.f_small)
+            return self.movie_sharpening_widget
+        self.row(page, "Movie sharpening (RCAS)",
+                 "Sharpens movie/cutscene frames after FSR 1 EASU (AMD FidelityFX RCAS). Separate "
+                 "from gameplay Sharpening (RCAS); on at 75% by default.", movie_sharpening)
         self.ini_toggle(page, "show_fps", "Show performance counter",
                         "FPS, temperatures and memory in a corner of the screen. Insert, then the Overlay "
                         "tab, changes it in the game too.")
@@ -2330,6 +2344,21 @@ class Launcher:
         widget = self.widgets.get("sharpening")
         if widget:
             widget.set(self.ini.get("rcas_strength", "75") if self.ini.get("rcas", "1") == "1" else "off")
+        self.sync_movie_sharpening()
+
+    def change_movie_sharpening(self, value):
+        if value == "off":
+            self.change("movie_rcas", "0")
+        else:
+            self.ini["movie_rcas"] = "1"
+            self.change("movie_rcas_strength", value)
+            self.change("movie_rcas", "1")
+
+    def sync_movie_sharpening(self):
+        widget = getattr(self, "movie_sharpening_widget", None)
+        if widget:
+            widget.set(self.ini.get("movie_rcas_strength", "75")
+                       if self.ini.get("movie_rcas", "1") == "1" else "off")
 
     def page_performance(self):
         page = self.page()

@@ -468,9 +468,17 @@ void ImageTab() {
                  "Upscales the game's image: before the HUD with the launcher's Upscaling (FSR 1), else a "
                  "smaller image to the window.");
         CheckRow("FSR 1 for movies", s.movie_fsr1,
-                 "Upscales prerecorded movie/cutscene frames with FSR 1 (EASU + RCAS) when "
-                 "they are shown below the window size, while gameplay keeps its own "
-                 "upscaler; the HUD and this menu stay at the output size. Off by default.");
+                 "Upscales the native decoded movie picture (720p/1080p) to the size it is shown "
+                 "at with FSR 1 EASU on luma (and movie RCAS below); chroma keeps "
+                 "bicubic. Gameplay keeps its own upscaler; the HUD, subtitles and this menu "
+                 "stay as drawn. Off by default.");
+        CheckRow("Movie sharpening (RCAS)", s.movie_rcas,
+                 "Sharpens the movie frame after FSR 1 EASU (AMD FidelityFX RCAS). Separate from "
+                 "Sharpening (RCAS) for gameplay and the final image; on by default.");
+        ImGui::BeginDisabled(!s.movie_rcas);
+        SliderRow("Movie sharpening strength", s.movie_rcas_strength, 0, 100, "%d%%",
+                  "How strong the movie sharpening is (75% by default).");
+        ImGui::EndDisabled();
         ImGui::BeginDisabled(rcas_blocked);
         CheckRow("Sharpening (RCAS)", s.rcas,
                  rcas_blocked && downscaling ? "No effect: the game's image is larger than the window."
@@ -512,7 +520,7 @@ void ImageTab() {
                          : upscaling ? "active"
                                      : "no effect (image not smaller than window)");
         InfoRow("FSR 1 for movies", !s.movie_fsr1 ? "off"
-                                    : s.movie_fsr1_applied ? "upscales the movie frame"
+                                    : s.movie_fsr1_applied ? "upscales the native movie frame"
                                                            : "on (movies only)");
         InfoRow("Sharpening", s.rcas_applied ? "applied" : "not applied");
         ImGui::EndTable();

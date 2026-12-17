@@ -75,12 +75,16 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
   saves GPU time only: where the CPU limits the frame rate (most PCs at 1080p and 1440p, Steam
   Deck) it changes little.
   **FSR 1 for movies** (launcher Display and in-game Image tab, off by default; `movie_fsr1=1`
-  in gow3.ini or `GOW3_MOVIE_FSR1=1`) upscales prerecorded cutscene movies shown below the
-  window size (for example a lower game resolution in fullscreen) to the window with FSR 1
-  (EASU + RCAS, following the existing RCAS setting) independently of the game's upscaler; the
-  game scene, HUD and menus keep their settings. Movies are 1080p content: movie frames already
-  at the output/window size (such as a 4K game resolution, where the decoder scales the movie to
-  4K) are not upscaled again, and global FSR 1 or host-composited frames are not upscaled twice.
+  in gow3.ini or `GOW3_MOVIE_FSR1=1`) upscales the native decoded movie picture itself (720p or
+  1080p) to the size it is shown at (for example 2560x1440 inside a 2560x1600 window) with FSR 1
+  EASU on luma and movie-only RCAS (Movie sharpening, on by default at 75%, `movie_rcas` /
+  `movie_rcas_strength` or `GOW3_MOVIE_RCAS` / `GOW3_MOVIE_RCAS_STRENGTH`, independent of the
+  gameplay/final-image Sharpening setting); chroma keeps the decoder's bicubic 4:2:0 scale.
+  Movies shown at the output/window size, including 4K, are therefore upscaled from their native
+  resolution rather than from the already-scaled display image; the game's upscaler, HUD,
+  subtitles and menus are unchanged. If the displayed movie image is still smaller than the
+  window, the presenter FSR 1 pass finishes it; global FSR 1 or host-composited frames are not
+  upscaled twice.
 - **Performance:** frame rate limit 30 / 40 / 45 / 50 / 55 / 60 / 75 / 90 / 100 / 120 (60 is the
   PS4's; above 60 is experimental, and faster than 120 breaks the games' movement, so it is not
   offered; with VSync a limit at or above the monitor's refresh rate follows the monitor); frames

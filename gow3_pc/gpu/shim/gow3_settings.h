@@ -71,6 +71,9 @@ struct Values {
     /// FSR 1 for prerecorded movie frames only (EASU upscaling to the window and RCAS, at the
     /// presenter before post-processing): independent of the game's upscaler selection.
     std::atomic<bool> movie_fsr1{false};
+    /// Movie-only RCAS (FSR 1 for movies): separate from the gameplay/final-image sharpening.
+    std::atomic<bool> movie_rcas{true};
+    std::atomic<int> movie_rcas_strength{75};
     std::atomic<bool> rcas{true};
     std::atomic<int> rcas_strength{75};
     /// Set by the presenter: sharpening ran on the last frame (it needs FSR 1 when the game's
