@@ -7278,12 +7278,16 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     }
 
     if (reduced) {
-        // Half-resolution passes keep the scene's factor (proxy / native = scene / 1920).
+        // Half-resolution passes keep the scene's factor; the viewport/scissor and clip-space
+        // constants are relative to the guest's native scene size, which is the target
+        // resolution in the live path (not always 1920x1080).
         const auto size = scene_targets->Size();
         const auto proxy = pass_size.value_or(size);
+        const auto base = scene_targets->Base();
         state.width = proxy.width;
         state.height = proxy.height;
-        target_scale = {float(size.width) / 1920.0f, float(size.height) / 1080.0f};
+        target_scale = {float(size.width) / float(std::max(1u, base.width)),
+                        float(size.height) / float(std::max(1u, base.height))};
     }
     if (FrameCapture::Active()) {
         std::array<const VideoCore::ImageInfo*, AmdGpu::NUM_COLOR_BUFFERS> colors{};
