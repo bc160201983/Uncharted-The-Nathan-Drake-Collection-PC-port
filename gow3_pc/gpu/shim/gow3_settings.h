@@ -31,6 +31,18 @@ inline constexpr int OutputHeights[] = {720, 1080, 1440, 2160};
 inline constexpr int OutputCount = 4;
 inline constexpr int OutputDefault = 1; ///< 1920x1080, the game's own size
 
+/// Gyro aiming option ranges shared by the settings clamps, the in-game Controls tab and the
+/// launcher's Controls tab. Sensitivity 25..500%, up/down 25..300%, noise threshold 0..30 deg/s,
+/// smoothing 0..90%.
+inline constexpr float GyroSensMin = 0.25f, GyroSensMax = 5.0f;
+inline constexpr int GyroSensMinPercent = 25, GyroSensMaxPercent = 500;
+inline constexpr float GyroVerticalMin = 0.25f, GyroVerticalMax = 3.0f;
+inline constexpr int GyroVerticalMinPercent = 25, GyroVerticalMaxPercent = 300;
+inline constexpr float GyroDeadzoneMax = 0.5235988f; ///< 30 degrees per second
+inline constexpr int GyroDeadzoneMaxDegPerSec = 30;
+inline constexpr float GyroSmoothingMax = 0.9f;
+inline constexpr int GyroSmoothingMaxPercent = 90;
+
 struct Values {
     std::atomic<int> upscaler{UpscalerFsr3};
     std::atomic<int> preset{NativeAA};
@@ -119,8 +131,9 @@ struct Values {
     std::atomic<float> mouse_aim_sens{1.0f}, mouse_vertical{1.0f};
     /// Gyro aiming (src/runtime_gyro.h, runtime_pad.c): a controller's gyro adds to the right
     /// stick only while aiming with a gun (the Aim action's button from Controls, L2/LT by
-    /// default). Off by default; gyro_sens 0.1..5.0 (1.0 = 100% = 4x base, old 400%);
-    /// deadzone in rad/s, smoothing 0..0.9 (time constant = * 100 ms).
+    /// default). Off by default; gyro_sens 0.25..5.0 (1.0 = 100% = 4x base, old 400%);
+    /// gyro_vertical 0.25..3.0 (25..300%); deadzone 0..30 deg/s (0..0.5235988 rad/s);
+    /// smoothing 0..0.9 (time constant = * 100 ms).
     std::atomic<bool> gyro{false}, gyro_invert{false};
     std::atomic<float> gyro_sens{1.0f}, gyro_vertical{1.0f}, gyro_deadzone{0.035f}, gyro_smoothing{0.2f};
     std::atomic<int> prompts{-1};

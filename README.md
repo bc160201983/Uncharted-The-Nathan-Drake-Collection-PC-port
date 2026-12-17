@@ -85,8 +85,9 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
 - **Gyro aiming** (controllers with a gyro sensor; off by default, Controls tab): tilt the controller
   to aim, only while aiming with a gun (holding the aim action, L2/LT by default or its binding in
   Controls); the gyro adds to the right stick, which keeps working. Sensitivity (25-500%; 100% is
-  four times the controller's own turn, the old 400%), up/down speed, invert Y, noise threshold
-  and smoothing. Controllers without a gyro (most Xbox pads) are unaffected.
+  four times the controller's own turn, the old 400%), up/down speed (25-300%), invert Y, noise
+  threshold (0-30 deg/s) and smoothing (0-90%). Controllers without a gyro (most Xbox pads) are
+  unaffected; if SDL cannot enable the sensor, the log says so and the other controls keep working.
 - **Language** (Advanced tab): any of the 22 languages the games have text for; each game's main
   menu then offers it next to English (Square). Voices: the languages in your copy of the game.
 - **Unlock all chapters** (Advanced tab, off by default): every chapter and the Brutal difficulty

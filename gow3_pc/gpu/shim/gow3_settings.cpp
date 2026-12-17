@@ -90,19 +90,19 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     }
     if (key == "gyro_sens") {
         /* 100% is the 4x base (old 400%); the slider goes up to 500% (old 2000%). */
-        v.gyro_sens = f > 0.0f ? Clamp(f, 0.1f, 5.0f) : 1.0f;
+        v.gyro_sens = f > 0.0f ? Clamp(f, GyroSensMin, GyroSensMax) : 1.0f;
         return;
     }
     if (key == "gyro_vertical") {
-        v.gyro_vertical = f > 0.0f ? Clamp(f, 0.1f, 10.0f) : 1.0f;
+        v.gyro_vertical = f > 0.0f ? Clamp(f, GyroVerticalMin, GyroVerticalMax) : 1.0f;
         return;
     }
     if (key == "gyro_deadzone") {
-        v.gyro_deadzone = f >= 0.0f ? Clamp(f, 0.0f, 0.5f) : 0.035f;
+        v.gyro_deadzone = f >= 0.0f ? Clamp(f, 0.0f, GyroDeadzoneMax) : 0.035f;
         return;
     }
     if (key == "gyro_smoothing") {
-        v.gyro_smoothing = f >= 0.0f ? Clamp(f, 0.0f, 0.9f) : 0.2f;
+        v.gyro_smoothing = f >= 0.0f ? Clamp(f, 0.0f, GyroSmoothingMax) : 0.2f;
         return;
     }
     if (key == "mouse_sens") {
