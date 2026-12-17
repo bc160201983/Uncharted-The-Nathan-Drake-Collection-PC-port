@@ -440,21 +440,6 @@ void ImageTab() {
             ChoiceRow("Anti-aliasing", s.upscaler, labels, values, count,
                       "Smooths jagged and flickering edges using earlier frames. TAA is the lightest; FSR, "
                       "DLAA and XeSS keep more detail. Costs a little GPU time.");
-            if (!s.dlss_supported) {
-                const char* problem = s.dlss_problem.load();
-                InfoRow("NVIDIA DLAA", problem ? problem : "needs an NVIDIA RTX graphics card");
-            } else {
-                // NVIDIA's DLSS license asks for its attribution where DLSS is offered.
-                InfoRow("NVIDIA DLAA", "uses NVIDIA DLSS");
-                Help("NVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation.");
-            }
-            if (!s.xess_supported) {
-                const char* problem = s.xess_problem.load();
-                InfoRow("Intel XeSS", problem ? problem : "needs libxess.dll next to gow3-probe.exe");
-            } else {
-                InfoRow("Intel XeSS", "uses Intel XeSS Super Resolution");
-                Help("Intel, Intel Arc and XeSS are trademarks of Intel Corporation.");
-            }
             if (s.upscaler == Gow3Settings::UpscalerXess) {
                 // XeSS runtime/model version: each official SDK version ships its own XeSS model.
                 const auto installed = Vulkan::Xess::InstalledDlls();

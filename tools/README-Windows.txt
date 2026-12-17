@@ -63,7 +63,7 @@ Known issues
 - Intel XeSS Super Resolution is supported through Intel's optional libxess.dll
   (XeSS SDK 2.x/3.x, tested against 3.0.2), loaded at runtime from beside
   gow3-probe.exe. The port bundles no Intel runtime or model. Without it, XeSS is
-  not offered and the menu says why. Install the official Intel XeSS SDK runtime as
+  not offered. Install the official Intel XeSS SDK runtime as
   libxess.dll for the default, or keep several official versions side by side as
   libxess-<version>.dll (for example libxess-2.1.1.dll and libxess-3.0.2.dll) and
   pick one in the XeSS version picker in the launcher and in-game Image tab (applied
