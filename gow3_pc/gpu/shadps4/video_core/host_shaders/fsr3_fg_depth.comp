@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// gow3: AMD FSR 3 Frame Generation depth input conversion.
+// FSR 3.1.6 requires an R32_SFLOAT depth image sampled at the render resolution. The game's
+// depth target can be D32_SFLOAT/D32_SFLOAT_S8_UINT; copy its r channel unchanged (the port's
+// depth is standard 0=near, 1=far, which is what the SDK expects without inverted depth).
+
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform texture2D source_depth;
+layout(binding = 1, r32f) uniform writeonly image2D target_depth;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, imageSize(target_depth)))) {
+        return;
+    }
+    const float depth = texelFetch(source_depth, pixel, 0).r;
+    imageStore(target_depth, pixel, vec4(depth, 0.0, 0.0, 1.0));
+}

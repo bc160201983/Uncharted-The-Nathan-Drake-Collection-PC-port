@@ -8,13 +8,22 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <limits>
 #include <string>
+#include <string_view>
+#include <vector>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 #include "gow3_dlss_bridge.h" // Vulkan first: the NGX headers expect its types
 
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_vk.h>
 #include <nvsdk_ngx_helpers_vk.h>
+#include <nvsdk_ngx_helpers_dlssg_vk.h>
 
 namespace {
 
@@ -28,9 +37,19 @@ struct State {
     const wchar_t* dll_path{};
     NVSDK_NGX_FeatureCommonInfo common{};
     NVSDK_NGX_FeatureDiscoveryInfo discovery{};
+    NVSDK_NGX_FeatureDiscoveryInfo discovery_fg{};
     NVSDK_NGX_Parameter* capabilities{};
     NVSDK_NGX_Parameter* parameters{};
     NVSDK_NGX_Handle* feature{};
+    NVSDK_NGX_Parameter* fg_parameters{};
+    NVSDK_NGX_Handle* fg_feature{};
+    std::vector<VkExtensionProperties> instance_extensions;
+    std::vector<VkExtensionProperties> device_extensions;
+    bool fg_dll{};
+    bool fg_device_ready{};
+    bool fg_available{};
+    int fg_max_frames{1};
+    uint32_t fg_created_frames{1};
     Gow3DlssFeature feature_desc{};
     VkDevice device{};
     bool configured{};
@@ -54,6 +73,29 @@ bool Check(const char* operation, NVSDK_NGX_Result result) {
     return true;
 }
 
+bool HasDll(const wchar_t* name) {
+    std::wstring path = state.dll_directory;
+    if (!path.empty() && path.back() != L'\\' && path.back() != L'/') {
+        path += L'\\';
+    }
+    path += name;
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+void AppendExtensions(std::vector<VkExtensionProperties>& out, const VkExtensionProperties* required,
+                      uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& extension = required[i];
+        const auto existing = std::find_if(out.begin(), out.end(), [&](const auto& current) {
+            return std::string_view(current.extensionName) == extension.extensionName;
+        });
+        if (existing == out.end()) {
+            out.push_back(extension);
+        }
+    }
+}
+
 void NVSDK_CONV NgxLog(const char* message, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) {
     Log(0, "NGX: %s", message ? message : "");
 }
@@ -72,24 +114,42 @@ int32_t Configure(const wchar_t* dll_directory, const wchar_t* data_directory, G
                                                 EngineVersion};
     state.discovery.ApplicationDataPath = state.data_directory.c_str();
     state.discovery.FeatureInfo = &state.common;
+    state.discovery_fg = state.discovery;
+    state.discovery_fg.FeatureID = NVSDK_NGX_Feature_FrameGeneration;
+    state.fg_dll = HasDll(L"nvngx_dlssg.dll");
     state.configured = true;
     return 1;
 }
 
 int32_t InstanceExtensions(uint32_t* count, const VkExtensionProperties** extensions) {
-    VkExtensionProperties* required{};
-    if (!state.configured ||
-        !Check("Instance extension query",
-               NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(&state.discovery, count,
-                                                                       &required)))
+    if (!state.configured || !count || !extensions)
         return 0;
-    *extensions = required;
+    state.instance_extensions.clear();
+    VkExtensionProperties* required{};
+    uint32_t required_count{};
+    if (!Check("Instance extension query",
+               NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(&state.discovery,
+                                                                       &required_count, &required)))
+        return 0;
+    AppendExtensions(state.instance_extensions, required, required_count);
+    if (state.fg_dll) {
+        required = nullptr;
+        required_count = 0;
+        if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(
+                &state.discovery_fg, &required_count, &required))) {
+            AppendExtensions(state.instance_extensions, required, required_count);
+        } else {
+            Log(1, "DLSS Frame Generation instance extension query failed");
+        }
+    }
+    *count = uint32_t(state.instance_extensions.size());
+    *extensions = state.instance_extensions.data();
     return 1;
 }
 
 int32_t DeviceExtensions(VkInstance instance, VkPhysicalDevice physical, uint32_t* count,
                          const VkExtensionProperties** extensions) {
-    if (!state.configured)
+    if (!state.configured || !count || !extensions)
         return 0;
     NVSDK_NGX_FeatureRequirement support{};
     if (!Check("Feature requirement query",
@@ -101,12 +161,36 @@ int32_t DeviceExtensions(VkInstance instance, VkPhysicalDevice physical, uint32_
             static_cast<unsigned>(support.FeatureSupported));
         return 0;
     }
+    state.device_extensions.clear();
     VkExtensionProperties* required{};
+    uint32_t required_count{};
     if (!Check("Device extension query",
                NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
-                   instance, physical, &state.discovery, count, &required)))
+                   instance, physical, &state.discovery, &required_count, &required)))
         return 0;
-    *extensions = required;
+    AppendExtensions(state.device_extensions, required, required_count);
+    state.fg_device_ready = false;
+    if (state.fg_dll) {
+        NVSDK_NGX_FeatureRequirement fg_support{};
+        if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureRequirements(
+                instance, physical, &state.discovery_fg, &fg_support)) &&
+            fg_support.FeatureSupported == NVSDK_NGX_FeatureSupportResult_Supported) {
+            required = nullptr;
+            required_count = 0;
+            if (NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
+                    instance, physical, &state.discovery_fg, &required_count, &required))) {
+                AppendExtensions(state.device_extensions, required, required_count);
+                state.fg_device_ready = true;
+            } else {
+                Log(1, "DLSS Frame Generation device extension query failed");
+            }
+        } else {
+            Log(1, "DLSS Frame Generation is not supported on this GPU or driver (code 0x%x)",
+                static_cast<unsigned>(fg_support.FeatureSupported));
+        }
+    }
+    *count = uint32_t(state.device_extensions.size());
+    *extensions = state.device_extensions.data();
     return 1;
 }
 
@@ -138,6 +222,35 @@ int32_t Initialize(VkInstance instance, VkPhysicalDevice physical, VkDevice devi
         Log(1, "DLSS Super Resolution is not available on this system");
         return 0;
     }
+    state.fg_available = false;
+    if (state.fg_dll && state.fg_device_ready) {
+        int fg_available{}, fg_needs_driver{};
+        NVSDK_NGX_Parameter_GetI(state.capabilities, NVSDK_NGX_Parameter_FrameGeneration_Available,
+                                 &fg_available);
+        NVSDK_NGX_Parameter_GetI(state.capabilities,
+                                 NVSDK_NGX_Parameter_FrameGeneration_NeedsUpdatedDriver,
+                                 &fg_needs_driver);
+        if (fg_needs_driver) {
+            Log(1, "DLSS Frame Generation needs a newer NVIDIA driver");
+        } else if (fg_available) {
+            state.fg_available = true;
+            unsigned int max_frames = 1;
+            if (NVSDK_NGX_Parameter_GetUI(state.capabilities,
+                                          NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax,
+                                          &max_frames) != NVSDK_NGX_Result_Success) {
+                int legacy_max = 1;
+                if (NVSDK_NGX_Parameter_GetI(state.capabilities,
+                                              NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax,
+                                              &legacy_max) == NVSDK_NGX_Result_Success) {
+                    max_frames = legacy_max > 0 ? unsigned(legacy_max) : 1u;
+                }
+            }
+            state.fg_max_frames = std::clamp(int(max_frames), 1, 3);
+            Log(0, "DLSS Frame Generation is available (%dx max)", state.fg_max_frames + 1);
+        } else {
+            Log(1, "DLSS Frame Generation is not available on this GPU");
+        }
+    }
     return 1;
 }
 
@@ -149,6 +262,18 @@ void ReleaseFeature() {
     if (state.parameters) {
         NVSDK_NGX_VULKAN_DestroyParameters(state.parameters);
         state.parameters = nullptr;
+    }
+}
+
+void ReleaseFrameGen() {
+    state.fg_created_frames = 1;
+    if (state.fg_feature) {
+        NVSDK_NGX_VULKAN_ReleaseFeature(state.fg_feature);
+        state.fg_feature = nullptr;
+    }
+    if (state.fg_parameters) {
+        NVSDK_NGX_VULKAN_DestroyParameters(state.fg_parameters);
+        state.fg_parameters = nullptr;
     }
 }
 
@@ -226,8 +351,135 @@ int32_t Evaluate(VkCommandBuffer command, const Gow3DlssEvaluate* evaluate) {
                : 0;
 }
 
+int32_t FrameGenAvailable() {
+    return state.initialized && state.fg_available ? 1 : 0;
+}
+
+int32_t FrameGenMaxFrames() {
+    return state.initialized && state.fg_available ? state.fg_max_frames : 0;
+}
+
+int32_t CreateFrameGen(VkCommandBuffer command, const Gow3DlssgFeature* desc) {
+    if (!state.initialized || !state.capabilities || !state.fg_available || !desc ||
+        !desc->width || !desc->height || !desc->render_width || !desc->render_height)
+        return 0;
+    ReleaseFrameGen();
+    if (!Check("Frame Generation parameter allocation",
+               NVSDK_NGX_VULKAN_AllocateParameters(&state.fg_parameters)))
+        return 0;
+    NVSDK_NGX_DLSSG_Create_Params settings{};
+    settings.Width = desc->width;
+    settings.Height = desc->height;
+    settings.NativeBackbufferFormat = static_cast<unsigned int>(desc->format);
+    settings.RenderWidth = desc->render_width;
+    settings.RenderHeight = desc->render_height;
+    settings.DynamicResolutionScaling = false;
+    const uint32_t multi_frame_count = std::clamp<uint32_t>(
+        desc->multi_frame_count ? desc->multi_frame_count : 1u, 1u,
+        static_cast<uint32_t>(std::max(state.fg_max_frames, 1)));
+    // This is an input parameter; NGX reads it from the create parameter map as well as the
+    // per-evaluate options. Without it a 3x/4x feature is created as 2x (generated frames can
+    // duplicate/hold the real frame).
+    NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_MultiFrameCount,
+                              multi_frame_count);
+    NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_InternalWidth,
+                              desc->render_width);
+    NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_InternalHeight,
+                              desc->render_height);
+    NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_DynamicResolution, 0u);
+    NVSDK_NGX_Parameter_SetUI(
+        state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_ResourceAlwaysProvided_Flags,
+        NVSDK_NGX_DLSSG_ResourceFlags_Backbuffer | NVSDK_NGX_DLSSG_ResourceFlags_MVecs |
+            NVSDK_NGX_DLSSG_ResourceFlags_Depth |
+            NVSDK_NGX_DLSSG_ResourceFlags_OutputInterpolated);
+    NVSDK_NGX_Parameter_SetUI(
+        state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_ResourceNeverProvided_Flags,
+        NVSDK_NGX_DLSSG_ResourceFlags_HUDLess | NVSDK_NGX_DLSSG_ResourceFlags_UI |
+            NVSDK_NGX_DLSSG_ResourceFlags_UIAlpha |
+            NVSDK_NGX_DLSSG_ResourceFlags_BidirectionalDistortionField |
+            NVSDK_NGX_DLSSG_ResourceFlags_OutputReal |
+            NVSDK_NGX_DLSSG_ResourceFlags_OutputDisableInterpolation);
+    const auto result = NGX_VK_CREATE_DLSSG(command, 1, 1, &state.fg_feature, state.fg_parameters,
+                                            &settings);
+    if (!Check("DLSS Frame Generation feature creation", result) || !state.fg_feature) {
+        state.fg_feature = nullptr;
+        ReleaseFrameGen();
+        return 0;
+    }
+    state.fg_created_frames = multi_frame_count;
+    Log(0, "DLSS Frame Generation %ux%u from %ux%u, format %d, %ux total", desc->width,
+        desc->height, desc->render_width, desc->render_height, static_cast<int>(desc->format),
+        multi_frame_count + 1);
+    return 1;
+}
+
+int32_t EvaluateFrameGen(VkCommandBuffer command, const Gow3DlssgEvaluate* evaluate) {
+    if (!state.fg_feature || !state.fg_parameters || !evaluate)
+        return 0;
+    auto backbuffer = Wrap(evaluate->color, false);
+    auto depth = Wrap(evaluate->depth, false);
+    auto motion = Wrap(evaluate->motion, false);
+    auto output = Wrap(evaluate->output, true);
+    NVSDK_NGX_VK_DLSSG_Eval_Params parameters{};
+    parameters.pBackbuffer = &backbuffer;
+    parameters.pDepth = &depth;
+    parameters.pMVecs = &motion;
+    parameters.pOutputInterpFrame = &output;
+    NVSDK_NGX_DLSSG_Opt_Eval_Params options{};
+    const uint32_t created_frames = std::max(state.fg_created_frames, 1u);
+    options.multiFrameCount = std::clamp(evaluate->frame_count ? evaluate->frame_count : 1u, 1u,
+                                         std::min(created_frames, unsigned(state.fg_max_frames)));
+    options.multiFrameIndex = std::clamp(evaluate->frame_index ? evaluate->frame_index : 1u, 1u,
+                                         options.multiFrameCount);
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            options.cameraViewToClip[r][c] = evaluate->camera_view_to_clip[r][c];
+            options.clipToCameraView[r][c] = evaluate->clip_to_camera_view[r][c];
+            options.clipToLensClip[r][c] = evaluate->clip_to_lens_clip[r][c];
+            options.clipToPrevClip[r][c] = evaluate->clip_to_prev_clip[r][c];
+            options.prevClipToClip[r][c] = evaluate->prev_clip_to_clip[r][c];
+        }
+    }
+    options.jitterOffset[0] = evaluate->jitter_x;
+    options.jitterOffset[1] = evaluate->jitter_y;
+    options.mvecScale[0] = evaluate->mvec_scale_x;
+    options.mvecScale[1] = evaluate->mvec_scale_y;
+    options.cameraPinholeOffset[0] = evaluate->camera_pinhole_offset_x;
+    options.cameraPinholeOffset[1] = evaluate->camera_pinhole_offset_y;
+    for (int i = 0; i < 3; ++i) {
+        options.cameraPos[i] = evaluate->camera_pos[i];
+        options.cameraUp[i] = evaluate->camera_up[i];
+        options.cameraRight[i] = evaluate->camera_right[i];
+        options.cameraFwd[i] = evaluate->camera_fwd[i];
+    }
+    options.cameraNear = evaluate->camera_near;
+    options.cameraFar = evaluate->camera_far;
+    options.cameraFOV = evaluate->camera_fov;
+    options.cameraAspectRatio = evaluate->camera_aspect_ratio;
+    options.colorBuffersHDR = evaluate->hdr != 0;
+    options.depthInverted = evaluate->depth_inverted != 0;
+    options.cameraMotionIncluded = evaluate->camera_motion_included != 0;
+    // Reset is only meaningful for the first intermediate frame of a pair; the SDK ignores it
+    // for later indices (and passing it on every inner frame can break MFG history).
+    options.reset = evaluate->reset != 0 && options.multiFrameIndex == 1;
+    options.notRenderingGameFrames = evaluate->not_rendering_game_frames != 0;
+    // 0 is a valid static-pixel motion vector; mark invalid pixels with a real sentinel so
+    // DLSS-G can distinguish them instead of trusting zero as optical-flow input.
+    options.motionVectorsInvalidValue = std::numeric_limits<float>::max();
+    options.motionVectorsDilated = false;
+    options.menuDetectionEnabled = false;
+    NVSDK_NGX_Parameter_SetULL(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID,
+                               evaluate->backbuffer_frame_id);
+    return Check("DLSS Frame Generation evaluation",
+                 NGX_VK_EVALUATE_DLSSG(command, state.fg_feature, state.fg_parameters, &parameters,
+                                       &options))
+               ? 1
+               : 0;
+}
+
 void Shutdown() {
     ReleaseFeature();
+    ReleaseFrameGen();
     if (state.capabilities) {
         NVSDK_NGX_VULKAN_DestroyParameters(state.capabilities);
         state.capabilities = nullptr;
@@ -241,7 +493,8 @@ void Shutdown() {
 
 const Gow3DlssApi api{GOW3_DLSS_BRIDGE_ABI, Configure,      InstanceExtensions, DeviceExtensions,
                     Initialize,             CreateFeature,  Evaluate,           ReleaseFeature,
-                    Shutdown};
+    Shutdown,               FrameGenAvailable, FrameGenMaxFrames,
+    CreateFrameGen,         EvaluateFrameGen,  ReleaseFrameGen};
 
 } // namespace
 

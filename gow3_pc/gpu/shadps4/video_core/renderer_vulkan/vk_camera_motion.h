@@ -11,6 +11,7 @@
 
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/texture_cache/image.h"
 
@@ -86,6 +87,8 @@ public:
     [[nodiscard]] float Near() const noexcept;
     // Current projection, previous projection, and row Z of previous-view * inverse-view.
     [[nodiscard]] std::array<std::array<float, 4>, 3> TaaDepthParameters() const noexcept;
+    /// Frame Generation camera state for the current frame (valid before OnDisplayPass).
+    [[nodiscard]] Dlss::FrameGenCamera FrameGenCameraState(u32 width, u32 height) const noexcept;
 
     /// Records the motion vector pass: `depth_view` (depth aspect, General layout) into
     /// `motion_view` (RG16F storage, General), pixels, previous minus current.
@@ -137,6 +140,9 @@ private:
         std::array<float, 12> to_previous_clip{};
         std::array<float, 4> uv_to_view{}; ///< view x = z (a u + c), view y = z (b v + d)
         std::array<float, 2> depth_to_z{}; ///< z = y / (depth - x)
+        /// Current camera pose from the same 3x4 view-to-world matrix (columns right/up/fwd/pos)
+        /// that the velocity pass uses: p = M * view + t.
+        std::array<float, 3> pos{}, right{}, up{}, fwd{};
         bool valid = false;
     } velocity_camera;
 

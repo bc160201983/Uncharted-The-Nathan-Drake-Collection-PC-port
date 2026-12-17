@@ -60,14 +60,37 @@ Known issues
   -> Uncharted.exe -> Vulkan/OpenGL present method: Prefer native, or use OBS Window Capture.
 - Uncharted 1 renders at most 2880x1620 and upscales to 4K (turn on FSR 1).
 - Frame rates above 120 are not offered: the games' movement breaks.
+- Frame Generation is experimental and off by default: it generates in-between frames from
+  the final SDR picture, depth and camera motion, so the HUD and menus can shimmer in
+  generated frames. The launcher and in-game Image tab choose Off, NVIDIA DLSS or AMD FSR 3,
+  and a separate multiplier (2x-8x; clamped to what the selected provider supports).
+  * NVIDIA DLSS Frame Generation needs an RTX 40/50 GPU and NVIDIA DLSS selected as the
+    upscaler or anti-aliasing; 2x is available on RTX 40/50 and higher multipliers need an
+    RTX 50-series GPU (Multi Frame Generation) as supported by the driver.
+  * AMD FSR 3 Frame Generation is the built-in native Vulkan optical-flow/frame-interpolation
+    path (2x only: one generated frame per rendered frame). It works with FSR 3.1, FSR 4,
+    TAA or DLSS selected as the upscaler/anti-aliasing (not Off) on Vulkan GPUs supporting
+    compute derivative groups and formatless storage-image writes. SDR output is supported.
+  The port enables NVIDIA Reflex low latency (VK_NV_low_latency2) when the driver offers it,
+  paces generated frames between rendered frames, and leaves VSync available while Frame
+  Generation is on (VSync can be chosen on or off). While a Frame Generation provider is
+  selected, NVIDIA Reflex is forced on and its control is locked; turn Frame Generation off
+  to toggle Reflex. Reflex low latency can also be enabled or disabled on its own in the
+  launcher and in-game Image tab for regular non-Frame-Generation play.
+- Latency: one row in the launcher and in-game Image tab shows the GPU vendor's API only:
+  NVIDIA cards offer NVIDIA Reflex (VK_NV_low_latency2) and AMD cards offer AMD Anti-Lag
+  (VK_AMD_anti_lag, off by default, when the driver exposes the extension and its antiLag
+  feature). Frame Generation forces Reflex on automatically when available. Other GPUs show
+  that no vendor low-latency API is available.
 
 Credits
 - Port, launcher and game fixes: BilalReloaded.
-- DLAA uses NVIDIA DLSS technology (DLSS SDK 310.9.16). NVIDIA, RTX and DLSS are trademarks
-  of NVIDIA Corporation.
-  NVIDIA's license for nvngx_dlss.dll: licenses\nvidia-dlss\LICENSE.txt.
-- AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4) by AMD; the FSR 4 model as built by
-  Q2RTX from AMD's MIT-licensed source.
+- DLAA and DLSS Frame Generation use NVIDIA DLSS technology (DLSS SDK 310.9.16). NVIDIA, RTX
+  and DLSS are trademarks of NVIDIA Corporation.
+  NVIDIA's license for nvngx_dlss.dll and nvngx_dlssg.dll: licenses\nvidia-dlss\LICENSE.txt.
+- AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4, FSR 3 Frame Generation) by AMD;
+  the FSR 3 Frame Generation and FSR 4 providers use the MIT-licensed ffx-vulkan portable
+  module by Q2RTX/FSR-Vulkan, built from AMD's MIT-licensed source.
 - Uncharted's camera motion for anti-aliasing: after SuperMedo's Uncharted port.
 - Runtime from the gow3_pc project and the shadPS4 video core.
 

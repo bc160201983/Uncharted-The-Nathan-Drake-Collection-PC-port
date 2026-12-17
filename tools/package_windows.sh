@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 # Builds dist/Uncharted-windows/ and dist/Uncharted-windows.zip: a folder that runs on any Windows
 # 10/11 x64 PC with a Vulkan GPU, without Python or MSYS2 installed.
 #   Uncharted Launcher.exe   starter (tools/windows_starter) -> python\pythonw.exe launcher\...

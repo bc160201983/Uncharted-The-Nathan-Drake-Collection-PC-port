@@ -74,8 +74,11 @@ struct Dlss::Impl {
     const Gow3DlssApi* api{};
     std::vector<std::string> instance_extensions, device_extensions;
     std::optional<FeatureDesc> feature;
+    std::optional<FrameGenDesc> frame_gen;
     std::string problem;
     bool eligible{true}, instance_ready{}, device_ready{}, initialized{}, available{};
+    bool frame_gen_available{};
+    int frame_gen_max_frames{};
 
     void Disable(std::string_view reason) {
         eligible = available = false;
@@ -184,7 +187,17 @@ void Dlss::Initialize(vk::Instance instance, vk::PhysicalDevice physical, vk::De
         return impl->Disable("NVIDIA NGX initialization failed (update the GPU driver)");
     }
     impl->available = true;
+    impl->frame_gen_available = impl->api->FrameGenAvailable() != 0;
+    impl->frame_gen_max_frames = impl->frame_gen_available ? impl->api->FrameGenMaxFrames() : 0;
+    if (impl->frame_gen_available && impl->frame_gen_max_frames < 1) {
+        impl->frame_gen_available = false;
+    }
     std::printf("DLSS: ready\n");
+    if (impl->frame_gen_available) {
+        std::printf("DLSS Frame Generation: ready (%dx max)\n", impl->frame_gen_max_frames + 1);
+    } else {
+        std::printf("DLSS Frame Generation: not available\n");
+    }
 }
 
 bool Dlss::Available() const {
@@ -240,9 +253,98 @@ void Dlss::ReleaseFeature() {
     }
 }
 
+bool Dlss::FrameGenAvailable() const {
+    return impl->available && impl->frame_gen_available;
+}
+
+int Dlss::FrameGenMaxFrames() const {
+    return FrameGenAvailable() ? impl->frame_gen_max_frames : 0;
+}
+
+bool Dlss::HasFrameGen(const FrameGenDesc& desc) const {
+    return impl->frame_gen && *impl->frame_gen == desc;
+}
+
+bool Dlss::CreateFrameGen(vk::CommandBuffer command, const FrameGenDesc& desc) {
+    if (!FrameGenAvailable()) {
+        return false;
+    }
+    impl->frame_gen.reset();
+    const Gow3DlssgFeature feature{desc.width, desc.height, desc.render_width, desc.render_height,
+                                   static_cast<VkFormat>(desc.format), desc.multi_frame_count};
+    if (!impl->api->CreateFrameGen(command, &feature)) {
+        return false;
+    }
+    impl->frame_gen = desc;
+    return true;
+}
+
+bool Dlss::EvaluateFrameGen(vk::CommandBuffer command, const FrameGenFrame& frame) {
+    if (!FrameGenAvailable() || !impl->frame_gen) {
+        return false;
+    }
+    const auto image = [](const Resource& r) {
+        const vk::ImageSubresourceRange range{r.aspect, 0, 1, 0, 1};
+        return Gow3DlssImage{r.image,
+                             r.view,
+                             static_cast<VkImageSubresourceRange>(range),
+                             static_cast<VkFormat>(r.format),
+                             r.width,
+                             r.height};
+    };
+    Gow3DlssgEvaluate evaluate{};
+    evaluate.color = image(frame.color);
+    evaluate.depth = image(frame.depth);
+    evaluate.motion = image(frame.motion);
+    evaluate.output = image(frame.output);
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            evaluate.camera_view_to_clip[r][c] = frame.camera.view_to_clip[r][c];
+            evaluate.clip_to_camera_view[r][c] = frame.camera.clip_to_view[r][c];
+            evaluate.clip_to_lens_clip[r][c] = frame.camera.clip_to_lens_clip[r][c];
+            evaluate.clip_to_prev_clip[r][c] = frame.camera.clip_to_prev_clip[r][c];
+            evaluate.prev_clip_to_clip[r][c] = frame.camera.prev_clip_to_clip[r][c];
+        }
+    }
+    evaluate.jitter_x = frame.camera.jitter[0];
+    evaluate.jitter_y = frame.camera.jitter[1];
+    evaluate.mvec_scale_x = frame.camera.mvec_scale[0];
+    evaluate.mvec_scale_y = frame.camera.mvec_scale[1];
+    evaluate.camera_pinhole_offset_x = frame.camera.pinhole_offset[0];
+    evaluate.camera_pinhole_offset_y = frame.camera.pinhole_offset[1];
+    for (int i = 0; i < 3; ++i) {
+        evaluate.camera_pos[i] = frame.camera.pos[i];
+        evaluate.camera_up[i] = frame.camera.up[i];
+        evaluate.camera_right[i] = frame.camera.right[i];
+        evaluate.camera_fwd[i] = frame.camera.fwd[i];
+    }
+    evaluate.camera_near = frame.camera.near_plane;
+    evaluate.camera_far = frame.camera.far_plane;
+    evaluate.camera_fov = frame.camera.fov;
+    evaluate.camera_aspect_ratio = frame.camera.aspect_ratio;
+    evaluate.hdr = 0; // this renderer is SDR-only: no HDR10 output
+    evaluate.depth_inverted = frame.camera.depth_inverted ? 1 : 0;
+    evaluate.camera_motion_included = frame.camera.camera_motion_included ? 1 : 0;
+    evaluate.reset = frame.reset ? 1 : 0;
+    evaluate.frame_count = frame.frame_count;
+    evaluate.frame_index = frame.frame_index;
+    evaluate.not_rendering_game_frames = frame.not_rendering_game_frames ? 1u : 0u;
+    evaluate.backbuffer_frame_id = frame.backbuffer_frame_id;
+    return impl->api->EvaluateFrameGen(command, &evaluate) != 0;
+}
+
+void Dlss::ReleaseFrameGen() {
+    impl->frame_gen.reset();
+    if (impl->api) {
+        impl->api->ReleaseFrameGen();
+    }
+}
+
 void Dlss::Shutdown() {
     impl->available = false;
+    impl->frame_gen_available = false;
     impl->feature.reset();
+    impl->frame_gen.reset();
     if (impl->api && impl->initialized) {
         impl->api->Shutdown();
         impl->initialized = false;
@@ -277,6 +379,22 @@ bool Dlss::Evaluate(vk::CommandBuffer, const Frame&) {
     return false;
 }
 void Dlss::ReleaseFeature() {}
+bool Dlss::FrameGenAvailable() const {
+    return false;
+}
+int Dlss::FrameGenMaxFrames() const {
+    return 0;
+}
+bool Dlss::HasFrameGen(const FrameGenDesc&) const {
+    return false;
+}
+bool Dlss::CreateFrameGen(vk::CommandBuffer, const FrameGenDesc&) {
+    return false;
+}
+bool Dlss::EvaluateFrameGen(vk::CommandBuffer, const FrameGenFrame&) {
+    return false;
+}
+void Dlss::ReleaseFrameGen() {}
 
 #endif
 

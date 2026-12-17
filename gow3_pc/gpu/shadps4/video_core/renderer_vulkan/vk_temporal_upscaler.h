@@ -68,6 +68,9 @@ public:
     /// Start of a frame in the command stream (display pass).
     bool OnFrameStart();
     bool RasterScaling() const;
+    /// A depth-tested HUD/menu draw is 3D content (e.g. the Treasures screen treasure model)
+    /// drawn after the upscale; its depth and motion are not in the frame-generation inputs.
+    void BlockFrameGenerationForUi3D();
     /// gow3: LOD bias for scene materials, log2(render / output) while a reduced scene is
     /// upscaled (0 at native size, for TAA and without an upscaler).
     [[nodiscard]] float SceneMipBias() const;
@@ -124,6 +127,20 @@ public:
         u32 width, height;
     };
     bool DisplayOverride(VAddr address, Display& display);
+
+    /// Frame Generation inputs captured by the last upscale (the camera pass data is
+    /// cleared at the display pass, before the presenter reads them).
+    struct FrameGenInputs {
+        vk::Image depth_image{}, motion_image{};
+        vk::ImageView depth_view{}, motion_view{};
+        vk::Format depth_format{};
+        u32 render_width = 0, render_height = 0;
+        Dlss::FrameGenCamera camera;
+        bool reset = true;
+        bool valid = false;
+        u64 serial = 0;
+    };
+    [[nodiscard]] bool GetFrameGenInputs(FrameGenInputs& out) const;
 
     /// gow3: Uncharted drawn below the output size (velocity mode, GOW3_RENDER_RES smaller than
     /// GOW3_OUTPUT_RES, GOW3_UI_COMPOSITE_PS). The game copies its finished frame back into the
@@ -265,11 +282,20 @@ private:
     };
     std::mutex display_mutex;
     std::unordered_map<VAddr, DisplayImage> displays;
+    mutable std::mutex frame_gen_mutex;
+    FrameGenInputs frame_gen_inputs;
+    u64 frame_gen_serial = 0;
+    /// A post-upscale UI-phase draw used its own depth target this frame (3D menu/treasure
+    /// model): final colour no longer matches the captured scene depth/motion. Cleared at the
+    /// start of each frame.
+    bool frame_gen_blocked = false;
     /// The host buffer for a display buffer at ui_width x ui_height (display_mutex held).
     DisplayImage& HostDisplay(VAddr address, vk::Format format);
     /// Upscales source (the finished frame at the render size) into ui_image; draws into source
     /// go to ui_image after it.
     void UpscaleToUi(VideoCore::ImageId source);
+    void CaptureFrameGen(u32 w, u32 h, vk::Image depth_image, vk::ImageView depth_view,
+                         vk::Format depth_format);
     u64 composite_ps = 0;
     u64 tonemap_ps = 0;               ///< the draw finishing the frame (GOW3_UI_TONEMAP_PS)
     VideoCore::ImageId tonemap_target{};

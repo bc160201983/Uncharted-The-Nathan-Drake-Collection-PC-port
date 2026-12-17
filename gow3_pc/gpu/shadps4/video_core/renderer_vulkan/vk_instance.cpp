@@ -383,7 +383,8 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE,
         vk::PhysicalDevicePipelineBinaryFeaturesKHR,
         vk::PhysicalDeviceMaintenance5FeaturesKHR, vk::PhysicalDeviceMemoryPriorityFeaturesEXT,
-        vk::PhysicalDevicePageableDeviceLocalMemoryFeaturesEXT>();
+        vk::PhysicalDevicePageableDeviceLocalMemoryFeaturesEXT,
+        vk::PhysicalDeviceAntiLagFeaturesAMD>();
     features = feature_chain.get().features;
 
     const vk::StructureChain properties_chain = physical_device.getProperties2<
@@ -589,6 +590,16 @@ bool Instance::CreateDevice() {
                  image_2d_view_of_3d_features.sampler2DViewOf3D);
     }
     image_view_min_lod = add_extension(VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME);
+    // NVIDIA Reflex via the Vulkan extension when the driver exposes it. present_id is a
+    // dependency of VK_NV_low_latency2's frame attribution rules.
+    add_extension(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+    add_extension(VK_KHR_PRESENT_ID_2_EXTENSION_NAME);
+    low_latency_2 = add_extension(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+    // gow3: AMD Anti-Lag (VK_AMD_anti_lag) is a device-level extension with its own feature.
+    // It is independent of NVIDIA Reflex and only enabled when the driver reports both.
+    amd_anti_lag =
+        feature_chain.get<vk::PhysicalDeviceAntiLagFeaturesAMD>().antiLag == VK_TRUE &&
+        add_extension(VK_AMD_ANTI_LAG_EXTENSION_NAME);
     supports_memory_budget = add_extension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     // gow3: FSR 4 v07 INT8 (vk_temporal_upscaler): quad derivatives in compute shaders.
     compute_shader_derivatives = add_extension(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
@@ -877,6 +888,9 @@ bool Instance::CreateDevice() {
         vk::PhysicalDevicePageableDeviceLocalMemoryFeaturesEXT{
             .pageableDeviceLocalMemory = true,
         },
+        vk::PhysicalDeviceAntiLagFeaturesAMD{
+            .antiLag = true,
+        },
     };
 
     if (!custom_border_color) {
@@ -948,6 +962,9 @@ bool Instance::CreateDevice() {
     }
     if (!pageable_device_memory) {
         device_chain.unlink<vk::PhysicalDevicePageableDeviceLocalMemoryFeaturesEXT>();
+    }
+    if (!amd_anti_lag) {
+        device_chain.unlink<vk::PhysicalDeviceAntiLagFeaturesAMD>();
     }
 
     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());

@@ -398,6 +398,7 @@ private:
     float hud_aspect = 0.0f;   ///< GOW3_HUD_ASPECT (0: off)
     HudLayout::Tracker hud_tracker; ///< which draws are the HUD's
     bool hud_draw = false;     ///< the current draw is the HUD's
+    bool hud_phase_draw = false; ///< current draw is in the HUD/menu phase (tracked with layout off)
     bool hud_wide = false;     ///< GOW3_HUD_MODE=wide: side elements at the screen edges
     HudLayout::Anchor hud_anchor = HudLayout::Anchor::Centre; ///< where the current HUD draw goes
     bool hud_trace = false;    ///< GOW3_HUD_TRACE: counts and shaders in the log

@@ -173,6 +173,24 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         problem = !dlss ? "not installed (DLSS files missing)"
                         : dlss->Problem();
         Gow3Settings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str());
+        static std::string fsr3_frame_gen_problem;
+        const bool fsr3_frame_gen_supported = instance.IsFsr3FrameGenSupported();
+        fsr3_frame_gen_problem =
+            fsr3_frame_gen_supported
+                ? ""
+                : !instance.IsStorageImageWriteWithoutFormatEnabled()
+                      ? "shaderStorageImageWriteWithoutFormat is not enabled"
+                      : "compute shader derivatives are not supported on this GPU";
+        Gow3Settings::ConfigureFsr3FrameGenSupport(fsr3_frame_gen_supported,
+                                                   fsr3_frame_gen_problem.c_str());
+        static std::string frame_gen_problem;
+        frame_gen_problem = !dlss ? "not installed (DLSS files missing)"
+                            : !dlss->Available() ? problem
+                            : dlss->FrameGenAvailable() ? ""
+                                                        : "not supported on this GPU or driver";
+        Gow3Settings::ConfigureFrameGenSupport(
+            dlss && dlss->Available() && dlss->FrameGenAvailable(), frame_gen_problem.c_str(),
+            dlss && dlss->Available() ? dlss->FrameGenMaxFrames() : 0);
     }
     // Available unless GOW3_UPSCALER=none; on/off and the parameters are the menu's settings.
     const char* env = std::getenv("GOW3_UPSCALER");
@@ -383,6 +401,10 @@ bool TemporalUpscaler::OnFrameStart() {
     ui_phase = false;
     ui_read_barrier = false;
     done_this_frame = false;
+    {
+        std::scoped_lock lock{frame_gen_mutex};
+        frame_gen_blocked = false;
+    }
     ldr_target = {};
     scene_color = {};
     snapshot_taken = false;
@@ -1126,6 +1148,9 @@ void TemporalUpscaler::Run() {
     } else {
         camera_motion.RecordMotion(cmdbuf, input_depth_view, *motion_view, w, h);
     }
+    if (Gow3Settings::FrameGenSelected()) {
+        CaptureFrameGen(w, h, input_depth, input_depth_view, depth_format);
+    }
     own_barrier(vk::Image(motion_image), vk::ImageLayout::eGeneral,
                 vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
                 vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eShaderRead);
@@ -1695,6 +1720,9 @@ void TemporalUpscaler::RunScaled() {
         camera_motion.RecordVelocity(cmdbuf, depth_view, *motion_view, w, h);
     } else {
         camera_motion.RecordMotion(cmdbuf, depth_view, *motion_view, w, h);
+    }
+    if (Gow3Settings::FrameGenSelected()) {
+        CaptureFrameGen(w, h, depth_image, depth_view, depth_format);
     }
     barrier(vk::Image(motion_image), vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
             vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
@@ -2431,6 +2459,50 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
         reset = true;
     }
     return ok;
+}
+
+bool TemporalUpscaler::GetFrameGenInputs(FrameGenInputs& out) const {
+    std::scoped_lock lock{frame_gen_mutex};
+    out = frame_gen_inputs;
+    return UiComposition::FrameGenerationAllowed(out.valid, frame_gen_blocked);
+}
+
+void TemporalUpscaler::BlockFrameGenerationForUi3D() {
+    std::scoped_lock lock{frame_gen_mutex};
+    if (!frame_gen_blocked && Gow3Settings::ActiveFrameGenProvider() >= 0) {
+        static bool noted = false;
+        if (!noted) {
+            noted = true;
+            std::printf("Frame Generation: paused for post-upscale 3D UI/menu depth "
+                        "(Treasures/pickup model is not in the scene depth and motion)\n");
+            std::fflush(stdout);
+        }
+    }
+    frame_gen_blocked = true;
+}
+
+void TemporalUpscaler::CaptureFrameGen(u32 w, u32 h, vk::Image depth_image,
+                                       vk::ImageView depth_view, vk::Format depth_format) {
+    if (!w || !h || !depth_image || !depth_view || !motion_view || !motion_view.get()) {
+        return;
+    }
+    FrameGenInputs snapshot;
+    snapshot.depth_image = depth_image;
+    snapshot.depth_view = depth_view;
+    snapshot.motion_image = vk::Image(motion_image);
+    snapshot.motion_view = *motion_view;
+    snapshot.depth_format = depth_format;
+    snapshot.render_width = w;
+    snapshot.render_height = h;
+    snapshot.camera = camera_motion.FrameGenCameraState(w, h);
+    snapshot.reset = reset;
+    if (!snapshot.camera.valid) {
+        return;
+    }
+    snapshot.valid = true;
+    std::scoped_lock lock{frame_gen_mutex};
+    snapshot.serial = ++frame_gen_serial;
+    frame_gen_inputs = snapshot;
 }
 
 } // namespace Vulkan

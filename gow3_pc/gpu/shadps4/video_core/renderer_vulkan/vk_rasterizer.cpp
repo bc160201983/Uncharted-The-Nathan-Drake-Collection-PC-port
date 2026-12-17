@@ -2486,6 +2486,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     NoteHudDraw(fragment ? fragment->pgm_hash : 0, is_indexed);
     hud_anchor = HudLayout::Anchor::Centre;
     hud_split = false;
+    if (hud_phase_draw && upscaler->Enabled() &&
+        (Regs().depth_control.depth_enable || Regs().depth_control.depth_write_enable)) {
+        // This 3D menu/UI draw is composited after the upscale; the scene depth/motion vectors
+        // that Frame Generation consumes do not cover it. Suppress FG for this frame.
+        upscaler->BlockFrameGenerationForUi3D();
+    }
     if (hud_draw) {
         float min_x = 0.0f, max_x = 0.0f;
         std::string detail;
@@ -6681,16 +6687,19 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
 // gow3: Uncharted 2 ultrawide HUD (hud_layout.h, HudLayout::Tracker): which draws are the HUD's.
 void Rasterizer::NoteHudDraw(u64 ps_hash, bool indexed) {
     hud_draw = false;
-    if (hud_aspect <= 0.0f) {
-        return;
-    }
+    hud_phase_draw = false;
     const auto& cb = Regs().color_buffers[0];
     if (!cb) {
         return;
     }
     const VAddr target = cb.Address();
     const u64 frames = hud_tracker.frames;
-    hud_draw = hud_tracker.Draw(ps_hash, target, FrameCapture::IsDisplayBuffer(target), indexed);
+    const bool hud = hud_tracker.Draw(ps_hash, target, FrameCapture::IsDisplayBuffer(target), indexed);
+    hud_phase_draw = hud;
+    if (hud_aspect <= 0.0f) {
+        return;
+    }
+    hud_draw = hud;
     if (hud_trace) {
         static constexpr size_t kShaders = 12;
         static u64 shaders[kShaders]{};
