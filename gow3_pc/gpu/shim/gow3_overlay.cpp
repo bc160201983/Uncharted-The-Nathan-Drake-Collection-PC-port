@@ -37,6 +37,7 @@ extern "C" void runtime_pad_effective_maps(const char* pad_spec, const char* key
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include "video_core/renderer_vulkan/vk_xess.h"
 
 // DejaVu Sans (Cyrillic), embedded (third_party/fonts, Bitstream Vera license).
 #ifdef _WIN32
@@ -374,6 +375,7 @@ const char* UpscalerLabel(int upscaler) {
     case Gow3Settings::UpscalerFsr411: return "FSR 4.1.1";
     case Gow3Settings::UpscalerTaa: return "TAA";
     case Gow3Settings::UpscalerDlss: return "DLSS";
+    case Gow3Settings::UpscalerXess: return "XeSS";
     default: return "";
     }
 }
@@ -414,8 +416,8 @@ void ImageTab() {
         // resolution sets the size). Applied on the next frame.
         ImGui::SeparatorText("Anti-aliasing");
         if (BeginRows("##aa")) {
-            const char* labels[5];
-            int values[5];
+            const char* labels[6];
+            int values[6];
             int count = 0;
             labels[count] = "Off (the game's own)";
             values[count++] = Gow3Settings::UpscalerOff;
@@ -431,9 +433,13 @@ void ImageTab() {
                 labels[count] = "NVIDIA DLAA";
                 values[count++] = Gow3Settings::UpscalerDlss;
             }
+            if (s.xess_supported) {
+                labels[count] = "Intel XeSS";
+                values[count++] = Gow3Settings::UpscalerXess;
+            }
             ChoiceRow("Anti-aliasing", s.upscaler, labels, values, count,
-                      "Smooths jagged and flickering edges using earlier frames. TAA is the lightest; FSR "
-                      "and DLAA keep more detail. Costs a little GPU time.");
+                      "Smooths jagged and flickering edges using earlier frames. TAA is the lightest; FSR, "
+                      "DLAA and XeSS keep more detail. Costs a little GPU time.");
             if (!s.dlss_supported) {
                 const char* problem = s.dlss_problem.load();
                 InfoRow("NVIDIA DLAA", problem ? problem : "needs an NVIDIA RTX graphics card");
@@ -442,13 +448,59 @@ void ImageTab() {
                 InfoRow("NVIDIA DLAA", "uses NVIDIA DLSS");
                 Help("NVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation.");
             }
+            if (!s.xess_supported) {
+                const char* problem = s.xess_problem.load();
+                InfoRow("Intel XeSS", problem ? problem : "needs libxess.dll next to gow3-probe.exe");
+            } else {
+                InfoRow("Intel XeSS", "uses Intel XeSS Super Resolution");
+                Help("Intel, Intel Arc and XeSS are trademarks of Intel Corporation.");
+            }
+            if (s.upscaler == Gow3Settings::UpscalerXess) {
+                // XeSS runtime/model version: each official SDK version ships its own XeSS model.
+                const auto installed = Vulkan::Xess::InstalledDlls();
+                std::vector<std::string> xess_labels;
+                xess_labels.reserve(installed.size());
+                for (const auto& choice : installed) {
+                    xess_labels.push_back(choice.label);
+                }
+                std::vector<const char*> xess_label_ptrs;
+                xess_label_ptrs.reserve(xess_labels.size());
+                for (const auto& label : xess_labels) {
+                    xess_label_ptrs.push_back(label.c_str());
+                }
+                int current = 0;
+                bool found = false;
+                for (int i = 0; i < int(installed.size()); ++i) {
+                    if (installed[i].file == s.xess_dll) {
+                        current = i;
+                        found = true;
+                    }
+                }
+                Row("XeSS version");
+                if (ImGui::BeginCombo("##value", xess_label_ptrs[current])) {
+                    for (int i = 0; i < int(installed.size()); ++i) {
+                        if (ImGui::Selectable(xess_label_ptrs[i], i == current)) {
+                            s.xess_dll = installed[i].file;
+                            dirty = true;
+                        }
+                        if (i == current) ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+                Help("Official XeSS SDK runtime used on the next restart: Default uses libxess.dll; "
+                     "other installed versions are libxess-<version>.dll beside gow3-probe.exe. "
+                     "Each version carries its own XeSS model.");
+                if (!found && !s.xess_dll.empty()) {
+                    InfoRow("XeSS version", "the selected file is not installed; Default will be used");
+                }
+            }
             const int upscaler = s.upscaler;
             const bool sharpens = upscaler == Gow3Settings::UpscalerFsr3 ||
                                   Gow3Settings::IsFsr4(upscaler) ||
                                   upscaler == Gow3Settings::UpscalerDlss;
             ImGui::BeginDisabled(!sharpens);
             CheckRow("Anti-aliasing sharpening", s.sharpen,
-                     "Sharpens the anti-aliased image (FSR and DLAA; TAA has none).");
+                     "Sharpens the anti-aliased image (FSR and DLAA; TAA and XeSS have none).");
             ImGui::BeginDisabled(!s.sharpen);
             Row("Anti-aliasing sharpness");
             int sharpness = int(std::lround(s.sharpness.load() * 100.0f));
@@ -1235,7 +1287,8 @@ void ControlsTab() {
 // Startup options changed since this launch (applied by "Apply and restart").
 int RestartChanges() {
     const auto& s = Gow3Settings::Get();
-    return (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback);
+    return (s.deferred_readback != s.startup_deferred_readback) +
+           (s.stale_readback != s.startup_stale_readback) + (s.xess_dll != s.startup_xess_dll);
 }
 
 // The running game's trophies: earned pictures bright, the others dimmed.

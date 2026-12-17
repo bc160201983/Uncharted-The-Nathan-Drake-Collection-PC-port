@@ -60,6 +60,22 @@ Known issues
   -> Uncharted.exe -> Vulkan/OpenGL present method: Prefer native, or use OBS Window Capture.
 - Uncharted 1 renders at most 2880x1620 and upscales to 4K (turn on FSR 1).
 - Frame rates above 120 are not offered: the games' movement breaks.
+- Intel XeSS Super Resolution is supported through Intel's optional libxess.dll
+  (XeSS SDK 2.x/3.x, tested against 3.0.2), loaded at runtime from beside
+  gow3-probe.exe. The port bundles no Intel runtime or model. Without it, XeSS is
+  not offered and the menu says why. Install the official Intel XeSS SDK runtime as
+  libxess.dll for the default, or keep several official versions side by side as
+  libxess-<version>.dll (for example libxess-2.1.1.dll and libxess-3.0.2.dll) and
+  pick one in the XeSS version picker in the launcher and in-game Image tab (applied
+  on the next restart). Each official SDK version carries its own XeSS model; the
+  public XeSS SDK has no separate model-preset API. GOW3_XESS=0 disables XeSS;
+  GOW3_XESS_DLL=<file> overrides the selected DLL for a run.
+  tools/fetch_aa_files.sh xess (XESS_VERSION=3.0.2 by default; 2.1.0/2.1.1/
+  3.0.0/3.0.1/3.0.2 SHA-256 verified) downloads Intel's official SDK archive
+  and installs libxess-<version>.dll for the picker.
+- Intel XeSS Frame Generation and Intel XeLL (low latency) are DirectX 12-only in
+  the public XeSS SDK (xefg_swapchain_d3d12.h, xell_d3d12.h), so this Vulkan
+  renderer cannot use them; they are not faked.
 
 Credits
 - Port, launcher and game fixes: BilalReloaded.
@@ -68,6 +84,9 @@ Credits
   NVIDIA's license for nvngx_dlss.dll: licenses\nvidia-dlss\LICENSE.txt.
 - AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4) by AMD; the FSR 4 model as built by
   Q2RTX from AMD's MIT-licensed source.
+- Intel XeSS Super Resolution: the optional runtime uses Intel's libxess.dll from the XeSS
+  SDK (headers from SDK 3.0.2, MIT; see gow3_pc/gpu/third_party/xess/LICENSE.txt). Intel,
+  Intel Arc and XeSS are trademarks of Intel Corporation. The port bundles no Intel runtime.
 - Uncharted's camera motion for anti-aliasing: after SuperMedo's Uncharted port.
 - Runtime from the gow3_pc project and the shadPS4 video core.
 
