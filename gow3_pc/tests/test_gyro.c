@@ -1,4 +1,4 @@
-/* Gyro aiming math (src/runtime_gyro.h): mapping, calibration, dead zone, smoothing, activation. */
+/* Gyro aiming math (src/runtime_gyro.h): mapping, calibration, dead zone, smoothing, aim gate. */
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -96,7 +96,7 @@ static void test_calibration_and_deadzone(void) {
     assert(moving.calibrated && near(moving.bias_pitch, 0.0f, 1e-6f));
 }
 
-static void test_smoothing_and_activation(void) {
+static void test_smoothing_and_aim_gate(void) {
     GyroFilter plain, smooth;
     gyro_filter_reset(&plain);
     gyro_filter_reset(&smooth);
@@ -122,28 +122,19 @@ static void test_smoothing_and_activation(void) {
         gyro_filter_sample(&smooth, &slow, 0.0f, -1.0f, t, 1, &sx, &sy);
     }
     assert(near(px, sx, 0.02f));
-    /* Not active: no aim and the smoothing restarts. */
+    /* Not aiming: no deflection and the smoothing restarts. */
     t += 16667;
     gyro_filter_sample(&plain, &cfg, 0.0f, -1.0f, t, 0, &px, &py);
     assert(px == 0.0f && py == 0.0f);
     t += 16667;
     gyro_filter_sample(&plain, &cfg, 0.0f, -1.0f, t, 1, &px, &py);
     assert(px > 0.0f);
-
-    assert(gyro_activation_met(GYRO_ACTIVATION_ALWAYS, 0, 0, 0, 0));
-    assert(!gyro_activation_met(GYRO_ACTIVATION_AIM, 0, 1, 1, 1));
-    assert(gyro_activation_met(GYRO_ACTIVATION_AIM, 1, 0, 0, 0));
-    assert(!gyro_activation_met(GYRO_ACTIVATION_FIRE, 1, 0, 0, 0));
-    assert(gyro_activation_met(GYRO_ACTIVATION_FIRE, 0, 1, 0, 0));
-    assert(gyro_activation_met(GYRO_ACTIVATION_L3, 0, 0, 1, 0));
-    assert(gyro_activation_met(GYRO_ACTIVATION_R3, 0, 0, 0, 1));
-    assert(!gyro_activation_met(GYRO_ACTIVATION_R3, 1, 1, 1, 0));
 }
 
 int main(void) {
     test_mapping();
     test_calibration_and_deadzone();
-    test_smoothing_and_activation();
-    puts("PASS: gyro mapping, calibration, dead zone, smoothing, activation");
+    test_smoothing_and_aim_gate();
+    puts("PASS: gyro mapping, calibration, dead zone, smoothing, aim gate");
     return 0;
 }

@@ -1,5 +1,7 @@
 /* Gyro aiming math for runtime_pad.c and its tests. Pure C (no SDL): the pad reads SDL's
- * gyro sensor (radians per second, SDL_SENSOR_GYRO) and passes the rates here.
+ * gyro sensor (radians per second, SDL_SENSOR_GYRO) and passes the rates here. Gyro aiming
+ * only applies while the player is aiming with a gun (the Aim action's button: L2/LT by default
+ * or its binding in Controls); the pad gates it on runtime_pad_aim_held().
  *
  * SDL's gyro axes: values[0] pitch around +X (positive: the top of the controller tips toward
  * the player, aiming up), values[1] yaw around +Y (positive: counter-clockwise seen from above,
@@ -29,10 +31,6 @@
 #define GYRO_CALIBRATION_SAMPLES 20
 #define GYRO_CALIBRATION_MAX_RATE 0.5f
 
-/* Gyro activation: 0 always, 1 while aiming (L2/LT), 2 while firing (R2/RT), 3 L3, 4 R3. */
-enum { GYRO_ACTIVATION_ALWAYS = 0, GYRO_ACTIVATION_AIM = 1, GYRO_ACTIVATION_FIRE = 2,
-       GYRO_ACTIVATION_L3 = 3, GYRO_ACTIVATION_R3 = 4, GYRO_ACTIVATION_COUNT };
-
 typedef struct {
     float sens;       /* horizontal sensitivity multiplier, 1.0 = ~1:1 */
     float vertical;   /* up/down speed compared with left/right */
@@ -53,17 +51,6 @@ typedef struct {
 
 static inline void gyro_filter_reset(GyroFilter *f) {
     memset(f, 0, sizeof(*f));
-}
-
-static inline int gyro_activation_met(int activation, int aiming, int firing, int l3, int r3) {
-    switch (activation) {
-    case GYRO_ACTIVATION_AIM: return aiming != 0;
-    case GYRO_ACTIVATION_FIRE: return firing != 0;
-    case GYRO_ACTIVATION_L3: return l3 != 0;
-    case GYRO_ACTIVATION_R3: return r3 != 0;
-    case GYRO_ACTIVATION_ALWAYS:
-    default: return 1;
-    }
 }
 
 /* Radian rates to a right-stick deflection (each axis -1..1) with the games' curve. */
@@ -91,11 +78,12 @@ static inline void gyro_aim_vector(const GyroConfig *cfg, float pitch_rate, floa
 }
 
 /* Filters one gyro reading (pitch, yaw in rad/s at now_us) and returns the stick deflection.
- * Calibrates the bias on the first quiet readings, tracks slow bias drift while still, applies
- * the radial noise dead zone, smoothing and activation. `active` false (activation not met)
- * clears the smoothing so the next activation starts from rest; the bias is still tracked. */
+ * Calibrates the bias on the first quiet readings, tracks slow bias drift while still, and
+ * applies the radial noise dead zone and smoothing while aiming. `aiming` false (runtime_pad_aim_held:
+ * the Aim action not held, so not aiming with a gun) emits no deflection and clears the smoothing
+ * so the next aim starts from rest; the bias is still tracked. */
 static inline void gyro_filter_sample(GyroFilter *f, const GyroConfig *cfg, float pitch_rate,
-                                      float yaw_rate, uint64_t now_us, int active,
+                                      float yaw_rate, uint64_t now_us, int aiming,
                                       float *out_x, float *out_y) {
     *out_x = 0.0f;
     *out_y = 0.0f;
@@ -130,11 +118,11 @@ static inline void gyro_filter_sample(GyroFilter *f, const GyroConfig *cfg, floa
     const float deadzone = cfg->deadzone > 0.0f ? cfg->deadzone : 0.0f;
     const float rest = fminf(deadzone, 0.06f);
     /* Bias drift: when the residual is quiet (inside the noise threshold, capped at 0.06 rad/s)
-     * follow it slowly; faster when not active. Readings above it never move the bias, so a
+     * follow it slowly; faster when not aiming. Readings above it never move the bias, so a
      * deliberate turn is not cancelled. With the dead zone off (rest 0) only the initial
      * calibration sets the bias. */
     if (magnitude < rest) {
-        const float tau = active ? 3.0f : 0.5f;
+        const float tau = aiming ? 3.0f : 0.5f;
         const float blend = dt / (dt + tau);
         f->bias_pitch += pitch * blend;
         f->bias_yaw += yaw * blend;
@@ -142,7 +130,7 @@ static inline void gyro_filter_sample(GyroFilter *f, const GyroConfig *cfg, floa
         yaw = yaw_rate - f->bias_yaw;
         magnitude = sqrtf(pitch * pitch + yaw * yaw);
     }
-    if (!active) {
+    if (!aiming) {
         f->smooth_pitch = f->smooth_yaw = 0.0f;
         return;
     }

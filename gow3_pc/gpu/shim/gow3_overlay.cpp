@@ -829,7 +829,6 @@ void ResetControls() {
     s.gyro_invert = false;
     s.gyro_deadzone = 0.035f;
     s.gyro_smoothing = 0.2f;
-    s.gyro_activation = 0;
     s.prompts = -1;
     s.stick_speed = 1.0f;
     Gow3Settings::ControlsChanged();
@@ -1117,7 +1116,8 @@ void ControlsTab() {
             changed = true;
         }
         Help("Controllers with a gyro sensor (DualSense, DualShock 4, Switch Pro, Steam Controller) turn the "
-             "camera as you tilt the controller. Adds to the right stick, which keeps working; off by default.");
+             "camera as you tilt the controller, only while aiming with a gun (hold the Aim action: L2 / LT or "
+             "its binding in Controls). Adds to the right stick, which keeps working; off by default.");
         ImGui::PopID();
         ImGui::BeginDisabled(!s.gyro);
         changed |= PercentRow("Gyro sensitivity", s.gyro_sens, 25, 800,
@@ -1132,17 +1132,6 @@ void ControlsTab() {
             changed = true;
         }
         Help("Tilting the controller up looks down.");
-        ImGui::PopID();
-        Row("Gyro activation");
-        static const char* const activation_labels[] = {"Always", "While aiming (L2 / LT)", "While firing (R2 / RT)",
-                                                        "While holding L3", "While holding R3"};
-        int activation = std::clamp(s.gyro_activation.load(), 0, 4);
-        if (ImGui::Combo("##value", &activation, activation_labels, 5)) {
-            s.gyro_activation = activation;
-            changed = true;
-        }
-        Help("When tilting the controller turns the camera. While aiming only moves the camera with the aim "
-             "button (L2 / LT) held; Always uses the controller whenever it is connected.");
         ImGui::PopID();
         Row("Gyro noise threshold");
         int threshold = int(std::lround(s.gyro_deadzone.load() * 57.29578f));

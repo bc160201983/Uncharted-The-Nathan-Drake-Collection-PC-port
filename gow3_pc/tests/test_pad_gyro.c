@@ -111,7 +111,6 @@ static void defaults(Gow3Controls *c) {
     c->gyro_vertical = 1.0f;
     c->gyro_deadzone = 0.0f;
     c->gyro_smoothing = 0.0f;
-    c->gyro_activation = GYRO_ACTIVATION_ALWAYS;
 }
 
 int main(void) {
@@ -142,6 +141,22 @@ int main(void) {
         read_pad();
     }
     assert(gyro_filter.calibrated);
+    /* The gyro only acts while the game's aim action is held (the button bound to Aim in
+     * Controls, here L2/LT by default): not aiming, tilting changes nothing. */
+    send_gyro(joystick, 0.0f, -0.8f, 0.0f);
+    d = read_pad();
+    assert(!(d.buttons & BTN_L2) && d.right_x == 128 && d.right_y == 128);
+    /* Firing (R2/RT) without aiming does not enable it. */
+    set_axis(joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, SDL_JOYSTICK_AXIS_MAX);
+    send_gyro(joystick, 0.0f, -0.8f, 0.0f);
+    d = read_pad();
+    assert((d.buttons & BTN_R2) && !(d.buttons & BTN_L2) && d.right_x == 128 && d.right_y == 128);
+    set_axis(joystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, SDL_JOYSTICK_AXIS_MIN);
+    /* Hold the aim action: now tilting right turns the right stick. */
+    set_axis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MAX);
+    send_gyro(joystick, 0.0f, 0.0f, 0.0f);
+    d = read_pad();
+    assert((d.buttons & BTN_L2) && d.right_x == 128 && d.right_y == 128);
     send_gyro(joystick, 0.0f, -0.8f, 0.0f);
     d = read_pad();
     assert(d.right_x > 150 && d.right_y == 128);
@@ -176,21 +191,6 @@ int main(void) {
     test_controls.gyro_deadzone = 0.0f;
     use_controls(1);
 
-    /* Activation: while aiming, the gyro only acts with L2/LT held. */
-    test_controls.gyro_activation = GYRO_ACTIVATION_AIM;
-    use_controls(1);
-    send_gyro(joystick, 0.0f, -0.8f, 0.0f);
-    d = read_pad();
-    assert(d.right_x == 128);
-    set_axis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MAX);
-    d = read_pad();
-    assert((d.buttons & BTN_L2) && d.right_x > 150);
-    set_axis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MIN);
-    d = read_pad();
-    assert(d.right_x == 128);
-    test_controls.gyro_activation = GYRO_ACTIVATION_ALWAYS;
-    use_controls(1);
-
     /* Additive: gyro adds to a real right-stick deflection instead of replacing it. */
     set_axis(joystick, SDL_GAMEPAD_AXIS_RIGHTX, 20000);
     send_gyro(joystick, 0.0f, 0.0f, 0.0f);
@@ -204,6 +204,32 @@ int main(void) {
     send_gyro(joystick, 0.0f, -0.8f, 0.0f);
     d = read_pad();
     assert(d.right_x > 150);
+
+    /* Releasing aim stops the gyro at once. */
+    set_axis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MIN);
+    send_gyro(joystick, 0.0f, -0.8f, 0.0f);
+    d = read_pad();
+    assert(d.right_x == 128 && d.right_y == 128);
+
+    /* The aim action can be rebound in Controls (l2=rightshoulder): the gyro follows that
+     * binding instead of the physical L2 trigger. */
+    snprintf(test_controls.pad_map, sizeof(test_controls.pad_map), "l2=rightshoulder");
+    use_controls(1);
+    assert(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true));
+    pump();
+    send_gyro(joystick, 0.0f, 0.0f, 0.0f);
+    d = read_pad();
+    assert((d.buttons & BTN_L2) && d.right_x == 128 && d.right_y == 128);
+    send_gyro(joystick, 0.0f, -0.8f, 0.0f);
+    d = read_pad();
+    assert(d.right_x > 150);
+    assert(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false));
+    pump();
+    test_controls.pad_map[0] = 0;
+    use_controls(1);
+    send_gyro(joystick, 0.0f, -0.8f, 0.0f);
+    d = read_pad();
+    assert(d.right_x == 128 && d.right_y == 128);
 
     /* Disconnect: the sensor state and bias reset. Reconnect: enabled again and recalibrated. */
     SDL_CloseJoystick(joystick);
@@ -219,9 +245,10 @@ int main(void) {
         read_pad();
     }
     assert(gyro_filter.calibrated);
+    set_axis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MAX);
     send_gyro(joystick, 0.0f, -0.8f, 0.0f);
     d = read_pad();
-    assert(d.right_x > 150);
+    assert((d.buttons & BTN_L2) && d.right_x > 150);
 
     /* Turn gyro off again: the sensor is disabled and tilting no longer moves the camera. */
     test_controls.gyro = 0;
@@ -236,6 +263,6 @@ int main(void) {
     assert(SDL_DetachVirtualJoystick(id));
     if (gamepad) SDL_CloseGamepad(gamepad);
     SDL_Quit();
-    puts("PASS: pad gyro sensor, calibration, mapping, activation, additive stick, reconnect");
+    puts("PASS: pad gyro sensor, calibration, aim gate, mapping, additive stick, reconnect");
     return 0;
 }
