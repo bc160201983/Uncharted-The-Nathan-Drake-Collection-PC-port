@@ -870,8 +870,10 @@ RESOLUTIONS = [("960x540", "540p"), ("1280x720", "720p"), ("1600x900", "900p"), 
 # 1280x800): the render resolution's width, taller; the games keep the 16:9 width of view and
 # show more at the top and bottom.
 ASPECTS = [("16:10", "16:10"), ("16:9", "16:9"), ("21:9", "21:9"), ("32:9", "32:9")]
-# Uncharted 2 at 21:9 / 32:9 (tools/probe_uncharted.py hud_layout): its HUD and menus in the
-# centred 16:9 area, in it with the side elements at the screen edges, or the game's own stretch.
+# 16:10 (tools/probe_uncharted.py hud_layout): all three games fit their HUD and menus into the
+# centred 16:9 area (Wide is the same as 16:9 there; Stretched keeps the game's own stretch).
+# Uncharted 2 at 21:9 / 32:9: the centred 16:9 area, with the side elements at the screen edges
+# (Wide), or the game's own stretch.
 HUD_WIDE_AREAS = [("screen", "Screen edges"), ("21:9", "21:9"), ("32:9", "32:9")]
 HUD_MODES = [("16:9", "16:9"), ("wide", "Wide"), ("stretch", "Stretched")]
 ASPECT_WIDTHS = {"16:10": 16 / 10, "16:9": 16 / 9, "21:9": 64 / 27, "32:9": 32 / 9}
@@ -2190,10 +2192,13 @@ class Launcher:
             return Segmented(parent, HUD_MODES, self.config.get("hud", "16:9"),
                              lambda value: self.change_config("hud", value), self.f_small)
         self.widgets["hud"] = self.row(
-            page, "HUD (Uncharted 2, ultrawide)",
-            "At 21:9 and 32:9: 16:9 keeps the HUD and menus in the middle 16:9 of the screen; Wide "
-            "moves the corner elements (ammo, prompts at the sides) out to the screen edges, the rest "
-            "stays in the middle (experimental); Stretched is the game's own, stretched to the sides.",
+            page, "HUD (16:10 all games, Uncharted 2 ultrawide)",
+            "At 16:10 all three games fit their 16:9 HUD, menus and title screens into the centred "
+            "16:9 area automatically; Wide does the same there, while Stretched keeps the game's own "
+            "vertical stretch. Uncharted 2 at 21:9 and 32:9: 16:9 keeps the HUD and menus in the "
+            "middle 16:9 of the screen; Wide moves the corner elements (ammo, prompts at the sides) "
+            "out to the screen edges, the rest stays in the middle (experimental); Stretched is the "
+            "game's own, stretched to the sides.",
             hud)
 
         def hud_wide(parent):

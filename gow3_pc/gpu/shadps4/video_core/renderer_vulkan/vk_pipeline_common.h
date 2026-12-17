@@ -59,6 +59,8 @@ public:
 
     using DescriptorWrites = std::vector<vk::WriteDescriptorSet>;
     void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data) const;
+    /// Re-push just the push constants (a split HUD draw's other passes at a different anchor).
+    void PushConstants(const Shader::PushData& push_data) const;
 
 protected:
     [[nodiscard]] std::string GetDebugString() const;
