@@ -4,7 +4,9 @@
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
+#include <string>
 #include "gow3_settings.h"
 
 int main() {
@@ -15,6 +17,21 @@ int main() {
     SetTestEnv("GOW3_UPSCALE_PRESET", nullptr);
     SetTestEnv("GOW3_RENDER_RES", nullptr);
     auto& s = Get();
+    // Anti-aliasing sharpening applies to every temporal provider except TAA/Off, XeSS included.
+    assert(!UpscalerSharpens(UpscalerOff));
+    assert(!UpscalerSharpens(UpscalerTaa));
+    assert(UpscalerSharpens(UpscalerFsr3));
+    assert(UpscalerSharpens(UpscalerFsr4));
+    assert(UpscalerSharpens(UpscalerFsr411));
+    assert(UpscalerSharpens(UpscalerDlss));
+    assert(UpscalerSharpens(UpscalerXess));
+    // Shared XeSS DLL name validation (settings and loader agree on the accepted names and limit).
+    assert(IsXessDllName("libxess.dll") && IsXessDllName("libxess-3.0.2.dll"));
+    assert(IsVersionedXessDllName("libxess-3.0.2.dll") && !IsVersionedXessDllName("libxess.dll"));
+    assert(!IsXessDllName("libxess_fg.dll") && !IsXessDllName("../evil.dll") &&
+           !IsXessDllName("sub/libxess-3.0.2.dll"));
+    const std::string too_long = "libxess-" + std::string(70, '1') + ".dll";
+    assert(too_long.size() > 80 && !IsXessDllName(too_long) && !IsVersionedXessDllName(too_long));
     s.upscaler = UpscalerTaa;
     s.preset = Performance;
     assert(RenderPreset() == NativeAA && s.preset == Performance);
@@ -74,6 +91,53 @@ int main() {
     SetTestEnv("GOW3_RENDER_RES", "");
     assert(!FixedRenderSession() && !ResolutionNeedsRestart());
     SetTestEnv("GOW3_RENDER_RES", nullptr);
+
+    // XeSS: a saved choice falls back to FSR 3.1 without libxess.dll/features, and stays when
+    // supported. The XeSS runtime/model picker persists a side-by-side libxess-<version>.dll.
+    {
+        FILE* config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "upscaler=xess\npreset=1\n");
+        std::fclose(config);
+        Load();
+        assert(s.upscaler == UpscalerXess);
+        assert(std::strcmp(UpscalerName(UpscalerXess), "xess") == 0);
+        ConfigureXessSupport(false, "libxess.dll missing");
+        assert(s.upscaler == UpscalerFsr3 && !s.xess_supported);
+        assert(s.xess_problem.load() && std::strcmp(s.xess_problem.load(), "libxess.dll missing") == 0);
+        Load();
+        assert(s.upscaler == UpscalerXess);
+        ConfigureXessSupport(true, nullptr);
+        assert(s.upscaler == UpscalerXess && s.xess_supported && !s.xess_problem.load());
+        FILE* xess = std::fopen(path, "w");
+        assert(xess);
+        std::fprintf(xess, "xess_dll=libxess-2.1.1.dll\n");
+        std::fclose(xess);
+        Load();
+        assert(s.xess_dll == "libxess-2.1.1.dll" && s.startup_xess_dll == s.xess_dll);
+        SetTestEnv("GOW3_XESS_DLL", "libxess-3.0.2.dll");
+        Load();
+        assert(s.xess_dll == "libxess-3.0.2.dll");
+        SetTestEnv("GOW3_XESS_DLL", nullptr);
+        xess = std::fopen(path, "w");
+        assert(xess);
+        std::fprintf(xess, "xess_dll=../evil.dll\n");
+        std::fclose(xess);
+        Load();
+        assert(s.xess_dll == "libxess-3.0.2.dll");  // invalid name ignored
+        xess = std::fopen(path, "w");
+        assert(xess);
+        std::fprintf(xess, "xess_dll=default\n");
+        std::fclose(xess);
+        Load();
+        assert(s.xess_dll.empty());
+        xess = std::fopen(path, "w");
+        assert(xess);
+        std::fprintf(xess, "xess_dll=libxess_fg.dll\n");
+        std::fclose(xess);
+        Load();
+        assert(s.xess_dll.empty());  // Frame Generation/XeLL DLLs are not selectable as SR
+    }
     std::remove(path);
     std::puts("Upscaler support: saved choices and FSR 3.1 fallback PASS");
 }

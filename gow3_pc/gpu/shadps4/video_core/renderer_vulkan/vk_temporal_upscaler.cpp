@@ -174,6 +174,16 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
                         : dlss->Problem();
         Gow3Settings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str());
     }
+    {
+        Xess* xess = Xess::Get();
+        static std::string xess_problem;
+        xess_problem = !xess ? "not available"
+                             : xess->Available() ? ""
+                                                 : xess->Problem().empty()
+                                                       ? "libxess.dll missing or GPU/driver unsupported"
+                                                       : xess->Problem();
+        Gow3Settings::ConfigureXessSupport(xess && xess->Available(), xess_problem.c_str());
+    }
     // Available unless GOW3_UPSCALER=none; on/off and the parameters are the menu's settings.
     const char* env = std::getenv("GOW3_UPSCALER");
     enabled = !(env && std::strcmp(env, "none") == 0);
@@ -250,13 +260,15 @@ bool TemporalUpscaler::Active() const {
            (Gow3Settings::Get().upscaler == Gow3Settings::UpscalerFsr3 ||
             Gow3Settings::IsFsr4(Gow3Settings::Get().upscaler) ||
             Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa ||
-            Gow3Settings::Get().upscaler == Gow3Settings::UpscalerDlss) &&
+            Gow3Settings::Get().upscaler == Gow3Settings::UpscalerDlss ||
+            Gow3Settings::Get().upscaler == Gow3Settings::UpscalerXess) &&
            !Gow3Toggle::Disabled(1u << 24);
 }
 
 bool TemporalUpscaler::ReactiveOn() const {
     // FSR 4 takes no reactive mask: the opaque snapshot and the mask pass would be wasted.
-    return Gow3Settings::Get().reactive && !Gow3Toggle::Disabled(1u << 27) && !UseFsr4() && !UseDlss() &&
+    return Gow3Settings::Get().reactive && !Gow3Toggle::Disabled(1u << 27) && !UseFsr4() &&
+           !UseDlss() && !UseXess() &&
            Gow3Settings::Get().upscaler != Gow3Settings::UpscalerTaa;
 }
 
@@ -354,7 +366,10 @@ bool TemporalUpscaler::OnFrameStart() {
         fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
         if (Gow3Settings::IsFsr4(upscaler)) Gow3Settings::Get().fsr4_problem = nullptr;
     }
-    if (applied_upscaler != upscaler) fsr4_failed = false; // retry after a menu change
+    if (applied_upscaler != upscaler) {
+        fsr4_failed = false; // retry after a menu change
+        xess_failed = false;
+    }
     // Dynamic scene resolution scaling (live preset switching) works on all GPUs.
     // On GPUs without D32S8 blit support, UI depth is cleared instead of copied from scene.
     if (!scaled_session) {
@@ -424,7 +439,7 @@ void TemporalUpscaler::OnDispatch(u64 cs_hash) {
 
 bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
     // DLSS, like FSR 4, has its own context: no portable FSR 3 context is made.
-    const bool use_fsr4 = UseFsr4() || UseDlss();
+    const bool use_fsr4 = UseFsr4() || UseDlss() || UseXess();
     const bool use_taa = Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa;
     if (use_taa && (w != ow || h != oh)) {
         std::printf("TAA: remove GOW3_RENDER_RES to use native-resolution TAA\n");
@@ -1152,6 +1167,14 @@ void TemporalUpscaler::Run() {
             {input_color, input_color_view, color.info.pixel_format, vk::ImageAspectFlagBits::eColor, w, h},
             {input_depth, input_depth_view, depth_format, vk::ImageAspectFlagBits::eDepth, w, h}, w, h,
             ow, oh, frame_ms, true);
+    } else if (UseXess()) {
+        dispatched = RecordXess(
+            cmdbuf,
+            {input_color, input_color_view, color.info.pixel_format, vk::ImageAspectFlagBits::eColor, w, h},
+            {input_depth, input_depth_view, depth_format, vk::ImageAspectFlagBits::eDepth, w, h},
+            {vk::Image(output_image), *output_view, vk::Format::eR16G16B16A16Sfloat,
+             vk::ImageAspectFlagBits::eColor, ow, oh},
+            w, h, frame_ms, true);
     } else {
         FfxVkPortableUpscaleDispatchInfo info{};
         info.structSize = sizeof(info);
@@ -1707,8 +1730,10 @@ void TemporalUpscaler::RunScaled() {
     }
     last_frame = now;
 
-    // gow3: FSR 4 writes its HDR-format output, copied into the output-size UI image.
-    if (UseFsr4() || UseDlss() || Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa) {
+    // gow3: FSR 4 writes its HDR-format output, copied into the output-size UI image. XeSS
+    // requires the output to use the input format and writes the 8-bit UI image directly.
+    const bool xess = UseXess();
+    if (UseFsr4() || UseDlss() || xess || Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa) {
         barrier(vk::Image(output_image), vk::ImageAspectFlagBits::eColor,
                 vk::ImageLayout::eUndefined, all, vk::AccessFlagBits2::eNone,
                 vk::ImageLayout::eGeneral, all, rw);
@@ -1722,6 +1747,27 @@ void TemporalUpscaler::RunScaled() {
                              {depth_image, depth_view, depth_format, vk::ImageAspectFlagBits::eDepth,
                               source_width, source_height},
                              w, h, ow, oh, frame_ms, false);
+        } else if (xess) {
+            // XeSS requires the output to use the input format: the 8-bit LDR input writes the
+            // 8-bit UI image directly (the UI image has a storage-capable UNORM view).
+            const auto ldr_format = LdrFormat(color.info.pixel_format);
+            if (!ui_storage_view) {
+                ui_storage_view = Check(instance.GetDevice().createImageViewUnique({
+                    .image = vk::Image(ui_image),
+                    .viewType = vk::ImageViewType::e2D,
+                    .format = ldr_format,
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                }));
+            }
+            ok4 = RecordXess(
+                cmdbuf,
+                {color_image, color_view, ldr_format, vk::ImageAspectFlagBits::eColor,
+                 source_width, source_height},
+                {depth_image, depth_view, depth_format, vk::ImageAspectFlagBits::eDepth,
+                 source_width, source_height},
+                {vk::Image(ui_image), *ui_storage_view, ldr_format,
+                 vk::ImageAspectFlagBits::eColor, ow, oh},
+                w, h, frame_ms, false);
         } else {
             ok4 = RecordFsr4(cmdbuf, {color_image, color_view, source_width, source_height},
                             {depth_image, depth_view, source_width, source_height}, w, h, ow,
@@ -1729,59 +1775,71 @@ void TemporalUpscaler::RunScaled() {
         }
         if (ok4) {
             if (Gow3Settings::Get().upscaler != Gow3Settings::UpscalerTaa) {
-                ExtraSharpen(cmdbuf, vk::Image(output_image), false, ow, oh);
+                ExtraSharpen(cmdbuf, xess ? vk::Image(ui_image) : vk::Image(output_image), xess,
+                             ow, oh);
             }
-            vk::Image source = vk::Image(output_image);
-            vk::ImageLayout source_layout = vk::ImageLayout::eGeneral;
-            u32 sw = tw, sh = th;
-            if (taa && Gow3Settings::Get().fsr1 && tw < ow && th < oh) {
-                barrier(source, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral, all, rw,
-                        vk::ImageLayout::eShaderReadOnlyOptimal,
-                        vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderRead);
-                if (!fsr1_created) {
-                    fsr1_pass.Create(instance.GetDevice(), instance.GetAllocator(), 2);
-                    fsr1_created = true;
-                }
-                fsr1_pass.Render(cmdbuf, *output_view, {tw, th}, {ow, oh},
-                                 {.enable = true, .use_rcas = false}, false);
-                source = fsr1_pass.LastOutput();
-                source_layout = vk::ImageLayout::eTransferSrcOptimal;
-                sw = ow;
-                sh = oh;
-                barrier(source, vk::ImageAspectFlagBits::eColor,
-                        vk::ImageLayout::eShaderReadOnlyOptimal,
-                        vk::PipelineStageFlagBits2::eComputeShader,
-                        vk::AccessFlagBits2::eShaderStorageWrite, source_layout,
-                        vk::PipelineStageFlagBits2::eBlit, vk::AccessFlagBits2::eTransferRead);
-            } else {
-                barrier(source, vk::ImageAspectFlagBits::eColor,
+            if (xess) {
+                // XeSS wrote the UI image directly: publish its writes to the HUD draws.
+                barrier(vk::Image(ui_image), vk::ImageAspectFlagBits::eColor,
                         vk::ImageLayout::eGeneral, all, rw, vk::ImageLayout::eGeneral,
-                        vk::PipelineStageFlagBits2::eBlit, vk::AccessFlagBits2::eTransferRead);
+                        vk::PipelineStageFlagBits2::eColorAttachmentOutput, color_access);
+            } else {
+                vk::Image source = vk::Image(output_image);
+                vk::ImageLayout source_layout = vk::ImageLayout::eGeneral;
+                u32 sw = tw, sh = th;
+                if (taa && Gow3Settings::Get().fsr1 && tw < ow && th < oh) {
+                    barrier(source, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral, all,
+                            rw, vk::ImageLayout::eShaderReadOnlyOptimal,
+                            vk::PipelineStageFlagBits2::eComputeShader,
+                            vk::AccessFlagBits2::eShaderRead);
+                    if (!fsr1_created) {
+                        fsr1_pass.Create(instance.GetDevice(), instance.GetAllocator(), 2);
+                        fsr1_created = true;
+                    }
+                    fsr1_pass.Render(cmdbuf, *output_view, {tw, th}, {ow, oh},
+                                     {.enable = true, .use_rcas = false}, false);
+                    source = fsr1_pass.LastOutput();
+                    source_layout = vk::ImageLayout::eTransferSrcOptimal;
+                    sw = ow;
+                    sh = oh;
+                    barrier(source, vk::ImageAspectFlagBits::eColor,
+                            vk::ImageLayout::eShaderReadOnlyOptimal,
+                            vk::PipelineStageFlagBits2::eComputeShader,
+                            vk::AccessFlagBits2::eShaderStorageWrite, source_layout,
+                            vk::PipelineStageFlagBits2::eBlit, vk::AccessFlagBits2::eTransferRead);
+                } else {
+                    barrier(source, vk::ImageAspectFlagBits::eColor,
+                            vk::ImageLayout::eGeneral, all, rw, vk::ImageLayout::eGeneral,
+                            vk::PipelineStageFlagBits2::eBlit, vk::AccessFlagBits2::eTransferRead);
+                }
+                barrier(vk::Image(ui_image), vk::ImageAspectFlagBits::eColor,
+                        vk::ImageLayout::eGeneral, all, rw, vk::ImageLayout::eGeneral,
+                        vk::PipelineStageFlagBits2::eBlit, vk::AccessFlagBits2::eTransferWrite);
+                const vk::ImageBlit region{
+                    .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                    .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
+                                             vk::Offset3D{s32(sw), s32(sh), 1}},
+                    .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                    .dstOffsets = std::array{vk::Offset3D{0, 0, 0},
+                                             vk::Offset3D{s32(ow), s32(oh), 1}},
+                };
+                cmdbuf.blitImage(source, source_layout, vk::Image(ui_image),
+                                 vk::ImageLayout::eGeneral, region,
+                                 sw == ow && sh == oh ? vk::Filter::eNearest
+                                                      : vk::Filter::eLinear);
+                barrier(vk::Image(ui_image), vk::ImageAspectFlagBits::eColor,
+                        vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eBlit,
+                        vk::AccessFlagBits2::eTransferWrite, vk::ImageLayout::eGeneral,
+                        vk::PipelineStageFlagBits2::eColorAttachmentOutput, color_access);
             }
-            barrier(vk::Image(ui_image), vk::ImageAspectFlagBits::eColor,
-                    vk::ImageLayout::eGeneral, all, rw, vk::ImageLayout::eGeneral,
-                    vk::PipelineStageFlagBits2::eBlit, vk::AccessFlagBits2::eTransferWrite);
-            const vk::ImageBlit region{
-                .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-                .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
-                                         vk::Offset3D{s32(sw), s32(sh), 1}},
-                .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-                .dstOffsets = std::array{vk::Offset3D{0, 0, 0},
-                                         vk::Offset3D{s32(ow), s32(oh), 1}},
-            };
-            cmdbuf.blitImage(source, source_layout, vk::Image(ui_image), vk::ImageLayout::eGeneral,
-                             region, sw == ow && sh == oh ? vk::Filter::eNearest : vk::Filter::eLinear);
-            barrier(vk::Image(ui_image), vk::ImageAspectFlagBits::eColor,
-                    vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eBlit,
-                    vk::AccessFlagBits2::eTransferWrite, vk::ImageLayout::eGeneral,
-                    vk::PipelineStageFlagBits2::eColorAttachmentOutput, color_access);
             reset = false;
             dispatched_last_frame = true;
             if (const int dump = DumpFrame(); dump >= 0) {
                 DumpImages(instance, scheduler, cmdbuf, dump,
                            {{color_image, source_width, source_height, 4, "input", "rgba"},
                             {vk::Image(motion_image), w, h, 4, "motion", "rg16f"},
-                            {vk::Image(output_image), tw, th, 8, "output", "rgba16f"}});
+                            {xess ? vk::Image(ui_image) : vk::Image(output_image), tw, th,
+                             xess ? 4u : 8u, "output", xess ? "rgba" : "rgba16f"}});
                 DumpImages(instance, scheduler, cmdbuf, dump,
                            {{depth_image, source_width, source_height, 4, "depth", "f32",
                              vk::ImageAspectFlagBits::eDepth}});
@@ -2428,6 +2486,97 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
         std::printf("Upscaler: DLSS failed; falling back to FSR 3.1\n");
         Gow3Settings::Get().upscaler = Gow3Settings::UpscalerFsr3;
         dlss_failed = true; // EnsureResources creates the FSR 3 context next frame
+        reset = true;
+    }
+    return ok;
+}
+
+bool TemporalUpscaler::UseXess() const {
+    const Xess* xess = Xess::Get();
+    return Gow3Settings::Get().upscaler == Gow3Settings::UpscalerXess && xess && xess->Available() &&
+           !xess_failed;
+}
+
+bool TemporalUpscaler::RecordXess(vk::CommandBuffer cmdbuf, const Xess::Resource& color,
+                                  const Xess::Resource& depth, const Xess::Resource& output,
+                                  u32 w, u32 h, float frame_ms, bool hdr) {
+    (void)frame_ms;
+    Xess* xess = Xess::Get();
+    const Xess::FeatureDesc desc{w, h, output.width, output.height,
+                                 Xess::QualityForScale(float(output.width) / float(w)), hdr};
+    bool ok = true;
+    if (!xess->HasFeature(desc)) {
+        // The previous initialization may still be used by submitted work; `cmdbuf` stays open.
+        scheduler.WaitSubmitted();
+        ok = xess->CreateFeature(desc);
+        reset = true;
+    }
+    if (ok) {
+        // XeSS reads its inputs in SHADER_READ_ONLY_OPTIMAL and writes the output in GENERAL.
+        // The backend keeps images in GENERAL, so transition in and restore around the call.
+        const auto depth_aspect =
+            depth.format == vk::Format::eD32SfloatS8Uint ||
+                    depth.format == vk::Format::eD24UnormS8Uint ||
+                    depth.format == vk::Format::eD16UnormS8Uint
+                ? vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil
+                : vk::ImageAspectFlagBits::eDepth;
+        const auto transition = [&](vk::Image image, vk::ImageAspectFlags aspect,
+                                    vk::ImageLayout old_layout, vk::PipelineStageFlags2 src_stage,
+                                    vk::AccessFlags2 src_access, vk::ImageLayout new_layout,
+                                    vk::PipelineStageFlags2 dst_stage,
+                                    vk::AccessFlags2 dst_access) {
+            const vk::ImageMemoryBarrier2 barrier{
+                .srcStageMask = src_stage,
+                .srcAccessMask = src_access,
+                .dstStageMask = dst_stage,
+                .dstAccessMask = dst_access,
+                .oldLayout = old_layout,
+                .newLayout = new_layout,
+                .image = image,
+                .subresourceRange = {aspect, 0, 1, 0, 1},
+            };
+            cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
+        };
+        constexpr auto all = vk::PipelineStageFlagBits2::eAllCommands;
+        constexpr auto compute = vk::PipelineStageFlagBits2::eComputeShader;
+        constexpr auto rw = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite;
+        const Xess::Resource motion{vk::Image(motion_image), *motion_view, vk::Format::eR16G16Sfloat,
+                                    vk::ImageAspectFlagBits::eColor, w, h};
+        // Inputs: GENERAL -> SHADER_READ_ONLY_OPTIMAL before XeSS, and back afterwards so the
+        // backend's layout tracking (GENERAL) stays true.
+        transition(color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral, all, rw,
+                   vk::ImageLayout::eShaderReadOnlyOptimal, compute,
+                   vk::AccessFlagBits2::eShaderRead);
+        transition(depth.image, depth_aspect, vk::ImageLayout::eGeneral, all, rw,
+                   vk::ImageLayout::eShaderReadOnlyOptimal, compute,
+                   vk::AccessFlagBits2::eShaderRead);
+        transition(motion.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral, all, rw,
+                   vk::ImageLayout::eShaderReadOnlyOptimal, compute,
+                   vk::AccessFlagBits2::eShaderRead);
+        const float sign = Gow3Toggle::Disabled(1u << 26) ? -1.0f : 1.0f;
+        ok = xess->Evaluate(cmdbuf, {
+            .color = color,
+            .depth = depth,
+            .motion = motion,
+            .output = output,
+            .jitter_x = sign * jitter[0],
+            .jitter_y = sign * jitter[1],
+            .reset = reset,
+            .exposure = 1.0f,
+        });
+        transition(color.image, vk::ImageAspectFlagBits::eColor,
+                   vk::ImageLayout::eShaderReadOnlyOptimal, compute,
+                   vk::AccessFlagBits2::eShaderRead, vk::ImageLayout::eGeneral, all, rw);
+        transition(depth.image, depth_aspect, vk::ImageLayout::eShaderReadOnlyOptimal, compute,
+                   vk::AccessFlagBits2::eShaderRead, vk::ImageLayout::eGeneral, all, rw);
+        transition(motion.image, vk::ImageAspectFlagBits::eColor,
+                   vk::ImageLayout::eShaderReadOnlyOptimal, compute,
+                   vk::AccessFlagBits2::eShaderRead, vk::ImageLayout::eGeneral, all, rw);
+    }
+    if (!ok) {
+        std::printf("Upscaler: XeSS failed; falling back to FSR 3.1\n");
+        Gow3Settings::Get().upscaler = Gow3Settings::UpscalerFsr3;
+        xess_failed = true; // EnsureResources creates the FSR 3 context next frame
         reset = true;
     }
     return ok;

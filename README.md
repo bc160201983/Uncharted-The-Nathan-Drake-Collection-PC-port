@@ -67,11 +67,20 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
   preset (FSR 1 Performance at 1080p); integrated GPUs: FSR 1 **Ultra Performance**.
 
 - **Display:** windowed, borderless or exclusive fullscreen; resolution 540p, 720p, 900p, 1080p,
-  1440p, 1620p or 4K; aspect ratio 16:10, 16:9, 21:9, 32:9; **upscaling** FSR 1, FSR 3.1, FSR 4
-  or NVIDIA DLSS: the game draws below the resolution (Quality 1/1.5, Balanced 1/1.7, Performance
+  1440p, 1620p or 4K; aspect ratio 16:10, 16:9, 21:9, 32:9; **upscaling** FSR 1, FSR 3.1, FSR 4,
+  NVIDIA DLSS or Intel XeSS: the game draws below the resolution (Quality 1/1.5, Balanced 1/1.7, Performance
   1/2, Ultra Performance 1/3 of its width and height) and each frame is upscaled to it before the
-  HUD and menus, which stay sharp; FSR 3.1, FSR 4 and DLSS also at the resolution (Native AA,
-  DLAA); anti-aliasing TAA (with upscaling off or FSR 1); RCAS sharpening; FPS counter. Upscaling
+  HUD and menus, which stay sharp; FSR 3.1, FSR 4, DLSS and XeSS also at the resolution (Native
+  AA, DLAA); anti-aliasing TAA (with upscaling off or FSR 1); RCAS sharpening; FPS counter.
+  Intel XeSS uses an optional official `libxess.dll` beside the exe (2.x/3.x, not bundled);
+  several official versions can be installed as `libxess-<version>.dll` and selected in the
+  XeSS version picker in the launcher and in-game Image tab, each carrying its own XeSS model
+  (`tools/fetch_aa_files.sh xess` downloads an official SDK version with a pinned SHA-256).
+  XeSS is listed in the launcher and in-game pickers before the runtime is installed; without a
+  usable `libxess.dll` the log reports why and the game falls back to FSR 3.1 at start.
+  `GOW3_XESS=0` disables XeSS; `GOW3_XESS_DLL=<file>` overrides the selected DLL for a run.
+  XeSS Frame Generation and XeLL are DirectX 12-only in the public XeSS SDK and are therefore
+  not available in this Vulkan renderer. Upscaling
   saves GPU time only: where the CPU limits the frame rate (most PCs at 1080p and 1440p, Steam
   Deck) it changes little.
 - **Performance:** frame rate limit 30 / 40 / 45 / 50 / 55 / 60 / 75 / 90 / 100 / 120 (60 is the
@@ -208,6 +217,10 @@ tag `v0.1.1`; GitHub Actions then builds the package and publishes the release w
   NVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation.
 - AMD FSR 4: the v07 INT8 model as built by [Q2RTX](https://github.com/FireBurn/Q2RTX) from AMD's
   MIT-licensed FidelityFX SDK source.
+- Intel XeSS Super Resolution: optional runtime `libxess.dll` from Intel's XeSS SDK (headers
+  from SDK 3.0.2, MIT, in `gow3_pc/gpu/third_party/xess`); the port bundles no Intel runtime.
+  Intel, Intel Arc and XeSS are trademarks of Intel Corporation. XeSS Frame Generation and XeLL
+  are DirectX 12-only in the public SDK, so they are unavailable in this Vulkan renderer.
 - Third-party code: FSR (AMD), imgui, magic_enum, miniz, xbyak, LibAtrac9, FFmpeg, SDL3.
 - Licensed under the GNU GPL v2 or later (see `gow3_pc/LICENSE`). The Windows package carries
   `LICENSE.txt` and a `licenses` folder with the license of every bundled library
