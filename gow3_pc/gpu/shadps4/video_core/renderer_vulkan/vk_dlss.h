@@ -35,6 +35,8 @@ public:
     [[nodiscard]] bool Available() const;
     /// Why DLSS cannot run on this system (empty when it can, or before device creation).
     [[nodiscard]] std::string Problem() const;
+    /// Installed nvngx_dlss.dll is version 310.x (DLSS 4.5).
+    [[nodiscard]] bool IsDlss45() const;
 
     struct Resource {
         vk::Image image;

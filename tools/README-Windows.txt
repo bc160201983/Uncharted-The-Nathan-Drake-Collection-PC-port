@@ -19,13 +19,23 @@ How to play
    Low: 720p + FSR 1 at 60 FPS (weak GPUs). Medium: 1080p 60 (as on PS4).
    High: 1440p 60. Ultra: 4K at up to 120 FPS (fast GPUs; Uncharted 1
    draws at 1620p and upscales).
-   In game, Insert or LT + R3 opens the menu (display, anti-aliasing, frame rate, overlay,
+   In game, Insert or LT + R3 opens the menu (display, upscaling/anti-aliasing, frame rate, overlay,
    controls); both shortcuts can be changed in its Controls tab.
 5. Keyboard and mouse work out of the box (WASD move, mouse look, right mouse aim, left mouse
    fire, Space jump, Left Ctrl cover, F melee, R reload). Change them per game in the launcher's
    CONTROLS tab. Alt+Tab or Insert frees the mouse.
 
 Notes
+- Upscaling: the launcher and in-game Image tab have one Upscaling picker (Off, FSR 1,
+  FSR 3.1, FSR 4, FSR 4.1.1, DLSS), with the Quality preset directly below it. The
+  launcher writes its Quality preset to the runtime `preset` setting; the in-game Image tab
+  changes the scene render resolution live at frame boundaries and the GUI stays synced
+  with the launcher. FSR 1's preset applies at launch. A separate Anti-aliasing picker
+  (Off/TAA) is enabled only with Off/FSR 1. Temporal upscalers include their own
+  anti-aliasing (DLSS at Native AA quality is DLAA). AA sharpening and RCAS are off/0 while
+  DLSS 4.5 (nvngx_dlss.dll file version 310.x) is selected. FSR 4 needs its model files
+  (gow3_pc/fsr4_shaders) and FSR 4.1.1 its captured asset sets (gow3_pc/fsr4_411, captured
+  with tools/fsr4cap).
 - The first start of each game prepares files and compiles shaders: expect a slow first load
   and some stutter until the shader cache has filled.
 - Settings are kept per game. Saves and logs are kept in analysis\ next to the launcher.
@@ -66,7 +76,7 @@ Credits
 - DLAA uses NVIDIA DLSS technology (DLSS SDK 310.9.16). NVIDIA, RTX and DLSS are trademarks
   of NVIDIA Corporation.
   NVIDIA's license for nvngx_dlss.dll: licenses\nvidia-dlss\LICENSE.txt.
-- AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4) by AMD; the FSR 4 model as built by
+- AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4, FSR 4.1.1) by AMD; the FSR 4 model as built by
   Q2RTX from AMD's MIT-licensed source.
 - Uncharted's camera motion for anti-aliasing: after SuperMedo's Uncharted port.
 - Runtime from the gow3_pc project and the shadPS4 video core.

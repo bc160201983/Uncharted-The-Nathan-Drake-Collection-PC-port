@@ -243,6 +243,7 @@ int ParsePrompts(const std::string& value) {
 
 void Load() {
     auto& v = Get();
+    bool upscaler_configured = false;
     if (FILE* file = std::fopen(Path(), "r")) {
         char line[4096]; // the control maps are long lines
         while (std::fgets(line, sizeof(line), file)) {
@@ -252,13 +253,18 @@ void Load() {
             if (text.empty() || text[0] == '#' || eq == std::string::npos) {
                 continue;
             }
-            Set(v, text.substr(0, eq), text.substr(eq + 1));
+            const std::string key = text.substr(0, eq);
+            if (key == "upscaler") {
+                upscaler_configured = true;
+            }
+            Set(v, key, text.substr(eq + 1));
         }
         std::fclose(file);
         std::printf("Settings: %s\n", Path());
     }
     // Environment overrides (scripts, A/B tests).
-    if (const char* env = std::getenv("GOW3_UPSCALER")) {
+    if (const char* env = std::getenv("GOW3_UPSCALER"); env && env[0]) {
+        upscaler_configured = true;
         v.upscaler = UpscalerOff;
         for (int u = 0; u < UpscalerCount; ++u) {
             if (std::strcmp(env, UpscalerName(u)) == 0) v.upscaler = u;
@@ -284,6 +290,11 @@ void Load() {
             Set(v, key, value);
         }
     }
+    // Temporal upscalers include TAA-equivalent history and own AA: old configs that combined
+    // them with FSR 1/TAA are normalized to the single Upscaling + Anti-aliasing model.
+    if (upscaler_configured && IsTemporalUpscaler(v.upscaler.load())) {
+        v.fsr1 = false;
+    }
     v.startup_preset = v.preset;
     v.startup_upscaler = v.upscaler;
     v.startup_object_motion = v.object_motion;
@@ -306,23 +317,36 @@ bool GraphicsNeedRestart() {
            v.stale_readback != v.startup_stale_readback;
 }
 
-void ConfigureUpscalerSupport(bool fsr4, bool fsr411) {
+void ConfigureUpscalerSupport(bool fsr4, bool fsr411, const char* fsr4_reason,
+                              const char* fsr411_reason) {
     auto& v = Get();
     v.fsr4_supported = fsr4;
-    v.fsr411_supported = fsr4 && fsr411;
+    v.fsr411_supported = fsr411;
+    static std::string fsr4_kept, fsr411_kept;
+    fsr4_kept = fsr4_reason ? fsr4_reason : "";
+    fsr411_kept = fsr411_reason ? fsr411_reason : "";
     const int requested = v.upscaler;
-    if ((requested == UpscalerFsr4 && !v.fsr4_supported) ||
-        (requested == UpscalerFsr411 && !v.fsr411_supported)) {
-        v.fsr4_problem = "GPU does not support the selected FSR 4 shaders; using FSR 3.1";
+    const bool fsr4_missing = requested == UpscalerFsr4 && !v.fsr4_supported;
+    const bool fsr411_missing = requested == UpscalerFsr411 && !v.fsr411_supported;
+    if (fsr4_missing || fsr411_missing) {
+        static std::string problem;
+        const std::string& reason = fsr4_missing ? fsr4_kept : fsr411_kept;
+        problem = std::string{fsr4_missing ? "FSR 4" : "FSR 4.1.1"} +
+                  (reason.empty() ? " is not supported on this GPU; using FSR 3.1"
+                                  : " unavailable (" + reason + "); using FSR 3.1");
+        v.fsr4_problem = problem.c_str();
         std::printf("Upscaler: %s unsupported on this GPU; falling back to FSR 3.1 before the first frame\n",
                     UpscalerName(requested));
         v.upscaler = UpscalerFsr3;
+    } else {
+        v.fsr4_problem = nullptr;
     }
 }
 
-void ConfigureDlssSupport(bool available, const char* problem) {
+void ConfigureDlssSupport(bool available, const char* problem, bool dlss45) {
     auto& v = Get();
     v.dlss_supported = available;
+    v.dlss45 = dlss45;
     static std::string kept;
     kept = problem ? problem : "";
     v.dlss_problem = available || kept.empty() ? nullptr : kept.c_str();
@@ -331,6 +355,43 @@ void ConfigureDlssSupport(bool available, const char* problem) {
                     kept.empty() ? "gow3_dlss.dll or nvngx_dlss.dll missing" : kept.c_str());
         v.upscaler = UpscalerFsr3;
     }
+}
+
+void ApplyUpscaling(bool fsr1, int upscaler) {
+    auto& v = Get();
+    if (upscaler != UpscalerOff && upscaler != UpscalerTaa &&
+        !IsTemporalUpscaler(upscaler)) {
+        upscaler = UpscalerOff;
+    }
+    v.upscaler = upscaler;
+    v.fsr1 = fsr1 && (upscaler == UpscalerOff || upscaler == UpscalerTaa);
+}
+
+bool Dlss45Active() {
+    const auto& v = Get();
+    return v.dlss45.load() && v.upscaler.load() == UpscalerDlss;
+}
+
+bool SharpenActive() {
+    const auto& v = Get();
+    const int upscaler = v.upscaler.load();
+    // TAA, FSR 1 and Off have no AA sharpening (the menu/launcher disable it); the temporal
+    // upscalers do, except DLSS 4.5 whose model is already sharp.
+    const bool supported = upscaler == UpscalerFsr3 || IsFsr4(upscaler) ||
+                           upscaler == UpscalerDlss;
+    return v.sharpen.load() && supported && !Dlss45Active();
+}
+
+float EffectiveSharpness() {
+    return SharpenActive() ? Get().sharpness.load() : 0.0f;
+}
+
+bool RcasActive() {
+    return Get().rcas.load() && !Dlss45Active();
+}
+
+int EffectiveRcasStrength() {
+    return RcasActive() ? Get().rcas_strength.load() : 0;
 }
 
 bool FixedRenderSession() {

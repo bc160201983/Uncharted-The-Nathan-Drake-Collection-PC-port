@@ -18,6 +18,34 @@
 
 int main() {
     using namespace Vulkan;
+    // Live host-scene ratios: the shader maps reduced framebuffer coordinates back to the
+    // native output space. Check the fixed-point encoding stays sub-pixel for all presets and
+    // common native resolutions (16:9, 16:10, ultrawide, 4K).
+    for (const SceneResolution::Size base : {SceneResolution::Size{1920, 1080},
+                                             SceneResolution::Size{1920, 1200},
+                                             SceneResolution::Size{2560, 1440},
+                                             SceneResolution::Size{3440, 1440},
+                                             SceneResolution::Size{3840, 2160}}) {
+        for (int preset = 0; preset < 5; ++preset) {
+            const auto proxy = SceneResolution::ForPreset(preset, base);
+            const u32 packed = SceneResolution::PackScale(proxy, base);
+            if (preset == 0) {
+                assert(packed == 0);
+                continue;
+            }
+            const double ratio_x = double(packed & 0xffff) / 65536.0;
+            const double ratio_y = double(packed >> 16) / 65536.0;
+            // proxy_native_coordinate = framebuffer_coordinate * 65536 / ratio
+            assert(std::abs(double(proxy.width) * 65536.0 / double(packed & 0xffff) -
+                            double(base.width)) < 0.25);
+            assert(std::abs(double(proxy.height) * 65536.0 / double(packed >> 16) -
+                            double(base.height)) < 0.25);
+            assert(ratio_x > 0.0 && ratio_x <= 1.0 && ratio_y > 0.0 && ratio_y <= 1.0);
+        }
+    }
+    assert((SceneResolution::ForPreset(1, {1920, 1200}) == SceneResolution::Size{1280, 800}));
+    assert((SceneResolution::ForPreset(3, {2560, 1440}) == SceneResolution::Size{1280, 720}));
+    assert((SceneResolution::ForPreset(4, {2560, 1440}) == SceneResolution::Size{854, 480}));
     Instance instance(0, false);
     // Calls emitted by this executable use a local dispatcher. libgow3gpu.so initializes
     // its own default dispatcher while constructing Instance.

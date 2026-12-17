@@ -67,11 +67,14 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
   preset (FSR 1 Performance at 1080p); integrated GPUs: FSR 1 **Ultra Performance**.
 
 - **Display:** windowed, borderless or exclusive fullscreen; resolution 540p, 720p, 900p, 1080p,
-  1440p, 1620p or 4K; aspect ratio 16:10, 16:9, 21:9, 32:9; **upscaling** FSR 1, FSR 3.1, FSR 4
-  or NVIDIA DLSS: the game draws below the resolution (Quality 1/1.5, Balanced 1/1.7, Performance
-  1/2, Ultra Performance 1/3 of its width and height) and each frame is upscaled to it before the
-  HUD and menus, which stay sharp; FSR 3.1, FSR 4 and DLSS also at the resolution (Native AA,
-  DLAA); anti-aliasing TAA (with upscaling off or FSR 1); RCAS sharpening; FPS counter. Upscaling
+  1440p, 1620p or 4K; aspect ratio 16:10, 16:9, 21:9, 32:9; **Upscaling** picker with Off, FSR 1,
+  FSR 3.1, FSR 4, FSR 4.1.1 or NVIDIA DLSS and the quality preset directly below it: the game
+  draws below the resolution (Quality 1/1.5, Balanced 1/1.7, Performance 1/2, Ultra Performance 1/3
+  of its width and height) and each frame is upscaled to it before the HUD and menus, which stay
+  sharp; FSR 3.1, FSR 4, FSR 4.1.1 and DLSS also at the resolution (Native AA; DLSS at Native AA
+  is DLAA). A separate **Anti-aliasing** picker (Off/TAA) is available only with Off/FSR 1: TAA
+  works with FSR 1, while temporal upscalers include their own anti-aliasing. Sharpening: AA
+  sharpening and RCAS (both off/0 while DLSS 4.5 is selected); FPS counter. Upscaling
   saves GPU time only: where the CPU limits the frame rate (most PCs at 1080p and 1440p, Steam
   Deck) it changes little.
 - **Performance:** frame rate limit 30 / 40 / 45 / 50 / 55 / 60 / 75 / 90 / 100 / 120 (60 is the
@@ -90,7 +93,7 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
 - Log and save folders, desktop shortcut, shader cache reset, game folder selection, links to the
   author's [YouTube](https://www.youtube.com/@BilalReloaded/videos) and GitHub.
 
-**In game:** `Insert` or `LT + R3` opens the menu (display, anti-aliasing, draw distance, frame rate,
+**In game:** `Insert` or `LT + R3` opens the menu (display, upscaling/anti-aliasing, draw distance, frame rate,
 overlay, controls). Both shortcuts can be changed in its Controls tab (any key; any one or two
 controller buttons).
 

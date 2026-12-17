@@ -33,6 +33,13 @@ bool Fsr4Upscaler::AssetsPresent() {
     return bool(file);
 }
 
+bool Fsr4Upscaler::Fsr411AssetsPresent() {
+    const char* dir = std::getenv("GOW3_FSR411_DIR");
+    const std::string base = dir && dir[0] ? dir : "fsr4_411";
+    std::ifstream file(base + "/t1080_m0/initializer.bin", std::ios::binary);
+    return bool(file);
+}
+
 namespace {
 
 bool ReadFile(const std::string& path, std::vector<u8>& data) {

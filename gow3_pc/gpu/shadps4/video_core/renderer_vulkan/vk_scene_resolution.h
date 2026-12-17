@@ -23,13 +23,16 @@ public:
     using Lookup = std::function<VideoCore::Image*(VideoCore::ImageId, u64)>;
     SceneTargets(const Instance&, Scheduler&, Runtime&, Lookup);
     ~SceneTargets();
-    bool SetSize(SceneResolution::Size);
+    /// Reduced scene size and the guest's native (output) scene size. The native size is the
+    /// reference for eligible images, proxy scaling and the shader coordinate mapping.
+    bool SetSize(SceneResolution::Size, SceneResolution::Size base = {});
     SceneResolution::Size Size() const { return size; }
-    bool Reduced() const { return size != SceneResolution::Size{}; }
-    /// A reduced proxy can stand in for the image: a 1920x1080 scene target or, scaled by
-    /// the same factor, a half-resolution (960x540) one (toggle SceneHalfRes).
+    SceneResolution::Size Base() const { return base; }
+    bool Reduced() const { return size != base; }
+    /// A reduced proxy can stand in for the image: a native-size scene target or, scaled by
+    /// the same factor, a half-resolution (base / 2) one (toggle SceneHalfRes).
     bool Eligible(const VideoCore::Image&) const;
-    /// Eligible at the full scene size (1920x1080): the upscaler's inputs, the scene start.
+    /// Eligible at the full scene size (base): the upscaler's inputs, the scene start.
     bool EligibleScene(const VideoCore::Image&) const;
     /// The proxy size of an eligible image: the scene size divided like the native size.
     SceneResolution::Size ProxySize(const VideoCore::Image&, u32 level = 0) const;
@@ -88,6 +91,7 @@ private:
     bool ShaderResampled(const VideoCore::Image&) const;
     void Resample(vk::Image src, vk::Image dst, const VideoCore::Image& original,
                   vk::Extent2D dst_size);
+    u32 SizeDivisor(const VideoCore::ImageInfo&) const;
     vk::Pipeline ResamplePipeline(vk::Format, bool stencil);
     void CreateResampleResources();
     void Transition(Entry&, vk::ImageAspectFlags, vk::ImageLayout,
@@ -96,7 +100,8 @@ private:
     Scheduler& scheduler;
     Runtime& runtime;
     Lookup lookup;
-    SceneResolution::Size size;
+    SceneResolution::Size size{1920, 1080};
+    SceneResolution::Size base{1920, 1080};
     std::unordered_map<u64, std::unique_ptr<Entry>> entries; ///< by Key(uid, level)
     std::unordered_set<u64> tracked; ///< uids with proxies
     bool copying = false;

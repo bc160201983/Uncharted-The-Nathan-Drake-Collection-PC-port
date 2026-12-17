@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <string>
 #include "gow3_settings.h"
 
 int main() {
@@ -36,17 +37,23 @@ int main() {
                 s.fsr4_problem = nullptr;
                 Load();
                 assert(s.upscaler == requested);
-                ConfigureUpscalerSupport(fsr4, fsr411);
+                ConfigureUpscalerSupport(fsr4, fsr411, "no model files", "no captured assets");
                 const bool unsupported = (requested == UpscalerFsr4 && !fsr4) ||
-                    (requested == UpscalerFsr411 && !(fsr4 && fsr411));
+                    (requested == UpscalerFsr411 && !fsr411);
                 assert(s.upscaler == (unsupported ? UpscalerFsr3 : requested));
                 assert(s.fsr4_supported == fsr4);
-                assert(s.fsr411_supported == (fsr4 && fsr411));
+                assert(s.fsr411_supported == fsr411);
                 assert(bool(s.fsr4_problem.load()) == unsupported);
+                if (requested == UpscalerFsr4 && !fsr4) {
+                    assert(std::string(s.fsr4_problem.load()).find("no model files") != std::string::npos);
+                }
+                if (requested == UpscalerFsr411 && !fsr411) {
+                    assert(std::string(s.fsr4_problem.load()).find("no captured assets") != std::string::npos);
+                }
                 assert(s.preset == Performance && s.output_res == 2);
                 // Startup patch settings still describe the already applied guest patches.
                 assert(s.startup_upscaler == requested);
-                ConfigureUpscalerSupport(fsr4, fsr411);
+                ConfigureUpscalerSupport(fsr4, fsr411, "no model files", "no captured assets");
                 assert(s.upscaler == (unsupported ? UpscalerFsr3 : requested));
             }
         }
