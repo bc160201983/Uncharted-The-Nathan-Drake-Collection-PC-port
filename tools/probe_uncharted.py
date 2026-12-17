@@ -1789,6 +1789,10 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
         fsr4 = ROOT / "gow3_pc/fsr4_shaders"
         if fsr4.is_dir():
             env.setdefault("GOW3_FSR4_DIR", str(fsr4))
+        # FSR 4.1.1 replay asset sets (gow3_pc/fsr4_411, tools/fsr4cap) when captured.
+        fsr4_411 = ROOT / "gow3_pc/fsr4_411"
+        if fsr4_411.is_dir():
+            env.setdefault("GOW3_FSR411_DIR", str(fsr4_411))
         # The renderer's own default is FSR 3; here it starts off until it is picked.
         config = Path(env["GOW3_CONFIG"])
         if ini_value(config, "upscaler", None) is None:

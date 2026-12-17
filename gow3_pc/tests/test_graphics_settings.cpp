@@ -94,6 +94,40 @@ int main() {
     const std::string cheats = Read(path);
     assert(cheats.find("cheat_double_jumps=1\n") != std::string::npos);
     assert(cheats.find("cheat_very_hard=1\n") != std::string::npos);
+    // Temporal upscalers are TAA-equivalent: a stale fsr1=1 is cleared on load.
+    {
+        std::ofstream out(path);
+        out << "upscaler=fsr3\nfsr1=1\ntaa=1\n";
+    }
+    SetTestEnv("GOW3_UPSCALER", "");
+    SetTestEnv("GOW3_FSR1", "");
+    Gow3Settings::Load();
+    assert(v.upscaler == Gow3Settings::UpscalerFsr3 && !v.fsr1);
+    // DLSS 4.5 (file version 310.x): AA sharpening and RCAS are effectively off/0 while DLSS
+    // is selected, and stored preferences return for other upscalers.
+    assert(Gow3Settings::IsDlss45Version(310) && !Gow3Settings::IsDlss45Version(3));
+    v.upscaler = Gow3Settings::UpscalerDlss;
+    v.sharpen = true;
+    v.sharpness = 0.3f;
+    v.rcas = true;
+    v.rcas_strength = 75;
+    Gow3Settings::ConfigureDlssSupport(true, nullptr, true);
+    assert(Gow3Settings::Dlss45Active());
+    assert(!Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.0f);
+    assert(!Gow3Settings::RcasActive() && Gow3Settings::EffectiveRcasStrength() == 0);
+    v.upscaler = Gow3Settings::UpscalerFsr4;
+    assert(!Gow3Settings::Dlss45Active());
+    assert(Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.3f);
+    assert(Gow3Settings::RcasActive() && Gow3Settings::EffectiveRcasStrength() == 75);
+    v.upscaler = Gow3Settings::UpscalerDlss;
+    Gow3Settings::ConfigureDlssSupport(true, nullptr, false);
+    assert(!Gow3Settings::Dlss45Active());
+    assert(Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.3f);
+    assert(Gow3Settings::RcasActive() && Gow3Settings::EffectiveRcasStrength() == 75);
+    v.sharpen = false;
+    v.rcas = false;
+    assert(!Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.0f);
+    assert(!Gow3Settings::RcasActive() && Gow3Settings::EffectiveRcasStrength() == 0);
     std::remove(path);
     std::puts("PASS: graphics settings");
 }

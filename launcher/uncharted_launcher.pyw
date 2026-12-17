@@ -32,6 +32,7 @@ try:  # launcher/net_lan.py: Uncharted 2 games hosted on this network (Multiplay
 except ImportError:
     net_lan = None
 import updater  # launcher/updater.py: updates from the GitHub releases
+import display_options as display  # launcher/display_options.py: unified Upscaling/TAA/sharpening rules
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "launcher" / "assets"
@@ -232,7 +233,7 @@ FPS_LIMITS = [(30, "30"), (40, "40"), (45, "45"), (50, "50"), (55, "55"), (60, "
 INI_DEFAULTS = {
     "display_mode": "windowed", "vsync": "1", "fps_limit": "60", "frames_queued": "1",
     "async_shaders": "1", "fsr1": "0", "rcas": "1", "rcas_strength": "75", "show_fps": "1",
-    "upscaler": "off",
+    "upscaler": "off", "sharpen": "1", "sharpness": "0.30",
     # The performance counter (Display tab): the items on its line, its corner, layout, text size
     # and background opacity. The runtime's defaults; the in-game Overlay tab writes them too.
     # Items as the runtime starts (DefaultItems: FPS, frame time, upscaler) until the game has
@@ -876,31 +877,26 @@ HUD_WIDE_AREAS = [("screen", "Screen edges"), ("21:9", "21:9"), ("32:9", "32:9")
 HUD_MODES = [("16:9", "16:9"), ("wide", "Wide"), ("stretch", "Stretched")]
 ASPECT_WIDTHS = {"16:10": 16 / 10, "16:9": 16 / 9, "21:9": 64 / 27, "32:9": 32 / 9}
 # Upscaling: the resolution chosen is the output; the game draws at it divided by the quality's
-# scale and the upscaler brings each frame up to it before the HUD is drawn. FSR 1 is spatial (the
-# frame alone; the "fsr1" setting); FSR 3.1, FSR 4 and DLSS are temporal (the runtime's "upscaler"
-# setting, also the in-game menu's): they smooth edges themselves, at the resolution too (Native
-# AA, DLAA). TAA, the other "upscaler" value, is the anti-aliasing with Off and FSR 1.
+# scale and the upscaler brings each frame up to it before the HUD is drawn. The Upscaling picker
+# lists Off, FSR 1 (spatial) and the temporal upscalers FSR 3.1/4/4.1.1/DLSS (the runtime's
+# "upscaler" setting; DLSS at Native AA quality is DLAA). Anti-aliasing is a separate Off/TAA
+# picker, enabled only with Off/FSR 1: temporal upscalers include TAA/anti-aliasing themselves.
 UPSCALE_PRESETS = [("off", "Native AA"), ("quality", "Quality"), ("balanced", "Balanced"),
                    ("performance", "Performance"), ("ultra", "Ultra Performance")]
 UPSCALE_SCALES = {"quality": 1.5, "balanced": 1.7, "performance": 2.0, "ultra": 3.0}
 TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr411", "dlss")
+AA_SHARPNESS_CHOICES = [("0.00", "0%"), ("0.10", "10%"), ("0.25", "25%"), ("0.30", "30%"),
+                        ("0.50", "50%"), ("0.75", "75%"), ("1.00", "100%")]
 
 
 def upscaling_choice(ini):
-    """The upscaler a game's settings file holds: a temporal one, else FSR 1, else "off"."""
-    upscaler = ini.get("upscaler", INI_DEFAULTS["upscaler"])
-    if upscaler in TEMPORAL_UPSCALERS:
-        return upscaler
-    return "fsr1" if ini.get("fsr1", "0") == "1" else "off"
+    """The unified Upscaling picker value (TAA is a separate Off/TAA picker)."""
+    return display.unified_choice(ini)
 
 
-def anti_aliasing_choice(ini, settings):
-    """TAA or off: the runtime's setting with Off and FSR 1; kept in the game's launcher settings
-    while a temporal upscaler (which smooths edges itself) takes the runtime's setting."""
-    upscaler = ini.get("upscaler", INI_DEFAULTS["upscaler"])
-    if upscaler in ("off", "taa"):
-        return upscaler
-    return "taa" if settings.get("aa") == "taa" else "off"
+def anti_aliasing_choice(ini, settings=None):
+    """Off or TAA; forced Off while a temporal upscaler is selected."""
+    return display.anti_aliasing_choice(ini)
 
 
 def game_sizes(settings, upscaling):
@@ -909,7 +905,7 @@ def game_sizes(settings, upscaling):
     heights in steps of 4 (the tile grid)."""
     output = aspect_resolution(settings["resolution"], settings.get("aspect", "16:9"))
     scale = UPSCALE_SCALES.get(settings.get("upscale", "off"))
-    if not scale or (upscaling not in TEMPORAL_UPSCALERS and upscaling != "fsr1"):
+    if not scale or not display.upscaling_active(upscaling):
         return output, None
     width, height = (int(v) for v in output.split("x"))
     render = f"{max(16, round(width / scale / 16) * 16)}x{max(4, round(height / scale / 4) * 4)}"
@@ -991,15 +987,13 @@ PRESET_ORDER = ("igpu", "low", "medium", "high", "ultra")
 
 
 def upscaling_options():
-    """FSR 1 and FSR 3.1 always; FSR 4 when its model files are installed, DLSS when its files are
-    beside Uncharted.exe."""
-    options = [("off", "Off"), ("fsr1", "FSR 1"), ("fsr3", "FSR 3.1")]
-    if (ROOT / "gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv").is_file():
-        options.append(("fsr4", "FSR 4"))
-    out = ROOT / "gow3_pc/out"
-    if (out / "gow3_dlss.dll").is_file() and (out / "nvngx_dlss.dll").is_file():
-        options.append(("dlss", "DLSS"))
-    return options
+    """Off, FSR 1 and FSR 3.1 always; FSR 4/4.1.1 when their model/assets are installed, DLSS
+    when its files are beside Uncharted.exe."""
+    return display.upscaling_options(ROOT)
+
+
+def upscaling_availability_note():
+    return display.upscaling_availability_note(ROOT)
 
 
 def preset_values(name):
@@ -1371,7 +1365,8 @@ class Toggle(tk.Canvas):
         w, h = int(46 * scale), int(24 * scale)
         super().__init__(parent, width=w, height=h, bg=parent["bg"], highlightthickness=0, cursor="hand2")
         self.w, self.h, self.value, self.command = w, h, bool(value), command
-        self.bind("<Button-1>", lambda e: self.set(not self.value, notify=True))
+        self.enabled = True
+        self.bind("<Button-1>", lambda e: self.enabled and self.set(not self.value, notify=True))
         self.draw()
 
     def set(self, value, notify=False):
@@ -1380,10 +1375,15 @@ class Toggle(tk.Canvas):
         if notify:
             self.command(self.value)
 
+    def set_enabled(self, enabled):
+        self.enabled = bool(enabled)
+        self.configure(cursor="hand2" if self.enabled else "arrow")
+        self.draw()
+
     def draw(self):
         self.delete("all")
         pad = max(1, int(2 * self.s))
-        track = GOLD if self.value else LINE
+        track = GOLD if (self.value and self.enabled) else LINE
         round_rect(self, 1, 1, self.w - 1, self.h - 1, self.h // 2, fill=track, outline=track)
         d = self.h - 2 * pad - 2
         x = self.w - pad - d - 1 if self.value else pad + 1
@@ -1566,6 +1566,10 @@ class Launcher:
         for key in GAME_KEYS:
             if not controls_from_ini(read_ini(key), self.config["games"][key]):
                 write_ini(key, controls_to_ini(self.config["games"][key]))
+            # The unified Upscaling/Anti-aliasing pickers own TAA/FSR 1 state in the ini; the
+            # old per-game "aa" preference is cleared so temporal upscalers never inherit TAA.
+            if self.config["games"][key].get("aa") not in (None, "off"):
+                self.config["games"][key]["aa"] = "off"
         self.reload_ini()
         self.process = None
         self.output = queue.Queue()
@@ -1819,6 +1823,14 @@ class Launcher:
     def reload_ini(self):
         """The selected game's settings from its file (the in-game menu writes it too)."""
         self.ini = read_ini(self.config["game"])
+        fixes = display.normalize_upscaling(self.ini)
+        if fixes:
+            write_ini(self.config["game"], fixes)
+            self.ini.update(fixes)
+        settings = self.game_settings()
+        if display.anti_aliasing_locked(self.ini) and settings.get("aa") != "off":
+            settings["aa"] = "off"
+            write_config(self.config)
         self.ini_seen = ini_mtime(self.config["game"])
         if controls_from_ini(self.ini, self.game_settings()):
             write_config(self.config)
@@ -2050,12 +2062,17 @@ class Launcher:
         row.pack(side="top", fill="x", pady=(0, self.px(10)))
         text = tk.Frame(row, bg=BG)
         text.pack(side="left", fill="x", expand=True)
-        tk.Label(text, text=title, font=self.f_body_bold, bg=BG, fg=TEXT, anchor="w").pack(side="top", fill="x")
+        title_label = tk.Label(text, text=title, font=self.f_body_bold, bg=BG, fg=TEXT, anchor="w")
+        title_label.pack(side="top", fill="x")
+        hint_label = None
         if hint:
-            tk.Label(text, text=hint, font=self.f_small, bg=BG, fg=MUTED, anchor="w", justify="left",
-                     wraplength=self.px(560)).pack(side="top", fill="x")
+            hint_label = tk.Label(text, text=hint, font=self.f_small, bg=BG, fg=MUTED, anchor="w",
+                                  justify="left", wraplength=self.px(560))
+            hint_label.pack(side="top", fill="x")
         control = control_factory(row)
         control.pack(side="right", padx=(self.px(20), 0))
+        control.title_label = title_label
+        control.hint_label = hint_label
         return control
 
     def ini_toggle(self, page, key, title, hint):
@@ -2224,10 +2241,12 @@ class Launcher:
             page, "Upscaling",
             "More FPS: the game draws below the resolution and each frame is upscaled to it; the HUD and "
             "menus stay sharp at the resolution. FSR 1 is the lightest and works on any card; FSR 3.1, "
-            "FSR 4 and DLSS (NVIDIA RTX cards) also use the previous frames: more detail, and they smooth "
-            "edges themselves. Also in the in-game menu.", upscaling)
+            "FSR 4, FSR 4.1.1 and DLSS (NVIDIA RTX cards) use the previous frames: more detail, and they "
+            "include TAA/anti-aliasing themselves. Also in the in-game menu.", upscaling)
+        self.upscaling_hint_base = (self.widgets["upscaling"].hint_label.cget("text")
+                                    if getattr(self.widgets["upscaling"], "hint_label", None) is not None else "")
 
-        # Shown with an upscaler only (refresh_upscale), right under it.
+        # Directly below Upscaling, shown with an upscaler only (refresh_upscale).
         def upscale(parent):
             box = tk.Frame(parent, bg=BG)
             self.widgets["upscale"] = Segmented(
@@ -2237,20 +2256,20 @@ class Launcher:
             self.upscale_note = tk.Label(box, text="", font=self.f_small, bg=BG, fg=GOLD, anchor="e")
             self.upscale_note.pack(side="top", anchor="e", pady=(self.px(4), 0))
             return box
-        self.upscale_row = self.row(
-            page, "Upscaling quality",
+        self.upscale_control = self.row(
+            page, "Quality preset",
             "How much below the resolution the game draws: Quality 1/1.5, Balanced 1/1.7, Performance 1/2, "
             "Ultra Performance 1/3 of its width and height. Native AA (DLAA with DLSS) draws at the "
-            "resolution and only smooths edges.", upscale).master
+            "resolution and only smooths edges.", upscale)
+        self.upscale_row = self.upscale_control.master
 
         def anti_aliasing(parent):
-            return Segmented(parent, [("off", "Off"), ("taa", "TAA")],
-                             anti_aliasing_choice(self.ini, self.game_settings()), self.change_anti_aliasing,
-                             self.f_small)
-        self.widgets["aa"] = self.row(
+            return Segmented(parent, display.ANTI_ALIASING_LABELS,
+                             anti_aliasing_choice(self.ini), self.change_anti_aliasing, self.f_small)
+        self.aa_control = self.row(
             page, "Anti-aliasing",
-            "Smooths jagged, shimmering edges, with upscaling Off or FSR 1. FSR 3.1, FSR 4 and DLSS do "
-            "it themselves.", anti_aliasing)
+            "Off or TAA. TAA works with Off and FSR 1; temporal upscalers include their own "
+            "anti-aliasing.", anti_aliasing)
         self.refresh_render_size()
         self.ini_choice(page, "display_mode", "Display mode",
                         "A normal window, a borderless window (quick Alt+Tab) or fullscreen.",
@@ -2258,16 +2277,39 @@ class Launcher:
         self.ini_toggle(page, "vsync", "VSync", "Stops tearing (a line across the picture when the camera turns). "
                                                "Recommended on.")
 
+        # Anti-aliasing sharpening and RCAS next to each other.
+        def aa_sharpen(parent):
+            self.aa_sharpen_toggle = Toggle(parent, self.s, self.ini.get("sharpen", "1") == "1",
+                                            self.change_aa_sharpen)
+            return self.aa_sharpen_toggle
+        self.aa_sharpen_control = self.row(
+            page, "Anti-aliasing sharpening",
+            "Sharpens the anti-aliased image (FSR and DLSS; TAA has none).", aa_sharpen)
+
+        def aa_sharpness(parent):
+            value = f"{float(self.ini.get('sharpness', '0.30')):.2f}"
+            self.aa_sharpness_widget = Segmented(parent, AA_SHARPNESS_CHOICES, value,
+                                                 self.change_aa_sharpness, self.f_small)
+            return self.aa_sharpness_widget
+        self.aa_sharpness_control = self.row(
+            page, "Anti-aliasing sharpness",
+            "How strong the anti-aliasing sharpening is (30% by default).", aa_sharpness)
+
         def sharpening(parent):
             value = self.ini.get("rcas_strength", "75") if self.ini.get("rcas", "1") == "1" else "off"
-            return Segmented(parent, [("off", "Off"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%")],
-                             value, self.change_sharpening, self.f_small)
-        self.widgets["sharpening"] = self.row(page, "Sharpening", "Makes the final picture crisper (AMD FidelityFX RCAS).",
-                                              sharpening)
+            self.rcas_widget = Segmented(
+                parent, [("off", "Off"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%")],
+                value, self.change_sharpening, self.f_small)
+            return self.rcas_widget
+        self.rcas_control = self.row(
+            page, "Sharpening (RCAS)",
+            "Makes the final picture crisper (AMD FidelityFX RCAS). Not applied with DLSS 4.5.",
+            sharpening)
         self.ini_toggle(page, "show_fps", "Show performance counter",
                         "FPS, temperatures and memory in a corner of the screen. Insert, then the Overlay "
                         "tab, changes it in the game too.")
         self.overlay_panel(page)
+        self.sync_sharpening()
         return page
 
     # The performance counter's items: the ini key and the label on its pill.
@@ -2312,6 +2354,15 @@ class Launcher:
                         "How dark the counter's box is. None leaves the text on the picture.",
                         [("0", "None"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%")])
 
+    def change_aa_sharpen(self, value):
+        if self.dlss_is_45() and display.unified_choice(self.ini) == "dlss":
+            self.sync_sharpening()
+            return
+        self.change("sharpen", "1" if value else "0")
+
+    def change_aa_sharpness(self, value):
+        self.change("sharpness", value)
+
     def change_sharpening(self, value):
         if value == "off":
             self.change("rcas", "0")
@@ -2320,10 +2371,50 @@ class Launcher:
             self.change("rcas_strength", value)
             self.change("rcas", "1")
 
+    def dlss_version(self):
+        """Installed nvngx_dlss.dll version from the runtime directory, or None."""
+        return display.installed_dlss_version(ROOT)
+
+    def dlss_is_45(self):
+        return display.is_dlss45(self.dlss_version())
+
     def sync_sharpening(self):
-        widget = self.widgets.get("sharpening")
-        if widget:
-            widget.set(self.ini.get("rcas_strength", "75") if self.ini.get("rcas", "1") == "1" else "off")
+        """Show effective AA sharpening and RCAS (off/0 for DLSS 4.5), updating hints."""
+        if not hasattr(self, "aa_sharpen_toggle"):
+            return
+        choice = upscaling_choice(self.ini)
+        dlss45 = choice == "dlss" and self.dlss_is_45()
+        aa_active = choice in ("fsr3", "fsr4", "fsr411", "dlss")
+        stored_sharpen = self.ini.get("sharpen", "1") == "1"
+        sharpen_on, sharpen_value = display.aa_sharpen_effective(
+            stored_sharpen, self.ini.get("sharpness", "0.30"), choice, dlss45)
+        self.aa_sharpen_toggle.set(sharpen_on)
+        self.aa_sharpen_toggle.set_enabled(aa_active and not dlss45)
+        self.aa_sharpness_widget.set(f"{sharpen_value:.2f}")
+        self.aa_sharpness_widget.set_enabled(aa_active and not dlss45 and sharpen_on)
+        if hasattr(self.aa_sharpen_control, "hint_label") and self.aa_sharpen_control.hint_label is not None:
+            self.aa_sharpen_control.hint_label.config(
+                text=("Off for DLSS 4.5: sharpness is 0%." if dlss45 else
+                      "Sharpens the anti-aliased image (FSR and DLSS; TAA has none)." if aa_active else
+                      "Available with FSR 3.1, FSR 4, FSR 4.1.1 and DLSS."))
+        if hasattr(self.aa_sharpness_control, "hint_label") and self.aa_sharpness_control.hint_label is not None:
+            self.aa_sharpness_control.hint_label.config(
+                text=("DLSS 4.5: sharpness is fixed at 0%." if dlss45 else
+                      "How strong the anti-aliasing sharpening is (30% by default)."))
+        stored_rcas = self.ini.get("rcas", "1") == "1"
+        rcas_on, rcas_strength = display.rcas_effective(
+            stored_rcas, self.ini.get("rcas_strength", "75"), choice, dlss45)
+        rcas_value = "off" if not rcas_on else str(rcas_strength)
+        if rcas_value not in ("off", "25", "50", "75", "100"):
+            # Keep a slider value set in-game (0-100%) represented if it is not one of the presets.
+            rcas_value = "100" if rcas_strength >= 100 else "75" if rcas_strength >= 75 else \
+                "50" if rcas_strength >= 50 else "25"
+        self.rcas_widget.set(rcas_value)
+        self.rcas_widget.set_enabled(not dlss45)
+        if hasattr(self.rcas_control, "hint_label") and self.rcas_control.hint_label is not None:
+            self.rcas_control.hint_label.config(
+                text=("Not applied with DLSS 4.5 (off / 0%)." if dlss45 else
+                      "Makes the final picture crisper (AMD FidelityFX RCAS)."))
 
     def page_performance(self):
         page = self.page()
@@ -3261,23 +3352,43 @@ class Launcher:
             self.update_fps_note()
         if key in ("upscaler", "fsr1"):
             self.refresh_render_size()
+        self.sync_sharpening()
 
     def change_upscaling(self, value):
-        """An upscaler: a temporal one takes the runtime's anti-aliasing setting (TAA is kept for
-        Off and FSR 1); FSR 1 has no Native AA (it would do nothing)."""
+        """The unified Upscaling picker. Temporal upscalers clear TAA and FSR 1; Off/FSR 1
+        leave the separate Anti-aliasing picker (Off/TAA) in charge."""
         settings = self.game_settings()
-        aa = anti_aliasing_choice(self.ini, settings)
-        settings["aa"] = aa
+        taa = anti_aliasing_choice(self.ini) == "taa"
+        updates = display.choice_updates(value, taa=taa)
+        self.ini.update(updates)
+        self.save_ini(updates)
+        settings["aa"] = "taa" if updates.get("upscaler") == "taa" else "off"
+        if display.anti_aliasing_locked(self.ini):
+            settings["aa"] = "off"
         if value == "fsr1" and settings.get("upscale", "off") == "off":
             settings["upscale"] = "quality"
+        if settings.get("preset") != "custom":
+            settings["preset"] = "custom"
+            self.redraw_presets()
         write_config(self.config)
-        self.ini["fsr1"] = "1" if value == "fsr1" else "0"
-        self.save_ini({"fsr1": self.ini["fsr1"]})
-        self.change("upscaler", value if value in TEMPORAL_UPSCALERS else aa)
+        self.refresh_render_size()
+        self.sync_sharpening()
 
     def change_anti_aliasing(self, value):
-        self.change_game_setting("aa", value)
-        self.change("upscaler", value)
+        if display.anti_aliasing_locked(self.ini):
+            self.refresh_upscale()
+            return
+        updates = display.anti_aliasing_updates(self.ini, value)
+        self.ini.update(updates)
+        self.save_ini(updates)
+        settings = self.game_settings()
+        settings["aa"] = "taa" if value == "taa" else "off"
+        if settings.get("preset") != "custom":
+            settings["preset"] = "custom"
+            self.redraw_presets()
+        write_config(self.config)
+        self.refresh_render_size()
+        self.sync_sharpening()
 
     def change_resolution(self, value):
         self.game_settings()["resolution"] = value
@@ -3309,14 +3420,19 @@ class Launcher:
         self.refresh_upscale()
 
     def refresh_upscale(self):
-        """The upscaler, its quality row (with an upscaler only, right under it) with the size the
-        selected game draws at, and the anti-aliasing (greyed with a temporal upscaler)."""
+        """The unified Upscaling picker, its quality preset row directly below it, and the
+        separate Off/TAA Anti-aliasing picker (disabled while a temporal upscaler is selected)."""
         if not hasattr(self, "upscale_row"):
             return
         settings = self.game_settings()
         upscaling = upscaling_choice(self.ini)
         self.widgets["upscaling"].set(upscaling)
-        if upscaling != "off":
+        note = upscaling_availability_note()
+        base = getattr(self, "upscaling_hint_base", "")
+        if hasattr(self.widgets["upscaling"], "hint_label") and self.widgets["upscaling"].hint_label is not None:
+            self.widgets["upscaling"].hint_label.config(text=base + ("  " + note if note else ""))
+        active = display.upscaling_active(upscaling)
+        if active:
             if not self.upscale_row.winfo_manager():
                 self.upscale_row.pack(side="top", fill="x", pady=(0, self.px(10)),
                                       after=self.widgets["upscaling"].master)
@@ -3325,15 +3441,23 @@ class Launcher:
         quality = self.widgets["upscale"]
         presets = [option for option, _ in UPSCALE_PRESETS]
         quality.show(presets[1:] if upscaling == "fsr1" else presets)
-        quality.relabel([("off", "DLAA" if upscaling == "dlss" else "Native AA")])
+        quality.relabel([("off", "Native AA / DLAA" if upscaling == "dlss" else "Native AA")])
         quality.set(settings.get("upscale", "off"))
-        aa = self.widgets["aa"]
-        aa.set(anti_aliasing_choice(self.ini, settings))
-        aa.set_enabled(upscaling not in TEMPORAL_UPSCALERS)
+        aa = self.aa_control
+        locked = display.anti_aliasing_locked(self.ini)
+        aa.set(anti_aliasing_choice(self.ini))
+        aa.set_enabled(not locked)
+        if aa.hint_label is not None:
+            aa.hint_label.config(
+                text=("The selected temporal upscaler includes TAA/anti-aliasing; "
+                      "Anti-aliasing is off." if locked else
+                      "Off or TAA. TAA works with Off and FSR 1; temporal upscalers include "
+                      "their own anti-aliasing."))
         render, output = game_sizes(settings, upscaling)
         self.upscale_note.config(
             text=f"Draws {render.replace('x', ' × ')}, upscaled to {output.replace('x', ' × ')}"
             if output else "")
+        self.sync_sharpening()
 
     def change_game_setting(self, key, value):
         self.game_settings()[key] = value

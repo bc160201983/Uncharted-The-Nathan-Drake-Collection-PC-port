@@ -163,16 +163,26 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
     : instance{instance_}, scheduler{scheduler_}, texture_cache{texture_cache_},
       runtime{runtime_}, camera_motion{camera_motion_}, scene_targets{scene_targets_} {
     // Reject unsupported shaders before allocating resources or recording a frame.
-    Gow3Settings::ConfigureUpscalerSupport(
-        instance.IsFsr4Int8Supported() && Fsr4Upscaler::AssetsPresent(),
-        instance.IsFsr411Supported());
+    const bool fsr4_gpu = instance.IsFsr4Int8Supported();
+    const bool fsr4_assets = Fsr4Upscaler::AssetsPresent();
+    const bool fsr411_gpu = instance.IsFsr411Supported();
+    const bool fsr411_assets = Fsr4Upscaler::Fsr411AssetsPresent();
+    const char* fsr4_reason = !fsr4_gpu
+        ? "the GPU lacks INT8 dot-product support"
+        : !fsr4_assets ? "model files not installed (run tools/fetch_aa_files.sh fsr4)" : nullptr;
+    const char* fsr411_reason = !fsr411_gpu
+        ? "needs INT8 dot products and VK_VALVE_shader_mixed_float_dot_product"
+        : !fsr411_assets ? "captured asset sets not installed (tools/fsr4cap)" : nullptr;
+    Gow3Settings::ConfigureUpscalerSupport(fsr4_gpu && fsr4_assets, fsr411_gpu && fsr411_assets,
+                                           fsr4_reason, fsr411_reason);
     fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
     {
         const Dlss* dlss = Dlss::Get();
         static std::string problem;
         problem = !dlss ? "not installed (DLSS files missing)"
                         : dlss->Problem();
-        Gow3Settings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str());
+        Gow3Settings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str(),
+                                           dlss && dlss->IsDlss45());
     }
     // Available unless GOW3_UPSCALER=none; on/off and the parameters are the menu's settings.
     const char* env = std::getenv("GOW3_UPSCALER");
@@ -755,8 +765,8 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
                          sizeof(params), &params);
     cmdbuf.dispatch((out_width + 7) / 8, (out_height + 7) / 8, 1);
     const auto& settings = Gow3Settings::Get();
-    const float strength = std::clamp(settings.sharpness.load(), 0.0f, 2.0f);
-    if (settings.sharpen && strength > 0.0f && !(params.pad & 0xffu)) {
+    const float strength = std::clamp(Gow3Settings::EffectiveSharpness(), 0.0f, 2.0f);
+    if (Gow3Settings::SharpenActive() && strength > 0.0f && !(params.pad & 0xffu)) {
         const vk::MemoryBarrier2 resolved{
             .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
             .srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
@@ -784,8 +794,8 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
 void TemporalUpscaler::ExtraSharpen(vk::CommandBuffer cmdbuf, vk::Image target, bool ldr, u32 w,
                                     u32 h) {
     const auto& settings = Gow3Settings::Get();
-    const float extra = std::clamp(settings.sharpness.load(), 0.0f, 2.0f) - 1.0f;
-    if (!settings.sharpen || extra <= 0.0f) {
+    const float extra = std::clamp(Gow3Settings::EffectiveSharpness(), 0.0f, 2.0f) - 1.0f;
+    if (!Gow3Settings::SharpenActive() || extra <= 0.0f) {
         return;
     }
     const auto device = instance.GetDevice();
@@ -1196,8 +1206,8 @@ void TemporalUpscaler::Run() {
         info.viewSpaceToMeters = 1.0f;
         // RCAS strength 0..1 (menu, GOW3_FSR_SHARPNESS); jitter at 1:1 softens the image slightly.
         // AMD's RCAS ends at 1; ExtraSharpen adds the rest of the menu's 0..2.
-        info.sharpness = std::min(Gow3Settings::Get().sharpness.load(), 1.0f);
-        info.enableSharpening = Gow3Settings::Get().sharpen ? VK_TRUE : VK_FALSE;
+        info.sharpness = std::min(Gow3Settings::EffectiveSharpness(), 1.0f);
+        info.enableSharpening = Gow3Settings::SharpenActive() ? VK_TRUE : VK_FALSE;
         info.reset = reset ? VK_TRUE : VK_FALSE;
         info.frameId = frame_id++;
     
@@ -1848,8 +1858,8 @@ void TemporalUpscaler::RunScaled() {
     info.cameraFar = 3000.0f;
     info.cameraVerticalFovRadians = camera_motion.VerticalFov();
     info.viewSpaceToMeters = 1.0f;
-    info.sharpness = std::min(settings.sharpness.load(), 1.0f);
-    info.enableSharpening = settings.sharpen ? VK_TRUE : VK_FALSE;
+    info.sharpness = std::min(Gow3Settings::EffectiveSharpness(), 1.0f);
+    info.enableSharpening = Gow3Settings::SharpenActive() ? VK_TRUE : VK_FALSE;
     info.reset = reset ? VK_TRUE : VK_FALSE;
     info.frameId = frame_id++;
 
@@ -2332,10 +2342,11 @@ bool TemporalUpscaler::DisplayOverride(VAddr address, Display& display) {
 namespace Vulkan {
 
 bool TemporalUpscaler::UseFsr4() const {
-    const int selected = Gow3Settings::Get().upscaler;
+    const auto& settings = Gow3Settings::Get();
+    const int selected = settings.upscaler;
     const bool supported = selected == Gow3Settings::UpscalerFsr411
-                               ? instance.IsFsr411Supported()
-                               : instance.IsFsr4Int8Supported();
+                               ? settings.fsr411_supported.load()
+                               : settings.fsr4_supported.load();
     return Gow3Settings::IsFsr4(selected) && supported && !fsr4_failed;
 }
 
@@ -2360,8 +2371,8 @@ bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image 
         .near_plane = camera_motion.Near(),
         .far_plane = 3000.0f,
         .vertical_fov = camera_motion.VerticalFov(),
-        .sharpness = std::min(settings.sharpness.load(), 1.0f),
-        .sharpen = settings.sharpen,
+        .sharpness = std::min(Gow3Settings::EffectiveSharpness(), 1.0f),
+        .sharpen = Gow3Settings::SharpenActive(),
         .reset = reset,
         .auto_exposure = settings.fsr4_auto_exposure,
     });
@@ -2421,7 +2432,7 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
             .jitter_y = sign * jitter[1],
             .reset = reset,
             .frame_ms = frame_ms,
-            .sharpness = settings.sharpen ? std::min(settings.sharpness.load(), 1.0f) : 0.0f,
+            .sharpness = std::min(Gow3Settings::EffectiveSharpness(), 1.0f),
         });
     }
     if (!ok) {

@@ -22,6 +22,14 @@ enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, Upsca
 inline bool IsFsr4(int upscaler) {
     return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr411;
 }
+/// Temporal upscalers include their own TAA-equivalent history; TAA/FSR 1 cannot combine.
+inline bool IsTemporalUpscaler(int upscaler) {
+    return upscaler == UpscalerFsr3 || IsFsr4(upscaler) || upscaler == UpscalerDlss;
+}
+/// NVIDIA DLSS SDK 310.x is the DLSS 4.5 family (310.9.16 ships DLSS 4.5).
+inline bool IsDlss45Version(unsigned major) {
+    return major == 310;
+}
 enum Preset : int { NativeAA = 0, Quality, Balanced, Performance, UltraPerformance, PresetCount };
 enum DebugView : int { DebugNone = 0, DebugReactive = 1, DebugMotion = 2, DebugViewCount };
 
@@ -100,9 +108,15 @@ struct Values {
     /// Why FSR 4 cannot run (assets, device features), or null. Set by the renderer.
     std::atomic<const char*> fsr4_problem{nullptr};
     std::atomic<bool> fsr4_supported{false}, fsr411_supported{false};
+    /// Why FSR 4 / FSR 4.1.1 is unavailable (null when supported).
+    std::atomic<const char*> fsr4_reason{nullptr};
+    std::atomic<const char*> fsr411_reason{nullptr};
     /// DLSS (gow3_dlss.dll, NVIDIA RTX) is ready, or why not (null before the device exists).
     std::atomic<bool> dlss_supported{false};
     std::atomic<const char*> dlss_problem{nullptr};
+    /// The installed nvngx_dlss.dll is version 310.x (DLSS 4.5): AA sharpening and RCAS are
+    /// effectively off/0 while DLSS is selected.
+    std::atomic<bool> dlss45{false};
     /// Set by the renderer: temporal anti-aliasing can run in this game (Uncharted: the camera
     /// from the motion blur's velocity pass; off with UNCHARTED_TEMPORAL_AA=0).
     std::atomic<bool> temporal_aa_available{false};
@@ -154,9 +168,18 @@ int ParsePrompts(const std::string& value);
 /// Reads the file, then the environment overrides. Called once at start.
 void Load();
 /// Checks the loaded choice before the first frame; unsupported FSR 4 uses FSR 3.1.
-void ConfigureUpscalerSupport(bool fsr4, bool fsr411);
+void ConfigureUpscalerSupport(bool fsr4, bool fsr411, const char* fsr4_reason = nullptr,
+                              const char* fsr411_reason = nullptr);
 /// After device creation: DLSS availability; a DLSS setting falls back to FSR 3.1 without it.
-void ConfigureDlssSupport(bool available, const char* problem);
+void ConfigureDlssSupport(bool available, const char* problem, bool dlss45 = false);
+/// DLSS 4.5 is the selected upscaler on an installed 310.x nvngx_dlss.dll.
+bool Dlss45Active();
+/// Effective anti-aliasing sharpening: off/0 for DLSS 4.5, else the stored setting.
+bool SharpenActive();
+float EffectiveSharpness();
+/// Effective RCAS: off/0 for DLSS 4.5, else the stored setting.
+bool RcasActive();
+int EffectiveRcasStrength();
 /// Startup-patched scene dimensions cannot change until run.sh prepares a new image.
 bool FixedRenderSession();
 int RenderPreset();

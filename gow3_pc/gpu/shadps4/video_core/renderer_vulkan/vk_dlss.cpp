@@ -17,6 +17,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winver.h>
+#include "gow3_settings.h"
 #include "../../../dlss_bridge/gow3_dlss_bridge.h"
 #endif
 
@@ -32,6 +34,36 @@ int Dlss::QualityForScale(float scale) {
 namespace {
 constexpr wchar_t BridgeName[] = L"gow3_dlss.dll";
 constexpr wchar_t NgxName[] = L"nvngx_dlss.dll";
+
+struct FileVersion {
+    unsigned major{}, minor{}, patch{}, build{};
+    bool known{};
+};
+
+FileVersion ReadFileVersion(const std::filesystem::path& path) {
+    FileVersion result;
+    DWORD ignored{};
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    if (!size) {
+        return result;
+    }
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) {
+        return result;
+    }
+    VS_FIXEDFILEINFO* fixed{};
+    UINT length{};
+    if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<LPVOID*>(&fixed), &length) ||
+        !fixed || length < sizeof(VS_FIXEDFILEINFO) || fixed->dwSignature != 0xFEEF04BD) {
+        return result;
+    }
+    result.major = HIWORD(fixed->dwFileVersionMS);
+    result.minor = LOWORD(fixed->dwFileVersionMS);
+    result.patch = HIWORD(fixed->dwFileVersionLS);
+    result.build = LOWORD(fixed->dwFileVersionLS);
+    result.known = true;
+    return result;
+}
 
 std::filesystem::path ExecutableDirectory() {
     std::wstring path(MAX_PATH, L'\0');
@@ -75,6 +107,8 @@ struct Dlss::Impl {
     std::vector<std::string> instance_extensions, device_extensions;
     std::optional<FeatureDesc> feature;
     std::string problem;
+    FileVersion version;
+    bool dlss45{};
     bool eligible{true}, instance_ready{}, device_ready{}, initialized{}, available{};
 
     void Disable(std::string_view reason) {
@@ -109,6 +143,14 @@ Dlss* Dlss::Get() {
 
 Dlss::Dlss() : impl{std::make_unique<Impl>()} {
     const auto directory = ExecutableDirectory();
+    impl->version = ReadFileVersion(directory / NgxName);
+    impl->dlss45 = impl->version.known &&
+                   Gow3Settings::IsDlss45Version(impl->version.major);
+    if (impl->version.known) {
+        std::printf("DLSS: nvngx_dlss.dll %u.%u.%u.%u%s\n", impl->version.major,
+                    impl->version.minor, impl->version.patch, impl->version.build,
+                    impl->dlss45 ? " (DLSS 4.5)" : "");
+    }
     impl->module = LoadLibraryW((directory / BridgeName).c_str());
     const auto get_api =
         impl->module ? reinterpret_cast<Gow3DlssGetApiFn>(GetProcAddress(impl->module, "Gow3DlssGetApi"))
@@ -195,6 +237,10 @@ std::string Dlss::Problem() const {
     return impl->problem;
 }
 
+bool Dlss::IsDlss45() const {
+    return impl->dlss45;
+}
+
 bool Dlss::HasFeature(const FeatureDesc& desc) const {
     return impl->feature && *impl->feature == desc;
 }
@@ -266,6 +312,9 @@ bool Dlss::Available() const {
 }
 std::string Dlss::Problem() const {
     return {};
+}
+bool Dlss::IsDlss45() const {
+    return false;
 }
 bool Dlss::HasFeature(const FeatureDesc&) const {
     return false;

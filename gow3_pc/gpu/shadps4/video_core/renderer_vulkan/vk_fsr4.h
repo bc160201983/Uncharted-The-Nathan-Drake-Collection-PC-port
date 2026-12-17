@@ -26,6 +26,8 @@ public:
     /// gow3: the FSR 4 v07 native model (tools/fetch_fsr4_assets.sh) is installed; the menu
     /// offers FSR 4 only then.
     static bool AssetsPresent();
+    /// gow3: the FSR 4.1.1 asset sets (tools/fsr4cap/extract.py) are installed.
+    static bool Fsr411AssetsPresent();
 
     /// An image in layout General, written/read by compute shaders.
     struct Image {
