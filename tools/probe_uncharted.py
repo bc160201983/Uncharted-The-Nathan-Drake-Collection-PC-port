@@ -812,16 +812,19 @@ def hor_plus_patches(executable):
 
 
 # HUD layout (all three games at 16:10; Uncharted 2 also ultrawide; launcher -> Display -> HUD;
-# UNCHARTED_HUD = 16:9 | wide | stretch). The HUD and menus are laid out in a 1280x720 UI space
-# that the game maps to the whole screen, so past 16:9 they were stretched to the sides and below
-# 16:9 vertically. The runtime places each UI draw by its own horizontal and vertical extent
+# UNCHARTED_HUD = 16:9 | wide | stretch; Stretched is the game's own stretch, and below 16:9
+# Wide is the same 16:9 fit). The HUD and menus are laid out in a 1280x720 UI space that the game
+# maps to the whole screen, so past 16:9 they were stretched to the sides and below 16:9
+# vertically. The runtime places each UI draw by its own horizontal and vertical extent
 # (gpu/.../hud_layout.h; GOW3_HUD_ASPECT, GOW3_HUD_MODE): across the whole width it keeps the full
 # width (fades, backdrops, full-width bars); across the whole height it keeps the full height
 # (wipes, side panels); edge-touching draws stay anchored to that edge; the rest is drawn into the
 # 16:9 area, in the middle or (wide, past 16:9 only) at the left/right screen edge when it lies
 # wholly in that third. In game the HUD, subtitles and prompts are drawn over the finished frame
-# (after the tonemap draw 484cdbf5, indexed draws into its target); menus into the display buffer
-# after the frame copy (749bbec9). No game code is patched for it.
+# (after the tonemap draw 484cdbf5, into its target; a non-indexed draw is fitted only when it is
+# a typed position attribute in the 1280x720 UI space, so a full-screen pass keeps the whole
+# target); menus into the display buffer after the frame copy (749bbec9). No game code is patched
+# for it.
 def hud_mode():
     """UNCHARTED_HUD: 16:9 (the default), wide or stretch (the game's own, stretched)."""
     mode = os.environ.get("UNCHARTED_HUD", "16:9").strip().lower()
@@ -839,7 +842,8 @@ def hud_layout(executable, width, height):
     """The UI mode the runtime applies at this render size, or None (16:9, stretch, or ultrawide
     outside Uncharted 2, which the launcher HUD setting covers). At 16:10 all three games fit
     their 16:9 UI into the centred 16:9 area instead of stretching it vertically; wide has no
-    horizontal squeeze to split there, so it becomes 16:9."""
+    horizontal squeeze to split there, so it becomes 16:9, while stretch keeps the game's own
+    stretch."""
     mode = hud_mode()
     aspect = width / height
     if mode == "stretch" or abs(aspect - 16 / 9) <= 0.01:

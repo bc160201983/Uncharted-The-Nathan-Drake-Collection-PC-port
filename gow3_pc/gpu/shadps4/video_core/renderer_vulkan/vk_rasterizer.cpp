@@ -2499,9 +2499,27 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             Regs().depth_control.depth_enable || Regs().depth_control.depth_write_enable;
         HudLayout::Placement placement = HudLayout::Centred();
         if (!geometry) {
-            hud_extent_valid = HudExtent(pipeline, is_indexed, index_offset, hud_extent,
-                                         hud_trace ? &hud_detail : nullptr);
+            bool typed_position = false;
+            if (hud_trace) {
+                const auto scan_start = std::chrono::steady_clock::now();
+                hud_extent_valid = HudExtent(pipeline, is_indexed, index_offset, hud_extent,
+                                             &hud_detail, &typed_position);
+                hud_extent_ns += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         std::chrono::steady_clock::now() - scan_start)
+                                         .count());
+                hud_extent_vertices += Regs().num_indices;
+                ++hud_extent_scans;
+            } else {
+                hud_extent_valid = HudExtent(pipeline, is_indexed, index_offset, hud_extent,
+                                             nullptr, &typed_position);
+            }
             placement = HudLayout::Classify(hud_extent, false);
+            // A non-indexed draw over the frame can be a post-process/full-screen pass rather
+            // than UI: fit only a genuine UI quad (typed position attribute in the 1280x720 UI
+            // space); a full-screen pass keeps the whole target.
+            if (!is_indexed && hud_tracker.over_frame) {
+                placement = HudLayout::OverFramePlacement(hud_extent, typed_position);
+            }
         }
         hud_anchor = placement.anchor;
         hud_vertical = placement.vertical;
@@ -6744,17 +6762,29 @@ void Rasterizer::NoteHudDraw(u64 ps_hash, bool indexed) {
                         static_cast<unsigned long long>(hud_tracker.over_frame_draws),
                         static_cast<unsigned long long>(hud_tracker.over_frame_skipped),
                         static_cast<unsigned long long>(hud_tracker.after_copy_draws), list.c_str());
+            std::printf("HUD extent scan: %llu draws, %llu vertices, %.3f ms total (%.1f us/draw)\n",
+                        static_cast<unsigned long long>(hud_extent_scans),
+                        static_cast<unsigned long long>(hud_extent_vertices),
+                        double(hud_extent_ns) / 1e6,
+                        hud_extent_scans
+                            ? double(hud_extent_ns) / 1e3 / double(hud_extent_scans)
+                            : 0.0);
+            hud_extent_scans = hud_extent_vertices = hud_extent_ns = 0;
             std::fflush(stdout);
         }
     }
 }
 
 bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset,
-                           HudLayout::Extent& extent, std::string* detail) const {
+                           HudLayout::Extent& extent, std::string* detail,
+                           bool* typed_position) const {
     using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
     const auto& regs = Regs();
     const auto& fetch = pipeline->GetFetchShader();
     extent = {};
+    if (typed_position) {
+        *typed_position = false;
+    }
     if (regs.num_indices == 0) {
         return false;
     }
@@ -6764,6 +6794,7 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
     const Shader::Gcn::VertexAttribute* position = nullptr;
     AmdGpu::Buffer buffer{};
     bool half = false;
+    bool typed = false;
     const auto min_stride_of = [](bool is_half) { return is_half ? 4u : 8u; };
     if (fetch && !fetch->attributes.empty()) {
         for (const auto& attrib : fetch->attributes) {
@@ -6789,6 +6820,7 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
         if (!position || buffer.GetStride() < min_stride_of(half)) {
             return false;
         }
+        typed = true; // the fetch path only accepts typed float position attributes
     } else {
         // No fetch shader: the first vertex buffer of the shader that looks like vertices (best
         // effort; the position is taken as the first two floats).
@@ -6806,6 +6838,7 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
             const bool raw = fmt == AmdGpu::DataFormat::FormatInvalid;
             if (stride >= 8 && stride <= 256 && sharp.base_address != 0 && (float_fmt || raw)) {
                 buffer = sharp;
+                typed = float_fmt;
                 found = true;
             }
         }
@@ -6815,12 +6848,16 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
     }
     const u32 stride = buffer.GetStride();
     const auto [vertex_offset, instance_offset] = GetDrawOffsets(regs, vs, fetch);
+    if (typed_position) {
+        *typed_position = typed;
+    }
     // HUD text can be batched into one draw with thousands of vertices; scan up to 64k and treat
     // a larger unknown batch as the whole target (unsqueezed) rather than guessing its edge.
     if (regs.num_indices > 65536) {
         return false;
     }
     const u32 count = regs.num_indices;
+    const u32 component = half ? sizeof(u16) : sizeof(float);
     const auto readable = [&](VAddr address, u64 size) {
         return memory->IsValidGpuMapping(address, 0) &&
                memory->ClampRangeSize(address, size) == size;
@@ -6859,10 +6896,6 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
     }
     const auto take = [&](u64 vertex) {
         const VAddr address = buffer.base_address + vertex * stride;
-        const u32 component = half ? sizeof(u16) : sizeof(float);
-        if (!readable(address, 2 * component)) {
-            return;
-        }
         float x, y;
         if (half) {
             u16 hx, hy;
@@ -6882,30 +6915,64 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
             any = true;
         }
     };
+    // Validate the accessed contiguous vertex range once (one GPU-mapping query pair for the
+    // whole draw) and read its vertices directly. The old per-vertex readable() did two mapping
+    // queries per vertex, thousands for a batched HUD text draw.
     if (is_indexed) {
         const bool index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
         const u32 index_size = index16 ? 2 : 4;
-        const VAddr indices = regs.index_base_address.Address<VAddr>() + u64(index_offset) * index_size;
+        const VAddr indices =
+            regs.index_base_address.Address<VAddr>() + u64(index_offset) * index_size;
         if (!readable(indices, u64(count) * index_size)) {
             return false;
         }
         const u32 restart = index16 ? 0xffffu : 0xffffffffu;
-        for (u32 i = 0; i < count; ++i) {
-            u32 index;
+        const auto read_index = [&](u32 i) {
             if (index16) {
                 u16 v;
-                std::memcpy(&v, reinterpret_cast<const void*>(indices + i * 2), 2);
-                index = v;
-            } else {
-                std::memcpy(&index, reinterpret_cast<const void*>(indices + u64(i) * 4), 4);
+                std::memcpy(&v, reinterpret_cast<const void*>(indices + u64(i) * 2), 2);
+                return u32(v);
             }
+            u32 v;
+            std::memcpy(&v, reinterpret_cast<const void*>(indices + u64(i) * 4), 4);
+            return v;
+        };
+        // The referenced vertices can be spread over the buffer: validate the contiguous span
+        // that covers the lowest and highest referenced index.
+        u32 min_index = std::numeric_limits<u32>::max();
+        u32 max_index = 0;
+        bool referenced = false;
+        for (u32 i = 0; i < count; ++i) {
+            const u32 index = read_index(i);
+            if (index == restart) {
+                continue;
+            }
+            min_index = std::min(min_index, index);
+            max_index = std::max(max_index, index);
+            referenced = true;
+        }
+        if (!referenced) {
+            return false;
+        }
+        const u64 first_vertex = u64(vertex_offset) + min_index;
+        const u64 bytes = u64(max_index - min_index) * stride + u64(2) * component;
+        if (!readable(buffer.base_address + first_vertex * stride, bytes)) {
+            return false;
+        }
+        for (u32 i = 0; i < count; ++i) {
+            const u32 index = read_index(i);
             if (index != restart) {
-                take(u64(index) + vertex_offset);
+                take(u64(vertex_offset) + index);
             }
         }
     } else {
+        const u64 first_vertex = vertex_offset;
+        const u64 bytes = (u64(count) - 1) * stride + u64(2) * component;
+        if (!readable(buffer.base_address + first_vertex * stride, bytes)) {
+            return false;
+        }
         for (u32 i = 0; i < count; ++i) {
-            take(u64(vertex_offset) + i);
+            take(first_vertex + i);
         }
     }
     extent.valid = any;

@@ -128,6 +128,21 @@ int main() {
         const auto model_fit = Fit(hud, w, h, 0, 0, menu_model.anchor, menu_model.vertical);
         assert(model_fit.x == 1.0f && near(model_fit.y, 0.9f));
     }
+    // A non-indexed draw over the frame can be a post-process/full-screen pass: only a typed
+    // position attribute in the 1280x720 UI space is fitted; clip-space or normalized passes
+    // (and a draw without typed positions) keep the whole target.
+    const auto ui_quad = OverFramePlacement(E(true, 60, 380, 100, 200), true);
+    assert(x_anchor(ui_quad, Anchor::Centre) && y_mode(ui_quad, Vertical::Centre));
+    const auto ui_full_pass = OverFramePlacement(E(true, 0, 1280, 0, 720), true);
+    assert(x_anchor(ui_full_pass, Anchor::Full) && y_mode(ui_full_pass, Vertical::Full));
+    const auto ndc_pass = OverFramePlacement(E(true, -0.9f, -0.5f, -0.2f, 0.2f), true);
+    assert(x_anchor(ndc_pass, Anchor::Full) && y_mode(ndc_pass, Vertical::Full));
+    const auto unit_pass = OverFramePlacement(E(true, 0, 1, 0, 1), true);
+    assert(x_anchor(unit_pass, Anchor::Full) && y_mode(unit_pass, Vertical::Full));
+    const auto untyped_quad = OverFramePlacement(E(true, 60, 380, 100, 200), false);
+    assert(x_anchor(untyped_quad, Anchor::Full) && y_mode(untyped_quad, Vertical::Full));
+    const auto unknown_quad = OverFramePlacement(E(false, 0, 0, 0, 0), true);
+    assert(x_anchor(unknown_quad, Anchor::Full) && y_mode(unknown_quad, Vertical::Full));
     // UI space: x 0..1280 and y 0..720 map to -1..1.
     const auto ui_full = Classify(E(true, 0, 1280, 0, 720), true);
     assert(x_anchor(ui_full, Anchor::Full) && y_mode(ui_full, Vertical::Full));

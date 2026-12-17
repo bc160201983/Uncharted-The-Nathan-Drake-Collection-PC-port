@@ -75,8 +75,9 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
   saves GPU time only: where the CPU limits the frame rate (most PCs at 1080p and 1440p, Steam
   Deck) it changes little.
   At 16:10 all three games fit their 16:9 UI, HUD and title/menu screens into a centred 16:9
-  area while the 3D view fills the screen; past 16:9 Uncharted 2's HUD and menus can stay in the
-  16:9 area or move their side elements to the screen edges (launcher **Display -> HUD**).
+  area while the 3D view fills the screen (launcher **Display -> HUD**: **Stretched** keeps the
+  game's own vertical stretch there, **Wide** is the same as 16:9); past 16:9 Uncharted 2's HUD
+  and menus can stay in the 16:9 area or move their side elements to the screen edges.
 - **Performance:** frame rate limit 30 / 40 / 45 / 50 / 55 / 60 / 75 / 90 / 100 / 120 (60 is the
   PS4's; above 60 is experimental, and faster than 120 breaks the games' movement, so it is not
   offered; with VSync a limit at or above the monitor's refresh rate follows the monitor); frames

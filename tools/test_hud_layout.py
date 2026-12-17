@@ -18,7 +18,9 @@ class HudLayoutTests(unittest.TestCase):
                 self.assertIsNone(hud_layout(executable, 1920, 1080))
             self.assertEqual(hud_layout("big2-ps4_Shipping.elf", 1280, 800), "16:9")
         with mock.patch.dict(os.environ, {"UNCHARTED_HUD": "stretch"}, clear=True):
-            self.assertIsNone(hud_layout("big2-ps4_Shipping.elf", 1280, 800))
+            # Stretched keeps the game's own vertical stretch at 16:10 for every game.
+            for executable in ("eboot.bin", "big2-ps4_Shipping.elf", "big3-ps4_Shipping.elf"):
+                self.assertIsNone(hud_layout(executable, 1280, 800))
 
     def test_ultrawide_requires_uncharted_2(self):
         with mock.patch.dict(os.environ, {}, clear=True):

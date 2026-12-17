@@ -408,10 +408,15 @@ private:
     bool hud_split = false;    ///< wide mode: this draw is recorded once per anchor (a third each)
     u32 hud_height = 0;        ///< and height
     float hud_wide_aspect = 0.0f; ///< GOW3_HUD_WIDE_ASPECT: area of the side elements (0: screen)
+    // Cost of HudExtent scans for the GOW3_HUD_TRACE summary; reset when it is printed.
+    u64 hud_extent_scans = 0, hud_extent_vertices = 0, hud_extent_ns = 0;
     void NoteHudDraw(u64 ps_hash, bool indexed);
-    /// The extent of a draw's vertex positions (its lowest-semantic float position attribute).
+    /// The extent of a draw's vertex positions (its lowest-semantic float position attribute);
+    /// typed_position is true when the extent came from typed float position data rather than
+    /// the raw-byte vertex-buffer heuristic.
     bool HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset,
-                   HudLayout::Extent& extent, std::string* detail = nullptr) const;
+                   HudLayout::Extent& extent, std::string* detail = nullptr,
+                   bool* typed_position = nullptr) const;
     void NoteHudTarget(const RenderState& state);
     /// Clip-disabled UI draws get their HUD placement through the vertex shader's push-constant
     /// viewport scale/offset instead of a Vulkan viewport.
