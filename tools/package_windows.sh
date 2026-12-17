@@ -84,11 +84,12 @@ done
     "$pacman" -Qi "${packages[@]}" | awk '/^Name /{print ""} /^(Name|Version|Licenses|URL) /{print}'
 } > "$licenses/THIRD-PARTY.txt"
 
-# DLAA and FSR 4 Native AA (tools/fetch_aa_files.sh), when fetched: NVIDIA's DLSS DLL and the
-# bridge under their own licenses, and the FSR 4 native model. Without them the menus leave the
-# two out.
-if [[ -f gow3_pc/out/gow3_dlss.dll && -f gow3_pc/out/nvngx_dlss.dll ]]; then
-    cp gow3_pc/out/gow3_dlss.dll gow3_pc/out/nvngx_dlss.dll "$stage/gow3_pc/out/"
+# DLAA and FSR 4 Native AA (tools/fetch_aa_files.sh), when fetched: our gow3_dlss.dll bridge
+# (with NVIDIA's license) and the FSR 4 native model. NVIDIA's vendor DLLs (nvngx_dlss.dll,
+# nvngx_dlssg.dll) are NOT bundled: the launcher downloads and updates them with
+# launcher/vendor_dlls.py. Without the bridge the DLSS choices are left out.
+if [[ -f gow3_pc/out/gow3_dlss.dll ]]; then
+    cp gow3_pc/out/gow3_dlss.dll "$stage/gow3_pc/out/"
     mkdir -p "$licenses/nvidia-dlss" "$licenses/gow3-dlss-bridge"
     dlss_license=${NVIDIA_DLSS_LICENSE:-}
     if [[ -z $dlss_license ]]; then
@@ -119,6 +120,14 @@ clang -O2 -municode -mwindows tools/windows_starter/starter.c dist/stage/starter
     -o "$stage/Uncharted Launcher.exe"
 
 find "$stage" -name __pycache__ -prune -exec rm -rf {} +
+# Vendor upscaler DLLs are managed by the launcher (launcher/vendor_dlls.json), not shipped.
+vendor_dlls=$(find "$stage/gow3_pc/out" -maxdepth 1 -type f \( -iname 'nvngx_dlss*.dll' -o -iname 'sl.*.dll' \
+    -o -iname 'libxess*.dll' -o -iname 'libxell.dll' -o -iname 'amd_fidelityfx_*.dll' \) -print)
+if [[ -n $vendor_dlls ]]; then
+    echo "Package holds vendor upscaler DLLs that the launcher must download itself:" >&2
+    echo "$vendor_dlls" >&2
+    exit 1
+fi
 # Nothing from the game or a player (game executables, saves, shader caches, logs) may ship.
 forbidden=$(find "$stage" \( -iname eboot.bin -o -iname '*.elf' -o -iname sce_sys -o -iname savedata \
     -o -iname cache -o -iname '*.log' -o -iname 'probe*.ini' -o -iname '*.pkg' -o -iname '*.psarc' \
