@@ -1391,11 +1391,20 @@ class Toggle(tk.Canvas):
     def draw(self):
         self.delete("all")
         pad = max(1, int(2 * self.s))
-        track = GOLD if (self.value and self.enabled) else LINE
-        round_rect(self, 1, 1, self.w - 1, self.h - 1, self.h // 2, fill=track, outline=track)
+        if self.enabled:
+            track = GOLD if self.value else LINE
+            outline = track
+        else:
+            track = PANEL
+            outline = LINE
+        round_rect(self, 1, 1, self.w - 1, self.h - 1, self.h // 2, fill=track, outline=outline)
         d = self.h - 2 * pad - 2
         x = self.w - pad - d - 1 if self.value else pad + 1
-        self.create_oval(x, pad + 1, x + d, pad + 1 + d, fill=INK if self.value else MUTED, outline="")
+        if self.enabled:
+            knob = INK if self.value else MUTED
+        else:
+            knob = DIM
+        self.create_oval(x, pad + 1, x + d, pad + 1 + d, fill=knob, outline="")
 
 
 class Chip(tk.Canvas):
@@ -1480,7 +1489,7 @@ class Segmented(tk.Frame):
             if self.enabled:
                 item.config(bg=GOLD if selected else PANEL, fg=INK if selected else TEXT)
             else:
-                item.config(bg=PANEL_HI if selected else PANEL, fg=MUTED)
+                item.config(bg=PANEL_HI if selected else PANEL, fg=MUTED if selected else DIM)
 
 
 class Dropdown(tk.Label):
@@ -2371,15 +2380,21 @@ class Launcher:
                         [("0", "None"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%")])
 
     def change_aa_sharpen(self, value):
-        if self.dlss_is_45() and display.unified_choice(self.ini) == "dlss":
+        if self.dlss45_active():
             self.sync_sharpening()
             return
         self.change("sharpen", "1" if value else "0")
 
     def change_aa_sharpness(self, value):
+        if self.dlss45_active():
+            self.sync_sharpening()
+            return
         self.change("sharpness", value)
 
     def change_sharpening(self, value):
+        if self.dlss45_active():
+            self.sync_sharpening()
+            return
         if value == "off":
             self.change("rcas", "0")
         else:
@@ -2394,12 +2409,16 @@ class Launcher:
     def dlss_is_45(self):
         return display.is_dlss45(self.dlss_version())
 
+    def dlss45_active(self):
+        """True while DLSS 4.5 is the selected upscaler (sharpening and RCAS are disabled)."""
+        return upscaling_choice(self.ini) == "dlss" and self.dlss_is_45()
+
     def sync_sharpening(self):
         """Show effective AA sharpening and RCAS (off/0 for DLSS 4.5), updating hints."""
         if not hasattr(self, "aa_sharpen_toggle"):
             return
         choice = upscaling_choice(self.ini)
-        dlss45 = choice == "dlss" and self.dlss_is_45()
+        dlss45 = self.dlss45_active()
         aa_active = choice in ("fsr3", "fsr4", "fsr411", "dlss")
         stored_sharpen = self.ini.get("sharpen", "1") == "1"
         sharpen_on, sharpen_value = display.aa_sharpen_effective(
@@ -2410,12 +2429,12 @@ class Launcher:
         self.aa_sharpness_widget.set_enabled(aa_active and not dlss45 and sharpen_on)
         if hasattr(self.aa_sharpen_control, "hint_label") and self.aa_sharpen_control.hint_label is not None:
             self.aa_sharpen_control.hint_label.config(
-                text=("Off for DLSS 4.5: sharpness is 0%." if dlss45 else
+                text=("Disabled for DLSS 4.5: sharpness is 0%." if dlss45 else
                       "Sharpens the anti-aliased image (FSR and DLSS; TAA has none)." if aa_active else
                       "Available with FSR 3.1, FSR 4, FSR 4.1.1 and DLSS."))
         if hasattr(self.aa_sharpness_control, "hint_label") and self.aa_sharpness_control.hint_label is not None:
             self.aa_sharpness_control.hint_label.config(
-                text=("DLSS 4.5: sharpness is fixed at 0%." if dlss45 else
+                text=("Disabled for DLSS 4.5: sharpness is fixed at 0%." if dlss45 else
                       "How strong the anti-aliasing sharpening is (30% by default)."))
         stored_rcas = self.ini.get("rcas", "1") == "1"
         rcas_on, rcas_strength = display.rcas_effective(
@@ -2429,7 +2448,7 @@ class Launcher:
         self.rcas_widget.set_enabled(not dlss45)
         if hasattr(self.rcas_control, "hint_label") and self.rcas_control.hint_label is not None:
             self.rcas_control.hint_label.config(
-                text=("Not applied with DLSS 4.5 (off / 0%)." if dlss45 else
+                text=("Disabled for DLSS 4.5: not applied (off / 0%)." if dlss45 else
                       "Makes the final picture crisper (AMD FidelityFX RCAS)."))
 
     def page_performance(self):
