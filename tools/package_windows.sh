@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 # Builds dist/Uncharted-windows/ and dist/Uncharted-windows.zip: a folder that runs on any Windows
 # 10/11 x64 PC with a Vulkan GPU, without Python or MSYS2 installed.
 #   Uncharted Launcher.exe   starter (tools/windows_starter) -> python\pythonw.exe launcher\...
@@ -89,9 +89,6 @@ done
 # two out.
 if [[ -f gow3_pc/out/gow3_dlss.dll && -f gow3_pc/out/nvngx_dlss.dll ]]; then
     cp gow3_pc/out/gow3_dlss.dll gow3_pc/out/nvngx_dlss.dll "$stage/gow3_pc/out/"
-    if [[ -f gow3_pc/out/nvngx_dlssg.dll ]]; then
-        cp gow3_pc/out/nvngx_dlssg.dll "$stage/gow3_pc/out/"
-    fi
     mkdir -p "$licenses/nvidia-dlss" "$licenses/gow3-dlss-bridge"
     dlss_license=${NVIDIA_DLSS_LICENSE:-}
     if [[ -z $dlss_license ]]; then
