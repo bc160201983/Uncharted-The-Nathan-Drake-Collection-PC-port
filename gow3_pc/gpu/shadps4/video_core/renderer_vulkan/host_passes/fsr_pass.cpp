@@ -29,6 +29,7 @@ namespace Vulkan::HostPasses {
 
 void FsrPass::Create(vk::Device device, VmaAllocator allocator, u32 num_images) {
     this->device = device;
+    this->allocator = allocator;
     this->num_images = num_images;
 
     sampler = Check<"create upscaling sampler">(device.createSamplerUnique(vk::SamplerCreateInfo{
@@ -128,6 +129,113 @@ void FsrPass::Create(vk::Device device, VmaAllocator allocator, u32 num_images) 
         img.intermediary_image = VideoCore::UniqueImage(device, allocator);
         img.output_image = VideoCore::UniqueImage(device, allocator);
     }
+    movie_sources.resize(num_images);
+}
+
+void FsrPass::CreateSource(SourceImg& source, vk::Format format, vk::Extent2D size) const {
+    source.view.reset();
+    source.image.Destroy();
+    source.image = VideoCore::UniqueImage(device, allocator);
+    vk::ImageCreateInfo image_ci{
+        .imageType = vk::ImageType::e2D,
+        .format = format,
+        .extent{size.width, size.height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = vk::SampleCountFlagBits::e1,
+        .usage = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst |
+                 vk::ImageUsageFlagBits::eSampled,
+        .initialLayout = vk::ImageLayout::eUndefined,
+    };
+    source.image.Create(image_ci);
+    source.view = Check<"create movie FSR source view">(device.createImageViewUnique({
+        .image = source.image,
+        .viewType = vk::ImageViewType::e2D,
+        .format = format,
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    }));
+    source.format = format;
+    source.size = size;
+    source.layout = vk::ImageLayout::eUndefined;
+    source.dirty = false;
+}
+
+vk::ImageView FsrPass::RenderMovie(vk::CommandBuffer cmdbuf, vk::ImageView input,
+                                   vk::Image input_image, vk::Format input_format,
+                                   vk::Extent2D input_size, vk::Extent2D effective_size,
+                                   vk::Extent2D output_size, Settings settings, bool hdr) {
+    if (movie_sources.empty() || effective_size.width == 0 || effective_size.height == 0 ||
+        (effective_size.width >= input_size.width && effective_size.height >= input_size.height)) {
+        return Render(cmdbuf, input, input_size, output_size, settings, hdr);
+    }
+    auto& source = movie_sources[cur_movie_source++ % movie_sources.size()];
+    if (source.dirty || source.format != input_format || source.size != effective_size) {
+        CreateSource(source, input_format, effective_size);
+    }
+    const vk::ImageSubresourceRange subresource{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+    const std::array enter_barriers{
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eShaderRead,
+            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+            .oldLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+            .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .image = input_image,
+            .subresourceRange = subresource,
+        },
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTopOfPipe,
+            .srcAccessMask = vk::AccessFlagBits2::eNone,
+            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .oldLayout = source.layout,
+            .newLayout = vk::ImageLayout::eTransferDstOptimal,
+            .image = static_cast<vk::Image>(source.image),
+            .subresourceRange = subresource,
+        },
+    };
+    cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = enter_barriers.size(),
+                             .pImageMemoryBarriers = enter_barriers.data()});
+    const vk::ImageBlit blit{
+        .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .srcOffsets = std::array<vk::Offset3D, 2>{
+            vk::Offset3D{0, 0, 0},
+            vk::Offset3D{int(input_size.width), int(input_size.height), 1}},
+        .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .dstOffsets = std::array<vk::Offset3D, 2>{
+            vk::Offset3D{0, 0, 0},
+            vk::Offset3D{int(effective_size.width), int(effective_size.height), 1}},
+    };
+    cmdbuf.blitImage(input_image, vk::ImageLayout::eTransferSrcOptimal,
+                     static_cast<vk::Image>(source.image), vk::ImageLayout::eTransferDstOptimal,
+                     blit, vk::Filter::eLinear);
+    const std::array exit_barriers{
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+            .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+            .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+            .image = static_cast<vk::Image>(source.image),
+            .subresourceRange = subresource,
+        },
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferRead,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+            .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+            .image = input_image,
+            .subresourceRange = subresource,
+        },
+    };
+    cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = exit_barriers.size(),
+                             .pImageMemoryBarriers = exit_barriers.data()});
+    source.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+    return Render(cmdbuf, source.view.get(), effective_size, output_size, settings, hdr);
 }
 
 vk::ImageView FsrPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,

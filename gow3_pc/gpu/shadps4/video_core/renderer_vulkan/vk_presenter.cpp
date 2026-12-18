@@ -15,6 +15,7 @@
 #include "gow3_overlay.h"
 #include "gow3_settings.h"
 #include "gow3_graphics.h"
+#include "gow3_movie.h"
 #include "gow3_thumbnail.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
@@ -436,6 +437,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     }
 
     Frame* frame = GetRenderFrame();
+    // Shared per-frame movie flag (Gow3Movie display-buffer classification + decode activity):
+    // the optional movie-only FSR 1 pass before pp_pass reads it.
+    frame->movie = Gow3Movie::MovieFramePresented(cpu_address);
 
     const auto frame_subresources = vk::ImageSubresourceRange{
         .aspectMask = vk::ImageAspectFlagBits::eColor,
@@ -576,6 +580,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 
     vk::ImageView image_view{};
     vk::Extent2D image_size{};
+    vk::Image source_image{};
+    vk::Format source_format{};
     if (upscaled) {
         const auto device = instance.GetDevice();
         image_view = Check(device.createImageView({
@@ -588,6 +594,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         }));
         draw_scheduler.DeferOperation([device, image_view] { device.destroyImageView(image_view); });
         image_size = vk::Extent2D{display.width, display.height};
+        source_image = display.image;
+        source_format = view_info.format;
         const vk::ImageMemoryBarrier2 to_read{
             .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
             .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite,
@@ -611,6 +619,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         }
         image_view = *image.FindView(view_info).image_view;
         image_size = vk::Extent2D{image.info.size.width, image.info.size.height};
+        source_image = image.GetImage();
+        source_format = view_info.format;
         // gow3 1 Nov 2026 (GitHub #236 #278 #325, AMD at 1080p/1440p): the sharpening pass
         // (RCAS, fsr_pass) reads this image in a compute shader when it is as large as the
         // window. The barrier made the game's last draws visible to fragment shaders only, so
@@ -629,6 +639,75 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     fsr_settings.enable = graphics.fsr1;
     fsr_settings.use_rcas = graphics.rcas;
     fsr_settings.rcas_attenuation = Gow3Graphics::RcasAttenuation(graphics.rcas_strength);
+    // Movie-only FSR 1 (GPU): if the presented movie image is already at the window size (e.g.
+    // 2560x1600 with a 1080p movie), its movie picture is first reduced on the GPU to the native
+    // decoded movie resolution (effective source, e.g. 1920x1200 with the fitted picture at
+    // 1920x1080), then the existing FSR pass EASUs that source to the window. Chroma follows its
+    // existing bicubic path; the pass runs before pp_pass so HDR Movie AutoHDR still follows.
+    int movie_src_w = int(image_size.width), movie_src_h = int(image_size.height);
+    bool movie_downsample = false;
+    u32 native_w = 0, native_h = 0;
+    if (graphics.movie_fsr1.load() && frame->movie && Gow3Movie::NativeSize(native_w, native_h)) {
+        int effective_w = 0, effective_h = 0;
+        if (Gow3Graphics::MovieEffectiveSource(int(native_w), int(native_h), movie_src_w,
+                                               movie_src_h, Gow3Movie::StretchMovies(),
+                                               effective_w, effective_h)) {
+            movie_src_w = effective_w;
+            movie_src_h = effective_h;
+            movie_downsample = true;
+        }
+    }
+    const bool global_fsr_upscales = graphics.fsr1.load() &&
+                                     image_size.width < frame->width &&
+                                     image_size.height < frame->height;
+    const bool movie_fsr = Gow3Graphics::MovieFsrRuns(
+        graphics.movie_fsr1.load(), frame->movie, global_fsr_upscales, movie_src_w, movie_src_h,
+        int(frame->width), int(frame->height), graphics.movie_rcas.load());
+    Gow3Settings::Get().movie_fsr1_applied = movie_fsr;
+    if (movie_fsr) {
+        fsr_settings.enable = true;
+        fsr_settings.use_rcas = graphics.movie_rcas.load();
+        fsr_settings.rcas_attenuation =
+            Gow3Graphics::RcasAttenuation(graphics.movie_rcas_strength.load());
+    } else if (frame->movie && graphics.movie_fsr1.load()) {
+        // Global FSR 1 (if it is upscaling this final frame) or no movie pass: movie RCAS, not
+        // gameplay RCAS, decides the movie frame's sharpening.
+        fsr_settings.use_rcas = graphics.movie_rcas.load();
+        fsr_settings.rcas_attenuation =
+            Gow3Graphics::RcasAttenuation(graphics.movie_rcas_strength.load());
+    }
+    if (movie_fsr) {
+        static bool logged = false;
+        static u32 logged_in_w = 0, logged_in_h = 0, logged_out_w = 0, logged_out_h = 0;
+        static u32 logged_eff_w = 0, logged_eff_h = 0, logged_native_w = 0, logged_native_h = 0;
+        if (!logged || logged_in_w != image_size.width || logged_in_h != image_size.height ||
+            logged_out_w != frame->width || logged_out_h != frame->height ||
+            logged_eff_w != u32(movie_src_w) || logged_eff_h != u32(movie_src_h) ||
+            logged_native_w != native_w || logged_native_h != native_h) {
+            logged = true;
+            logged_in_w = image_size.width;
+            logged_in_h = image_size.height;
+            logged_out_w = frame->width;
+            logged_out_h = frame->height;
+            logged_eff_w = u32(movie_src_w);
+            logged_eff_h = u32(movie_src_h);
+            logged_native_w = native_w;
+            logged_native_h = native_h;
+            const bool upscales = movie_src_w < int(frame->width) && movie_src_h < int(frame->height);
+            if (movie_downsample) {
+                std::printf("Movie: FSR 1 %s the movie frame %ux%u -> %ux%u (presented %ux%u, "
+                            "effective source %ux%u, GPU, RCAS %s)\n",
+                            upscales ? "upscales" : "sharpens", native_w, native_h, frame->width,
+                            frame->height, image_size.width, image_size.height, u32(movie_src_w),
+                            u32(movie_src_h), fsr_settings.use_rcas ? "on" : "off");
+            } else {
+                std::printf("Movie: FSR 1 %s the movie frame %ux%u -> %ux%u (GPU, RCAS %s)\n",
+                            upscales ? "upscales" : "sharpens", u32(movie_src_w), u32(movie_src_h),
+                            frame->width, frame->height, fsr_settings.use_rcas ? "on" : "off");
+            }
+            std::fflush(stdout);
+        }
+    }
     Gow3Settings::Get().image_width = int(image_size.width);
     Gow3Settings::Get().image_height = int(image_size.height);
     Gow3Settings::Get().window_width = int(frame->width);
@@ -637,8 +716,15 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         fsr_settings.use_rcas &&
         Gow3Graphics::FsrPassRuns(fsr_settings.enable, true, int(image_size.width), int(image_size.height),
                                   int(frame->width), int(frame->height));
-    image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
-                                 fsr_settings, frame->is_hdr);
+    if (movie_fsr && movie_downsample) {
+        image_view = fsr_pass.RenderMovie(
+            cmdbuf, image_view, source_image, source_format, image_size,
+            {u32(movie_src_w), u32(movie_src_h)}, {frame->width, frame->height}, fsr_settings,
+            frame->is_hdr);
+    } else {
+        image_view = fsr_pass.Render(cmdbuf, image_view, image_size,
+                                     {frame->width, frame->height}, fsr_settings, frame->is_hdr);
+    }
 
     // Vulkan has no sRGB variant of the 10-bit format, so an A2R10G10B10Srgb buffer reaches
     // the post process pass still sRGB encoded and has to be decoded there instead.
@@ -787,6 +873,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     // Request a free presentation frame.
     Frame* frame = GetRenderFrame();
+    frame->movie = false;
+    Gow3Settings::Get().movie_fsr1_applied = false;
 
     auto& scheduler = present_thread ? present_scheduler : draw_scheduler;
     scheduler.EndRendering();

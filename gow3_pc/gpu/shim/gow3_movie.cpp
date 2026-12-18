@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -50,6 +51,30 @@ struct Scratch {
 std::array<Scratch, 16> scratch;
 std::mutex scratch_mutex;
 
+// The last decoded movie frame's steady-clock nanosecond timestamp (shared movie detection).
+std::atomic<std::int64_t> last_decoded_frame_ns{0};
+// Raw and display-size patched keys of movie conversion shaders seen by ShaderKey, for
+// NoteDisplayStorageWrite / NoteDisplayDraw (no GOW3_MOVIE_SIZE required).
+std::array<std::atomic<std::uint64_t>, 16> movie_shader_keys{};
+
+// Latest native decoded movie frame size (for the GPU movie FSR 1 effective source).
+std::atomic<std::uint32_t> native_width{0};
+std::atomic<std::uint32_t> native_height{0};
+
+// Movie frames each display buffer last held (movie-only FSR 1 detection).
+struct DisplayMovie {
+    std::uint64_t address = 0;
+    bool movie = false;
+    bool movie_pending = false; // a movie compute dispatch wrote it for the coming draw
+    std::int64_t pending_ns = 0;
+};
+std::array<DisplayMovie, 16> display_movies{};
+std::uint32_t next_display = 0;
+std::mutex display_movies_mutex;
+/// A display copy draw after the movie compute dispatch is the same frame; after a movie ends a
+/// new frame's non-movie draw is at least one frame interval later and must not keep the flag.
+constexpr std::int64_t DisplayFollowNs = 4'000'000;
+
 std::uint64_t FindScratch(std::uint64_t base) {
     for (auto& entry : scratch) {
         if (entry.base.load(std::memory_order_acquire) == base) {
@@ -59,7 +84,114 @@ std::uint64_t FindScratch(std::uint64_t base) {
     return 0;
 }
 
+void AddMovieShaderKey(std::uint64_t key) {
+    if (!key) {
+        return;
+    }
+    for (auto& entry : movie_shader_keys) {
+        std::uint64_t seen = entry.load(std::memory_order_acquire);
+        if (seen == key) {
+            return;
+        }
+        if (seen == 0 && entry.compare_exchange_strong(seen, key, std::memory_order_acq_rel)) {
+            return;
+        }
+    }
+}
+
+std::int64_t SteadyNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+DisplayMovie& DisplayEntry(std::uint64_t address) {
+    for (auto& entry : display_movies) {
+        if (entry.address == address) {
+            return entry;
+        }
+    }
+    auto& entry = display_movies[next_display++ % display_movies.size()];
+    entry.address = address;
+    entry.movie = false;
+    entry.movie_pending = false;
+    entry.pending_ns = 0;
+    return entry;
+}
+
 } // namespace
+
+void NoteDecodedFrame(std::int64_t now_ns) {
+    if (now_ns > 0) {
+        last_decoded_frame_ns.store(now_ns, std::memory_order_release);
+    }
+}
+
+std::int64_t LastDecodedFrameNs() {
+    return last_decoded_frame_ns.load(std::memory_order_acquire);
+}
+
+bool MovieDecodeActive() {
+    return MovieDecodeActiveAt(SteadyNowNs(), LastDecodedFrameNs());
+}
+
+void NoteDisplayComputeWrite(std::uint64_t address, bool movie_shader) {
+    if (!address) {
+        return;
+    }
+    const bool movie = movie_shader || MovieDecodeActive();
+    const std::int64_t now_ns = SteadyNowNs();
+    std::scoped_lock lock{display_movies_mutex};
+    auto& entry = DisplayEntry(address);
+    entry.movie = movie;
+    entry.movie_pending = movie;
+    entry.pending_ns = movie ? now_ns : 0;
+}
+
+void NoteDisplayWrite(std::uint64_t address, bool movie) {
+    if (!address) {
+        return;
+    }
+    const std::int64_t now_ns = SteadyNowNs();
+    std::scoped_lock lock{display_movies_mutex};
+    auto& entry = DisplayEntry(address);
+    if (movie) {
+        entry.movie = true;
+    } else if (entry.movie_pending &&
+               MovieDecodeActiveAt(now_ns, entry.pending_ns, DisplayFollowNs)) {
+        // The game's display copy of the movie frame the compute dispatch just wrote.
+        entry.movie = true;
+    } else {
+        entry.movie = false;
+    }
+    entry.movie_pending = false;
+    entry.pending_ns = 0;
+}
+
+bool MovieFramePresented(std::uint64_t address) {
+    {
+        std::scoped_lock lock{display_movies_mutex};
+        for (const auto& entry : display_movies) {
+            if (address && entry.address == address) {
+                return entry.movie;
+            }
+        }
+    }
+    return MovieDecodeActive();
+}
+
+bool NativeSize(std::uint32_t& width, std::uint32_t& height) {
+    width = native_width.load(std::memory_order_acquire);
+    height = native_height.load(std::memory_order_acquire);
+    return width != 0 && height != 0;
+}
+
+bool StretchMovies() {
+    static const bool stretch = [] {
+        const char* env = std::getenv("GOW3_MOVIE_STRETCH");
+        return env && env[0] == '1';
+    }();
+    return stretch;
+}
 
 bool DisplaySize(std::uint32_t& width, std::uint32_t& height) {
     width = Display().width;
@@ -85,6 +217,10 @@ std::uint64_t ScaledFrameBytes() {
 
 void RecordFrame(std::uint64_t base, std::uint32_t width, std::uint32_t height, std::uint32_t pitch,
                  std::uint32_t rows) {
+    if (width && height) {
+        native_width.store(width, std::memory_order_release);
+        native_height.store(height, std::memory_order_release);
+    }
     if (!Display().width || !base) {
         return;
     }
@@ -150,20 +286,39 @@ bool IsMovieShader(const std::uint32_t* code, std::size_t words) {
 }
 
 std::uint64_t ShaderKey(std::uint64_t hash, const std::uint32_t* code, std::size_t words) {
-    if (!Display().width || !code) {
+    if (!code) {
         return hash;
     }
-    // Per thread: no lock on the draw path; one scan per shader and thread.
+    // Per thread: no lock on the draw path; one scan per shader and thread. Movie conversion
+    // shaders are registered even without GOW3_MOVIE_SIZE (the 1080p display size), so movie
+    // frames can be classified at every resolution.
     thread_local std::unordered_map<std::uint64_t, std::uint64_t> keys;
     if (const auto it = keys.find(hash); it != keys.end()) {
         return it->second;
     }
     std::uint64_t key = hash;
     if (IsMovieShader(code, words)) {
-        key ^= (std::uint64_t(Display().width) << 32 | Display().height) * 0x9e3779b97f4a7c15ull;
+        AddMovieShaderKey(hash);
+        if (Display().width) {
+            key ^= (std::uint64_t(Display().width) << 32 | Display().height) *
+                   0x9e3779b97f4a7c15ull;
+            AddMovieShaderKey(key);
+        }
     }
     keys.emplace(hash, key);
     return key;
+}
+
+bool IsMovieShaderKey(std::uint64_t key) {
+    if (!key) {
+        return false;
+    }
+    for (const auto& entry : movie_shader_keys) {
+        if (entry.load(std::memory_order_acquire) == key) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool MovieShaderConstant(std::uint32_t bits, float& patched) {

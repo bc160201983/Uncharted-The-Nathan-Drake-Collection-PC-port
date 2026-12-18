@@ -74,6 +74,21 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
   DLAA); anti-aliasing TAA (with upscaling off or FSR 1); RCAS sharpening; FPS counter. Upscaling
   saves GPU time only: where the CPU limits the frame rate (most PCs at 1080p and 1440p, Steam
   Deck) it changes little.
+  **FSR 1 for movies** (launcher Display and in-game Image tab, off by default; `movie_fsr1=1`
+  in gow3.ini or `GOW3_MOVIE_FSR1=1`) runs a GPU FSR 1 pass at the presenter on movie frames,
+  independently of the game's upscaler (FSR, DLSS, TAA, XeSS or off). When the presented movie
+  image is already at the window/output size (for example a 1080p movie shown in a 2560x1600
+  window), the GPU first reduces it to an effective source whose fitted picture is the native
+  decoded movie size (2560x1600 -> 1920x1200, picture 1920x1080 with the letterbox bars kept),
+  then the existing FSR pass EASUs that source to the window; a 4K presentation likewise reduces
+  to 1920x1080 first. Movie-only RCAS (Movie sharpening, on by default at 75%, `movie_rcas` /
+  `movie_rcas_strength` or `GOW3_MOVIE_RCAS` / `GOW3_MOVIE_RCAS_STRENGTH`) is independent of the
+  gameplay/final-image Sharpening setting. If the presented movie image is already smaller than
+  the window, that image is upscaled directly. The pass runs before HDR post-processing so Movie
+  AutoHDR still follows, uses no CPU pixel processing or thread pool, and does nothing when off
+  or on non-movie frames. Embedded UI/subtitles in the movie frame are resampled with the movie
+  (no separate UI layer is extracted). FSR 1 is an edge-directed spatial upscale/sharpen; it
+  cannot restore detail lost to a low-bitrate source.
 - **Performance:** frame rate limit 30 / 40 / 45 / 50 / 55 / 60 / 75 / 90 / 100 / 120 (60 is the
   PS4's; above 60 is experimental, and faster than 120 breaks the games' movement, so it is not
   offered; with VSync a limit at or above the monitor's refresh rate follows the monitor); frames

@@ -37,6 +37,9 @@ struct Frame {
     vk::Semaphore ready_semaphore;
     u64 ready_tick;
     bool is_hdr{false};
+    /// Shared per-frame movie flag (Gow3Movie detection, set once in PrepareFrame): consumed
+    /// by the movie-only FSR 1 pass before pp_pass.
+    bool movie{false};
     u8 id{};
 
 };

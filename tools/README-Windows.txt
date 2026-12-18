@@ -60,6 +60,17 @@ Known issues
   -> Uncharted.exe -> Vulkan/OpenGL present method: Prefer native, or use OBS Window Capture.
 - Uncharted 1 renders at most 2880x1620 and upscales to 4K (turn on FSR 1).
 - Frame rates above 120 are not offered: the games' movement breaks.
+- FSR 1 for movies (launcher Display and in-game Image tab, off by default; gow3.ini
+  movie_fsr1=1 or GOW3_MOVIE_FSR1=1) runs a GPU FSR 1 pass on movie frames independently of
+  the game's upscaler. A movie frame already at window size is first reduced on the GPU to an
+  effective source matching the native decoded movie picture (e.g. 2560x1600 -> 1920x1200 with
+  the fitted 1080p picture and bars kept), then EASU-upscaled to the window; a 4K presentation
+  reduces to 1920x1080 first. Movie-only RCAS (Movie sharpening, on by default at 75%, gow3.ini
+  movie_rcas / movie_rcas_strength or GOW3_MOVIE_RCAS / GOW3_MOVIE_RCAS_STRENGTH) is separate
+  from gameplay/final-image Sharpening. If the presented movie image is already smaller than the
+  window, it is upscaled directly; the pass runs before HDR Movie AutoHDR and does nothing when
+  off. Embedded subtitles/UI in the movie frame are resampled with it. FSR 1 is an
+  edge-directed upscale/sharpen and cannot restore detail lost to a low-bitrate source.
 
 Credits
 - Port, launcher and game fixes: BilalReloaded.

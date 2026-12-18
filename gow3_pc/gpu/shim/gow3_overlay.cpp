@@ -467,6 +467,20 @@ void ImageTab() {
         CheckRow("Upscale with FSR 1", s.fsr1,
                  "Upscales the game's image: before the HUD with the launcher's Upscaling (FSR 1), else a "
                  "smaller image to the window.");
+        CheckRow("FSR 1 for movies", s.movie_fsr1,
+                 "Runs a GPU FSR 1 pass on movie frames. A movie frame already at window size is "
+                 "first reduced on the GPU to the native decoded movie resolution (e.g. "
+                 "2560x1600 -> 1920x1200), then EASU-upscaled to the window; movie frames "
+                 "smaller than the window are upscaled directly. Movie sharpening (RCAS) below "
+                 "is separate from gameplay Sharpening; embedded subtitles/UI in the movie are "
+                 "resampled with it. Off by default.");
+        CheckRow("Movie sharpening (RCAS)", s.movie_rcas,
+                 "Sharpens the movie frame after FSR 1 EASU (AMD FidelityFX RCAS). Separate from "
+                 "Sharpening (RCAS) for gameplay and the final image; on by default.");
+        ImGui::BeginDisabled(!s.movie_rcas);
+        SliderRow("Movie sharpening strength", s.movie_rcas_strength, 0, 100, "%d%%",
+                  "How strong the movie sharpening is (75% by default).");
+        ImGui::EndDisabled();
         ImGui::BeginDisabled(rcas_blocked);
         CheckRow("Sharpening (RCAS)", s.rcas,
                  rcas_blocked && downscaling ? "No effect: the game's image is larger than the window."
@@ -507,6 +521,9 @@ void ImageTab() {
                          : scaled && *scaled ? "upscales the game before the HUD"
                          : upscaling ? "active"
                                      : "no effect (image not smaller than window)");
+        InfoRow("FSR 1 for movies", !s.movie_fsr1 ? "off"
+                                    : s.movie_fsr1_applied ? "upscales the native movie frame"
+                                                           : "on (movies only)");
         InfoRow("Sharpening", s.rcas_applied ? "applied" : "not applied");
         ImGui::EndTable();
     }
