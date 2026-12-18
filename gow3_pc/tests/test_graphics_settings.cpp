@@ -29,16 +29,29 @@ int main() {
     assert(G::FsrPassRuns(true, false, 1280, 720, 2560, 1440) && !G::FsrPassRuns(false, false, 1280, 720, 2560, 1440));
     assert(G::FsrPassRuns(false, true, 1920, 1080, 1920, 1080) && !G::FsrPassRuns(true, false, 1920, 1080, 1920, 1080));
     assert(!G::FsrPassRuns(true, true, 2560, 1440, 1920, 1080));  // larger image: regular scaling
-    // FSR 1 for movies only: needs the option, a movie frame and a smaller image; global FSR 1
-    // or a host-composited (already upscaled) display image is never upscaled twice.
-    assert(G::MovieFsrUpscales(true, true, false, false, 1920, 1080, 2560, 1440));
-    assert(!G::MovieFsrUpscales(false, true, false, false, 1920, 1080, 2560, 1440));
-    assert(!G::MovieFsrUpscales(true, false, false, false, 1920, 1080, 2560, 1440));
-    assert(!G::MovieFsrUpscales(true, true, true, false, 1920, 1080, 2560, 1440));
-    assert(!G::MovieFsrUpscales(true, true, false, true, 1920, 1080, 2560, 1440));
-    assert(!G::MovieFsrUpscales(true, true, false, false, 1920, 1080, 1920, 1080));
-    assert(!G::MovieFsrUpscales(true, true, false, false, 2560, 1440, 1920, 1080));
-    assert(!G::MovieFsrUpscales(true, true, false, false, 1920, 1080, 1920, 1440));
+    // GPU movie FSR 1 effective source: a presented 2560x1600 movie (2560x1440 picture)
+    // downscales to 1920x1200 (1920x1080 picture, bars kept) before EASU to the window; a 4K
+    // presentation reduces to 1920x1080; stretched movies reduce to native size; a presentation
+    // already at native picture scale needs no downsample.
+    int eff_w = 0, eff_h = 0;
+    assert(G::MovieEffectiveSource(1920, 1080, 2560, 1600, false, eff_w, eff_h) &&
+           eff_w == 1920 && eff_h == 1200);
+    assert(G::MovieEffectiveSource(1920, 1080, 3840, 2160, false, eff_w, eff_h) &&
+           eff_w == 1920 && eff_h == 1080);
+    assert(G::MovieEffectiveSource(1920, 1080, 2560, 1600, true, eff_w, eff_h) &&
+           eff_w == 1920 && eff_h == 1080);
+    assert(!G::MovieEffectiveSource(1920, 1080, 1920, 1080, false, eff_w, eff_h));
+    assert(!G::MovieEffectiveSource(1920, 1080, 1920, 1200, false, eff_w, eff_h));
+    assert(!G::MovieEffectiveSource(0, 1080, 2560, 1600, false, eff_w, eff_h));
+    // The movie pass runs when the source is smaller than the window (EASU), or at the same
+    // size only for movie RCAS; global FSR 1 upscaling the final frame takes precedence.
+    assert(G::MovieFsrRuns(true, true, false, 1920, 1200, 2560, 1600, false));
+    assert(!G::MovieFsrRuns(false, true, false, 1920, 1200, 2560, 1600, false));
+    assert(!G::MovieFsrRuns(true, false, false, 1920, 1200, 2560, 1600, false));
+    assert(!G::MovieFsrRuns(true, true, true, 1920, 1200, 2560, 1600, false));
+    assert(!G::MovieFsrRuns(true, true, false, 1920, 1080, 1920, 1080, false));
+    assert(G::MovieFsrRuns(true, true, false, 1920, 1080, 1920, 1080, true));
+    assert(!G::MovieFsrRuns(true, true, false, 2560, 1600, 1920, 1080, true));
     assert(G::EffectiveFps(0, 120) == 120 && G::EffectiveFps(240, 120) == 120 && G::EffectiveFps(60, 240) == 60);
     // Presentation is capped independently from the engine's simulation rate.
     assert(G::PresentLimit(120) == 120 && G::PresentLimit(240) == G::MaxFpsLimit);

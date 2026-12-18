@@ -2270,9 +2270,10 @@ class Launcher:
                                               sharpening)
         self.ini_toggle(
             page, "movie_fsr1", "FSR 1 for movies (cutscenes)",
-            "Upscales the native decoded cutscene movie picture itself to the size it is shown at "
-            "with FSR 1 EASU on luma and Movie sharpening (RCAS); chroma keeps bicubic. "
-            "Gameplay keeps its own Upscaling setting. Off by default.")
+            "Runs a GPU FSR 1 pass on cutscene movies, independently of gameplay's Upscaling. "
+            "A movie frame already at window size is reduced on the GPU to the native decoded "
+            "resolution first, then EASU-upscaled to the window; Movie sharpening (RCAS) is "
+            "separate from gameplay Sharpening. Off by default.")
 
         def movie_sharpening(parent):
             value = (self.ini.get("movie_rcas_strength", "75")

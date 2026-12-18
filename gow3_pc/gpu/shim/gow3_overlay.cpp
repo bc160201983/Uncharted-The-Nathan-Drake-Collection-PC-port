@@ -468,10 +468,12 @@ void ImageTab() {
                  "Upscales the game's image: before the HUD with the launcher's Upscaling (FSR 1), else a "
                  "smaller image to the window.");
         CheckRow("FSR 1 for movies", s.movie_fsr1,
-                 "Upscales the native decoded movie picture (720p/1080p) to the size it is shown "
-                 "at with FSR 1 EASU on luma (and movie RCAS below); chroma keeps "
-                 "bicubic. Gameplay keeps its own upscaler; the HUD, subtitles and this menu "
-                 "stay as drawn. Off by default.");
+                 "Runs a GPU FSR 1 pass on movie frames. A movie frame already at window size is "
+                 "first reduced on the GPU to the native decoded movie resolution (e.g. "
+                 "2560x1600 -> 1920x1200), then EASU-upscaled to the window; movie frames "
+                 "smaller than the window are upscaled directly. Movie sharpening (RCAS) below "
+                 "is separate from gameplay Sharpening; embedded subtitles/UI in the movie are "
+                 "resampled with it. Off by default.");
         CheckRow("Movie sharpening (RCAS)", s.movie_rcas,
                  "Sharpens the movie frame after FSR 1 EASU (AMD FidelityFX RCAS). Separate from "
                  "Sharpening (RCAS) for gameplay and the final image; on by default.");

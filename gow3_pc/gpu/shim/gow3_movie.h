@@ -74,22 +74,10 @@ bool IsMovieShader(const std::uint32_t* code, std::size_t words);
 bool IsMovieShaderKey(std::uint64_t key);
 // A movie shader literal at the display size; false for any other value.
 bool MovieShaderConstant(std::uint32_t bits, float& patched);
-/// Host movie FSR 1 (decoder path): when enabled, the native decoded movie frame's luma is
-/// scaled with FSR 1 EASU (and RCAS when `rcas` is on, at `rcas_attenuation`) to the picture
-/// size it is shown at, instead of bicubic; chroma follows the existing bicubic scale.
-void ConfigureMovieFsr1(bool enabled, bool rcas, float rcas_attenuation);
-bool MovieFsr1Active();
-bool MovieFsr1Rcas();
-float MovieFsr1RcasAttenuation();
-/// True when the last decoded movie frame's luma was FSR 1 upscaled by the decoder.
-bool MovieFsr1Applied();
-/// Scales the native decoded luma plane (src_w x src_h, 8-bit) into the picture area
-/// (left,top,fit_w,fit_h) of the display-size scratch luma plane using FSR 1 EASU, followed
-/// by RCAS when configured. Frame rows outside the fit area are left untouched (black bars).
-void ScaleMovieLumaFsr1(const std::uint8_t* src_y, std::uint32_t src_pitch,
-                        std::uint32_t src_w, std::uint32_t src_h, std::uint8_t* dst_y,
-                        std::uint32_t dst_pitch, std::uint32_t left, std::uint32_t top,
-                        std::uint32_t fit_w, std::uint32_t fit_h);
+/// Native size of the latest decoded movie frame (for the GPU movie FSR 1 effective source).
+bool NativeSize(std::uint32_t& width, std::uint32_t& height);
+/// GOW3_MOVIE_STRETCH=1: movie frames fill the display instead of keeping their shape.
+bool StretchMovies();
 
 // An image over a recorded frame described with the display size: the plane in the scratch
 // frame, else as decoded (address, size and pitch in elements). bits: bits per element (8 luma,

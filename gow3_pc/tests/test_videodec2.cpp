@@ -93,48 +93,10 @@ int main() {
     assert(Gow3Movie::MovieFramePresented(0x4000));
     Gow3Movie::NoteDisplayWrite(0x4000, false);
     assert(!Gow3Movie::MovieFramePresented(0x4000));
-    // Host movie FSR 1 (decoder path): EASU on the native luma plane to the picture area;
-    // flat areas stay put, edges/letterbox are sane, RCAS follows the configured sharpness.
-    assert(!Gow3Movie::MovieFsr1Active());
-    Gow3Movie::ConfigureMovieFsr1(true, false, 1.0f);
-    assert(Gow3Movie::MovieFsr1Active() && !Gow3Movie::MovieFsr1Rcas());
-    const u32 sw = 320, sh = 180, fw = 512, fh = 288, dw = 512, dh = 320, top = 16;
-    std::vector<u8> sy(sw * sh);
-    for (u32 y = 0; y < sh; ++y) {
-        for (u32 x = 0; x < sw; ++x) {
-            u8 v = 64;
-            if (x >= 160) v = 192;                 // step edge
-            if (y >= 140 && ((x / 3) & 1)) v = 220; // fine detail
-            sy[y * sw + x] = v;
-        }
-    }
-    std::vector<u8> dy(dw * dh, 0);
-    Gow3Movie::ScaleMovieLumaFsr1(sy.data(), sw, sw, sh, dy.data(), dw, 0, top, fw, fh);
-    assert(Gow3Movie::MovieFsr1Applied());
-    assert(dy[0] == 0 && dy[(dh - 1) * dw] == 0); // letterbox bars untouched
-    assert(std::abs(int(dy[(top + 20) * dw + 40]) - 64) <= 3);
-    assert(std::abs(int(dy[(top + 20) * dw + fw - 40]) - 192) <= 3);
-    assert(std::abs(int(dy[(top + 60) * dw + 256]) - int(dy[(top + 60) * dw + 250])) > 80);
-    std::vector<u8> no_rcas = dy;
-    Gow3Movie::ConfigureMovieFsr1(true, true, 0.5f);
-    assert(Gow3Movie::MovieFsr1Rcas());
-    std::vector<u8> with_rcas(dw * dh, 0);
-    Gow3Movie::ScaleMovieLumaFsr1(sy.data(), sw, sw, sh, with_rcas.data(), dw, 0, top, fw, fh);
-    int rcas_diff = 0;
-    for (size_t i = 0; i < dy.size(); ++i) {
-        assert(!((i / dw) < top || (i / dw) >= top + fh) || with_rcas[i] == 0);
-        rcas_diff += std::abs(int(with_rcas[i]) - int(no_rcas[i]));
-    }
-    assert(rcas_diff > 1000);
-    // RCAS off again; a weaker RCAS moves fewer values.
-    std::vector<u8> soft_rcas(dw * dh, 0);
-    Gow3Movie::ConfigureMovieFsr1(true, true, 4.0f);
-    Gow3Movie::ScaleMovieLumaFsr1(sy.data(), sw, sw, sh, soft_rcas.data(), dw, 0, top, fw, fh);
-    int soft_diff = 0;
-    for (size_t i = 0; i < dy.size(); ++i) soft_diff += std::abs(int(soft_rcas[i]) - int(no_rcas[i]));
-    assert(soft_diff < rcas_diff);
-    Gow3Movie::ConfigureMovieFsr1(false, false, 1.0f);
-    assert(!Gow3Movie::MovieFsr1Active());
+    // Native decoded movie size is recorded even when no display-size scratch copy is made;
+    // the GPU movie FSR 1 pass uses it for the effective source resolution.
+    u32 native_w = 0, native_h = 0;
+    assert(Gow3Movie::NativeSize(native_w, native_h) && native_w == 64 && native_h == 48);
     av_parser_close(parser); avcodec_free_context(&parsing);
     assert(!sceVideodec2Reset(decoder));
     output.this_size=8;
