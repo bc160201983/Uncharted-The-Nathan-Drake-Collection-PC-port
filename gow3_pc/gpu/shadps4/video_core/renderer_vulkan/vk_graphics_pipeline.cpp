@@ -173,6 +173,17 @@ struct GraphicsPipeline::HdrVariantSource {
     vk::PipelineCache pipeline_cache{};
     bool float_candidate = false;
     bool shadow_candidate = false;
+    // gow3: auxiliary TCS/TES/discard-FS modules compiled by the constructor are owned here when
+    // a live HDR variant can rebuild this pipeline from them.
+    vk::Device device{};
+    std::vector<vk::ShaderModule> owned_modules;
+    ~HdrVariantSource() {
+        for (const vk::ShaderModule module : owned_modules) {
+            if (module) {
+                device.destroyShaderModule(module);
+            }
+        }
+    }
 };
 
 static constexpr std::array LogicalStageToStageBit = {
@@ -326,6 +337,28 @@ GraphicsPipeline::GraphicsPipeline(
 
     boost::container::static_vector<vk::PipelineShaderStageCreateInfo, MaxShaderStages>
         shader_stages;
+    // gow3 (crossfork-port): the auxiliary stage modules compiled below are ours to destroy once
+    // the pipeline is created, unless an HDR variant source takes them over.
+    std::vector<vk::ShaderModule> owned_aux_modules;
+    struct AuxModuleGuard {
+        std::vector<vk::ShaderModule>* modules;
+        vk::Device device;
+        bool transferred = false;
+        ~AuxModuleGuard() {
+            if (!transferred) {
+                for (const vk::ShaderModule module : *modules) {
+                    if (module) {
+                        device.destroyShaderModule(module);
+                    }
+                }
+            }
+        }
+    } aux_guard{&owned_aux_modules, device};
+    const auto add_aux_module = [&](const std::vector<u32>& code) {
+        const auto module = CompileSPV(code, device);
+        owned_aux_modules.push_back(module);
+        return module;
+    };
     auto stage = u32(Shader::SwStage::Vertex);
     if (infos[stage]) {
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
@@ -357,7 +390,7 @@ GraphicsPipeline::GraphicsPipeline(
         }
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eTessellationControl,
-            .module = CompileSPV(sdata.tcs, instance.GetDevice()),
+            .module = add_aux_module(sdata.tcs),
             .pName = "main",
         });
     }
@@ -376,7 +409,7 @@ GraphicsPipeline::GraphicsPipeline(
         }
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eTessellationEvaluation,
-            .module = CompileSPV(sdata.tes, instance.GetDevice()),
+            .module = add_aux_module(sdata.tes),
             .pName = "main",
         });
     }
@@ -395,7 +428,7 @@ GraphicsPipeline::GraphicsPipeline(
         }
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eFragment,
-            .module = CompileSPV(sdata.fragment, instance.GetDevice()),
+            .module = add_aux_module(sdata.fragment),
             .pName = "main",
         });
     }
@@ -638,6 +671,9 @@ GraphicsPipeline::GraphicsPipeline(
         source->pipeline_cache = pipeline_cache;
         source->float_candidate = float_candidate;
         source->shadow_candidate = shadow_candidate;
+        source->device = device;
+        source->owned_modules = owned_aux_modules;
+        aux_guard.transferred = true;
         for (const auto& stage : shader_stages) {
             if (source->stage_count < source->stages.size()) {
                 source->stages[source->stage_count++] = {stage.stage, stage.module};
