@@ -667,7 +667,15 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
                     draw.vertex.valid = false;
                     const auto* vs = sel.infos[static_cast<u32>(Shader::SwStage::Vertex)];
                     if (vs && sel.fetch_shader) {
-                        PrepareVertexInputs(*vs, *sel.fetch_shader, *regs, draw.vertex, arena);
+                        sigjmp_buf recover;
+                        if (sigsetjmp(recover, 1) == 0) {
+                            runtime_fault_recover = &recover;
+                            PrepareVertexInputs(*vs, *sel.fetch_shader, *regs, draw.vertex, arena);
+                            runtime_fault_recover = nullptr;
+                        } else {
+                            runtime_fault_recover = nullptr;
+                            draw.vertex.valid = false;
+                        }
                     }
                     draw.state.store(PreparedDraw::Ready, std::memory_order_release);
                 } else {
