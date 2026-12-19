@@ -207,22 +207,26 @@ static ABI int32_t cond_init(GuestCond **out, void **attr, const char *name) {
 }
 static int32_t ensure_cond(GuestCond **cond) {
     if (!cond) return orbis_error(EINVAL);
-    if (__atomic_load_n((uintptr_t *)cond, __ATOMIC_ACQUIRE) >= 2) return 0;
+    uintptr_t value = __atomic_load_n((uintptr_t *)cond, __ATOMIC_ACQUIRE);
+    if (value == 2) return orbis_error(EINVAL);
+    if (value >= 2) return 0;
     pthread_mutex_lock(&static_init);
     int32_t e = 0;
     if ((uintptr_t)*cond < 2) {
         GuestCond *c = NULL;
         e = cond_init(&c, NULL, NULL);
         if (!e) __atomic_store_n(cond, c, __ATOMIC_RELEASE);
+    } else if ((uintptr_t)*cond == 2) {
+        e = orbis_error(EINVAL);
     }
     pthread_mutex_unlock(&static_init);
     return e;
 }
 static ABI int32_t cond_destroy(GuestCond **cond) {
-    if (!cond) return orbis_error(EINVAL);
+    if (!cond || (uintptr_t)*cond == 2) return orbis_error(EINVAL);
     if ((uintptr_t)*cond < 2) return 0;
     int e = pthread_cond_destroy(&(*cond)->native);
-    if (!e) { free(*cond); *cond = NULL; }
+    if (!e) { free(*cond); *cond = (GuestCond *)(uintptr_t)2; }
     return orbis_error(e);
 }
 
