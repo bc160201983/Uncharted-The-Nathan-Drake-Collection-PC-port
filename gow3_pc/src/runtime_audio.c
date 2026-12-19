@@ -30,13 +30,13 @@
 #define VOLUME_0DB 32768
 
 typedef struct {
+    pthread_mutex_t lock;
     int used, type, channels, is_float, frames, sample_bytes, std_layout, downmix;
     int32_t volume[8];
     SDL_AudioStream *stream;
     uint64_t next_deadline_ns; /* next return of sceAudioOutOutput */
     int64_t adjust_ns; int window_min, window_count; /* queue level control */
     uint64_t last_output_us;
-    pthread_mutex_t lock;
     FILE *dump;                     /* GOW3_AUDIO_DUMP: raw converted PCM per port */
     FILE *input_dump;               /* Diagnostic PCM before gain/channel conversion. */
     int stats;
@@ -116,7 +116,10 @@ static Port *port_of(int32_t handle, int32_t *error) {
 static ABI int32_t audio_init(void) {
     pthread_mutex_lock(&table_lock);
     int32_t r=initialized ? ERR_ALREADY_INIT : 0;
-    initialized=1;
+    if (!initialized) {
+        for (int i=0;i<PORTS;++i) pthread_mutex_init(&ports[i].lock,NULL);
+        initialized=1;
+    }
     pthread_mutex_unlock(&table_lock);
     return r;
 }
@@ -135,8 +138,8 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
     for (int i=first;i<=last;++i) if (!ports[i].used) { id=i; break; }
     if (id<0) { pthread_mutex_unlock(&table_lock); return ERR_PORT_FULL; }
     Port *p=&ports[id];
-    memset(p,0,sizeof(*p));
-    pthread_mutex_init(&p->lock,NULL);
+    pthread_mutex_lock(&p->lock);
+    memset((char *)p+sizeof(p->lock),0,sizeof(*p)-sizeof(p->lock));
     p->used=1; p->type=type; p->channels=channels[format]; p->is_float=format>=3 && format!=6;
     p->sample_bytes=p->is_float ? 4 : 2; p->frames=(int)length; p->std_layout=format>=6;
     for (int c=0;c<8;++c) p->volume[c]=VOLUME_0DB;
@@ -159,9 +162,11 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
         p->input_dump=fopen(path,"wb");
     }
     ++ports_opened;
+    int ch=p->channels, is_flt=p->is_float, down=p->downmix;
+    pthread_mutex_unlock(&p->lock);
     pthread_mutex_unlock(&table_lock);
-    printf("Runtime: audio port %d opened (type %d, %d ch, %s, %u frames%s)\n",id,type,p->channels,p->is_float ? "float" : "s16",length,
-           p->downmix ? ", downmixed to stereo" : "");
+    printf("Runtime: audio port %d opened (type %d, %d ch, %s, %u frames%s)\n",id,type,ch,is_flt ? "float" : "s16",length,
+           down ? ", downmixed to stereo" : "");
     return (type<<16) | id | 0x20000000;
 }
 static ABI int32_t audio_close(int32_t handle) {
@@ -189,6 +194,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
     pthread_mutex_unlock(&table_lock);
     if (!p) return error;
     pthread_mutex_lock(&p->lock);
+    if (!p->used) { pthread_mutex_unlock(&p->lock); return ERR_NOT_OPENED; }
     size_t samples=(size_t)p->frames*(size_t)p->channels, bytes=samples*(size_t)p->sample_bytes;
     uint64_t period=(uint64_t)p->frames*1000000000u/48000u;
     if (data) {
@@ -225,7 +231,13 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
         if (pace) {
             uint64_t now=now_ns();
             if (!p->next_deadline_ns || now>p->next_deadline_ns+8*period) p->next_deadline_ns=now; /* start or stall: restart cadence */
-            else sleep_until(p->next_deadline_ns);
+            else {
+                uint64_t target=p->next_deadline_ns;
+                pthread_mutex_unlock(&p->lock);
+                sleep_until(target);
+                pthread_mutex_lock(&p->lock);
+                if (!p->used) { pthread_mutex_unlock(&p->lock); return ERR_NOT_OPENED; }
+            }
             p->next_deadline_ns+=period;
         }
         if (p->stream) {
