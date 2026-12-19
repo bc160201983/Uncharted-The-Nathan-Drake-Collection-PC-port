@@ -135,6 +135,7 @@ StagingBufferRef StagingBufferPool::RequestFromRing(Ring& ring, u64 size, u64 al
 }
 
 StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool deferred) {
+    std::scoped_lock lk{large_mutex};
     auto& cache = large_caches[u32(type)];
     const u64 max_size = std::max(size + size / 4, RoundAllocationSize(size));
 
@@ -179,6 +180,7 @@ StagingBufferRef StagingBufferPool::RequestLarge(u64 size, MemoryType type, bool
 }
 
 void StagingBufferPool::FreeDeferred(const StagingBufferRef& ref) {
+    std::scoped_lock lk{large_mutex};
     auto& cache = large_caches[u32(ref.type)];
     const auto it = std::ranges::find_if(
         cache, [&](const LargeBuffer& entry) { return entry.buffer.get() == ref.buffer; });
@@ -198,10 +200,13 @@ void StagingBufferPool::TickFrame() {
         TrimRing(rings[i], low ? 2 : keep_blocks,
                  low ? LARGE_IDLE_FRAMES_LOW_VRAM : RING_IDLE_FRAMES);
     }
-    for (u32 i = 0; i < NUM_TYPES; ++i) {
-        TrimLarge(large_caches[i], i == u32(MemoryType::DeviceLocal) && g_low_video_memory
-                                       ? LARGE_IDLE_FRAMES_LOW_VRAM
-                                       : LARGE_IDLE_FRAMES);
+    {
+        std::scoped_lock lk{large_mutex};
+        for (u32 i = 0; i < NUM_TYPES; ++i) {
+            TrimLarge(large_caches[i], i == u32(MemoryType::DeviceLocal) && g_low_video_memory
+                                           ? LARGE_IDLE_FRAMES_LOW_VRAM
+                                           : LARGE_IDLE_FRAMES);
+        }
     }
     PublishStats();
     // gow3 statistics: the pool's size over time (a growing pool means growing per-use scans
@@ -213,11 +218,14 @@ void StagingBufferPool::TickFrame() {
         for (const Ring& ring : rings) {
             ring_blocks += ring.blocks.size();
         }
-        for (const auto& cache : large_caches) {
-            large += cache.size();
-            for (const LargeBuffer& entry : cache) {
-                held += entry.held;
-                large_bytes += entry.buffer->SizeBytes();
+        {
+            std::scoped_lock lk{large_mutex};
+            for (const auto& cache : large_caches) {
+                large += cache.size();
+                for (const LargeBuffer& entry : cache) {
+                    held += entry.held;
+                    large_bytes += entry.buffer->SizeBytes();
+                }
             }
         }
         std::printf("Staging pool: %llu ring blocks (16 MB), %llu large buffers (%llu held, %llu MB)\n",
@@ -267,8 +275,11 @@ void StagingBufferPool::PublishStats() const {
         for (const Block& block : rings[i].blocks) {
             bytes += block.buffer->SizeBytes();
         }
-        for (const LargeBuffer& entry : large_caches[i]) {
-            bytes += entry.buffer->SizeBytes();
+        {
+            std::scoped_lock lk{large_mutex};
+            for (const LargeBuffer& entry : large_caches[i]) {
+                bytes += entry.buffer->SizeBytes();
+            }
         }
         if (bytes != 0) {
             group.rows.push_back({.name = names[i], .bytes = bytes});
