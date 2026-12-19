@@ -337,7 +337,6 @@ void TextureCache::ProcessDownloadImages() {
                         std::bit_cast<u8*>(copy->guest_address), copy->staging.mapped, copy->size);
                     runtime.GetStagingPool().FreeDeferred(copy->staging);
                 } else {
-                    WatchReadback<true>(copy->guest_address, copy->size);
                     if (Vulkan::WaitDiagnostics::Enabled()) {
                         // Which images go back to RAM each frame (the report lists the busiest).
                         auto* slot = std::ranges::find(readback_images, image.info.guest_address,
@@ -351,9 +350,12 @@ void TextureCache::ProcessDownloadImages() {
                                      slot->cpu_accesses, image.info.pixel_format};
                         }
                     }
+                    // Publish the pending readback and flag before arming page protection so a
+                    // faulting guest thread never observes has_pending_readbacks == false.
                     pending_readbacks.Push(copy->guest_address, copy->size,
                         scheduler.CurrentTick(), copy->staging);
                     has_pending_readbacks.store(true, std::memory_order_release);
+                    WatchReadback<true>(copy->guest_address, copy->size);
                     ++readbacks_queued;
                     readbacks_peak_bytes = std::max(readbacks_peak_bytes, pending_readbacks.Bytes());
                 }
