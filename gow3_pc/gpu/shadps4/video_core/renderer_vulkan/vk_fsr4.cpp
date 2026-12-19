@@ -86,6 +86,8 @@ struct Fsr4Upscaler::Impl {
     // gow3: FSR 4.1.1 (upscaler=fsr411): the replay of AMD's 4.1.1 DLL (fsr411/).
     std::unique_ptr<Fsr411::Upscaler> fsr411;
     std::deque<u64> fsr411_ticks; ///< scheduler ticks of its recent frames (constant ring)
+    u32 fsr411_out_w = 0, fsr411_out_h = 0;
+    bool fsr411_ultra = false;
     std::string fsr411_described;
 
     Impl(const Instance& instance_, Scheduler& scheduler_)
@@ -98,7 +100,7 @@ struct Fsr4Upscaler::Impl {
     /// `recording`: called while a frame's command buffer is being recorded; it is left open
     /// (Finish() would submit it under the caller).
     void Destroy(bool recording = false) {
-        if (!backend_ok && !context_ok) {
+        if (!backend_ok && !context_ok && !fsr411) {
             return;
         }
         if (recording) {
@@ -113,6 +115,11 @@ struct Fsr4Upscaler::Impl {
         if (backend_ok) {
             ffxFsr4VkDestroyContext(reinterpret_cast<FfxFsr4VkContext*>(scratch.data()));
             backend_ok = false;
+        }
+        if (fsr411) {
+            fsr411.reset();
+            fsr411_ticks.clear();
+            fsr411_described.clear();
         }
         backend = {};
         in_flight.clear();
@@ -257,10 +264,25 @@ struct Fsr4Upscaler::Impl {
             fsr411 = std::make_unique<Fsr411::Upscaler>(instance.GetPhysicalDevice(), instance.GetDevice(),
                                                         env && env[0] ? env : "fsr4_411");
         }
-        // Its constant ring holds kFramesInFlight frames: the oldest must be done.
-        while (fsr411_ticks.size() >= Fsr411::kFramesInFlight) {
-            scheduler.Wait(fsr411_ticks.front());
-            fsr411_ticks.pop_front();
+        // Wait for all in-flight FSR 4.1.1 frames before any preset/size change that destroys
+        // pipelines/images inside fsr411->Record(), otherwise wait until ring slot is free.
+        const bool preset_ultra = f.preset >= 4;
+        const bool needs_recreate =
+            f.output.width != fsr411_out_w || f.output.height != fsr411_out_h ||
+            preset_ultra != fsr411_ultra;
+        if (needs_recreate) {
+            while (!fsr411_ticks.empty()) {
+                scheduler.Wait(fsr411_ticks.front());
+                fsr411_ticks.pop_front();
+            }
+            fsr411_out_w = f.output.width;
+            fsr411_out_h = f.output.height;
+            fsr411_ultra = preset_ultra;
+        } else {
+            while (fsr411_ticks.size() >= Fsr411::kFramesInFlight) {
+                scheduler.Wait(fsr411_ticks.front());
+                fsr411_ticks.pop_front();
+            }
         }
         Fsr411::Frame g;
         g.cmdbuf = f.cmdbuf;
