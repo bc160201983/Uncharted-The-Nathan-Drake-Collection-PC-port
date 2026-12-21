@@ -67,6 +67,23 @@ Player-facing highlights are in [tools/release-notes/v0.9.0.md](tools/release-no
   into `user/trophy/names.txt`; Trophies tab tooltips/popups/footer use them, with a live
   `trophy_names` checkbox (default on) in the overlay and per-game launcher toggle. Missing caches
   fall back to the old picture-only UI.
+- **Broader fork/PR ports**: ambient-occlusion center-texel fix for RTX vertical stripes (TLOU
+  #232 / Guistevan; recompiler pass from Caio Magalhaes `37a23ff`, adapted to Uncharted SSAO
+  hashes with `_aoc` cache suffix and launcher toggle); jittered-viewport 1 px padding for the
+  bottom/right edge flicker (TLOU PR #219); TAA live-switch race (TLOU PR #214/#216); copy queue
+  from another family on single-queue GPUs (TLOU #216); NaN color-output guard (Supermedo #109);
+  V_MOVREL window for U2 tiled lighting (Supermedo #859); scalar EXEC divergence (Supermedo #468);
+  texture-set memo (Supermedo #697); RegDirty 64-bit/countr_zero (#804); U1 string-interner clamp
+  (#906); oversized recording command overflow (#222); PS4 address-range retry (#406); near-pool
+  reservation (#743); PS4 FPU state (#180); atomic launcher settings (#605); AppContent metadata
+  (#353/#839); Windows key capture/numpad (#809/#473); FSR 4.1.1 in-flight wait; TLOU/gravityrush
+  write-fault/readback/staging/V# guards, audio-port/thread/condvar/file-race fixes and shader
+  module leak; PistonPort HTILE stencil clear and file EFAULT retry; recent shadPS4 backports
+  (#5723/#5724/#5725/#5719/#5769/#5796); Mevlock COND_EXEC dword, specialization resource-length,
+  texture cache SubresourceExtent levels+layers and ResolveOverlap UAF, 64-bpp tiling order,
+  subgroup stage requirement, minimized/surface-lost swapchain guards and draw-offset no-copy.
+  New launcher toggles cover the AO center fix, viewport padding, NaN guard, V_MOVREL bound and
+  spare copy queue. Crash minidumps are opt-in (`GOW3_CRASH_DUMP=1`), text reports remain default on.
 - **Build and tests**: actions upgraded to checkout@v7/setup-python@v7/upload-artifact@v7; vendored
   ImGui 1.93.1, magic_enum 0.10.0, miniz and Xbyak refreshed; FSR-Vulkan patches 0001-0006 kept
   on pinned `c64f093`. Optional PGO/LTO workflow (`pgo=off|generate|use`, `lto` false default)

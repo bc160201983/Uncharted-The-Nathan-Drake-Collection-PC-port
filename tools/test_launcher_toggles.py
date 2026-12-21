@@ -37,6 +37,11 @@ TOGGLE_DEFAULTS = {
     "shader_const_ubo": False,
     "shader_fs_contract": False,
     "shader_relaxed_float": False,
+    "shader_nan_guard": True,
+    "shader_movrel_window": True,
+    "shader_ao_center_texel": True,
+    "jitter_viewport_pad": True,
+    "copy_family": True,
     "water_ripple_dt": True,
     "crash_reports": True,
     "crash_minidumps": False,
@@ -49,6 +54,11 @@ TOGGLE_ENV = {
     "shader_const_ubo": "GOW3_CONST_UBO",
     "shader_fs_contract": "GOW3_FS_CONTRACT",
     "shader_relaxed_float": "GOW3_RELAXED_FLOAT",
+    "shader_nan_guard": "GOW3_NAN_GUARD",
+    "shader_movrel_window": "GOW3_MOVREL_WINDOW",
+    "shader_ao_center_texel": "GOW3_AO_CENTER_TEXEL",
+    "jitter_viewport_pad": "GOW3_JITTER_VIEWPORT_PAD",
+    "copy_family": "GOW3_COPY_FAMILY",
     "water_ripple_dt": "UNCHARTED_WATER_RIPPLE_DT",
     "crash_reports": "GOW3_CRASH_REPORT",
     "crash_minidumps": "GOW3_CRASH_DUMP",
@@ -76,6 +86,11 @@ class ToggleDefaultsAndMappingTests(unittest.TestCase):
             "GOW3_CONST_UBO": "0",
             "GOW3_FS_CONTRACT": "0",
             "GOW3_RELAXED_FLOAT": "0",
+            "GOW3_NAN_GUARD": "1",
+            "GOW3_MOVREL_WINDOW": "1",
+            "GOW3_AO_CENTER_TEXEL": "1",
+            "GOW3_JITTER_VIEWPORT_PAD": "1",
+            "GOW3_COPY_FAMILY": "1",
             "UNCHARTED_WATER_RIPPLE_DT": "1",
             "GOW3_CRASH_REPORT": "1",
             "GOW3_CRASH_DUMP": "0",
@@ -436,6 +451,11 @@ class LauncherUiWiringTests(unittest.TestCase):
         self.assertFalse(app.widgets["shader_const_ubo"].enabled)  # parent is off by default
         self.assertFalse(app.widgets["shader_fs_contract"].value)
         self.assertFalse(app.widgets["shader_relaxed_float"].value)
+        self.assertTrue(app.widgets["shader_nan_guard"].value)
+        self.assertTrue(app.widgets["shader_movrel_window"].value)
+        self.assertTrue(app.widgets["shader_ao_center_texel"].value)
+        self.assertTrue(app.widgets["jitter_viewport_pad"].value)
+        self.assertTrue(app.widgets["copy_family"].value)
         self.assertTrue(app.widgets["water_ripple_dt"].value)
         self.assertTrue(app.widgets["crash_reports"].value)
         self.assertFalse(app.widgets["crash_minidumps"].value)

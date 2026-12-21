@@ -281,6 +281,11 @@ HARDENING_TOGGLES = {
     "shader_const_ubo": ("GOW3_CONST_UBO", False),
     "shader_fs_contract": ("GOW3_FS_CONTRACT", False),
     "shader_relaxed_float": ("GOW3_RELAXED_FLOAT", False),
+    "shader_nan_guard": ("GOW3_NAN_GUARD", True),
+    "shader_movrel_window": ("GOW3_MOVREL_WINDOW", True),
+    "shader_ao_center_texel": ("GOW3_AO_CENTER_TEXEL", True),
+    "jitter_viewport_pad": ("GOW3_JITTER_VIEWPORT_PAD", True),
+    "copy_family": ("GOW3_COPY_FAMILY", True),
     "water_ripple_dt": ("UNCHARTED_WATER_RIPPLE_DT", True),
     "crash_reports": ("GOW3_CRASH_REPORT", True),
     "crash_minidumps": ("GOW3_CRASH_DUMP", False),
@@ -2981,6 +2986,41 @@ class Launcher:
             "changes denormal, NaN and rounding behaviour, so visual differences are possible; "
             "vertex and compute shaders keep the exact modes. Next launch; changed shaders compile "
             "once under their own cache names.")
+        self.config_toggle(
+            page, "shader_nan_guard", "Guard float colour outputs from NaN (recommended on)",
+            "On by default: NaN written to a floating-point colour target becomes 0, so one bad "
+            "pixel cannot grow into a black 16x16 block through the games' tiled post-processing "
+            "(seen in Uncharted 2 on Steam Deck / RADV). Infinity is left unchanged. Off restores "
+            "the raw game outputs for A/B testing. Shaders compile once under their own cache name.")
+        self.config_toggle(
+            page, "shader_movrel_window", "Bound Uncharted 2 tiled-lighting selects (recommended on)",
+            "On by default for one Uncharted 2 lighting shader: its register-indexed select only "
+            "reaches the four-register light mask instead of selecting among all allocated "
+            "registers on every light-loop iteration. The upstream port measured 47 -> 55 FPS in "
+            "a dense scene with the image unchanged. Off restores the full select range. Next "
+            "launch; the shader compiles once under its own cache name.")
+        self.config_toggle(
+            page, "shader_ao_center_texel", "Ambient-occlusion centers on texel centers (RTX stripes fix, recommended on)",
+            "On by default: the games' ambient-occlusion compute shaders read center depth and "
+            "normals on a boundary between full-size texels. On some NVIDIA RTX cards the sampler "
+            "picks one neighbor in a repeating pattern, making vertical stripes fixed to the "
+            "screen. The fix reads the center of the exact texel instead, keeping the AO kernel "
+            "and blur unchanged. Off uses the game's original coordinates for A/B testing. Next "
+            "launch; affected shaders compile once under their own cache name.")
+        self.config_toggle(
+            page, "jitter_viewport_pad", "Pad jittered viewports by 1 pixel (edge flicker fix, recommended on)",
+            "On by default: negative temporal jitter can put the viewport's bottom/right edge a "
+            "fraction inside the target, leaving a flickering bright line with FSR 3, TAA, XeSS or "
+            "FSR 4. The jittered viewport is padded by one pixel (half on each side); the picture "
+            "center, jitter and scale are unchanged. Off restores the unpadded viewport for A/B "
+            "testing. Next launch.")
+        self.config_toggle(
+            page, "copy_family", "Use a spare GPU queue for uploads (single-queue GPUs, recommended on)",
+            "On by default where the graphics card offers only one graphics queue (some Intel Arc "
+            "and AMD Windows/RADV systems): upload copies take an urgent queue from another queue "
+            "family when available, with buffers shared between them. This can remove long "
+            "level-load stalls. Off keeps the old single-queue path; restart required. If a driver "
+            "misbehaves with it, turn it off and report.")
         self.config_toggle(
             page, "pipeline_binaries", "Cache Vulkan pipeline binaries (experimental, next launch)",
             "Experimental, off by default; restart required. Saves compiled Vulkan pipelines to a "
