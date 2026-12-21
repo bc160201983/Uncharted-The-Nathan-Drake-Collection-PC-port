@@ -441,7 +441,10 @@ private:
     /// `intervals` (optional) gets the x span of each primitive, in the vertex units.
     bool HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset,
                    HudLayout::Extent& extent, std::string* detail = nullptr,
-                   std::vector<std::pair<float, float>>* intervals = nullptr) const;
+                   std::vector<std::pair<float, float>>* intervals = nullptr,
+                   bool* typed_position = nullptr) const;
+    /// GOW3_HUD_TRACE: HUD extent scans since the last report (count, vertices, time).
+    u64 hud_extent_scans = 0, hud_extent_vertices = 0, hud_extent_ns = 0;
     void NoteHudTarget(const RenderState& state);
     /// Clip-disabled UI draws get their HUD placement through the vertex shader's push-constant
     /// viewport scale/offset instead of a Vulkan viewport.
