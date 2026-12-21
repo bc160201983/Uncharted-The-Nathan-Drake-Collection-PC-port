@@ -1,4 +1,4 @@
-﻿# Changelog
+# Changelog
 
 Uncharted: The Nathan Drake Collection PC port, by **BilalReloaded**
 ([YouTube](https://www.youtube.com/@BilalReloaded/videos), [GitHub](https://github.com/bc160201983)).
