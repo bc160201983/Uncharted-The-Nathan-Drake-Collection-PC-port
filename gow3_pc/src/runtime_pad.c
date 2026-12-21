@@ -19,6 +19,7 @@
 #include "runtime.h"
 #include "gpu/gow3gpu.h"
 #include "runtime_gamesettings.h"
+#include "runtime_gyro.h"
 #include "runtime_uc2mp_diag.h"
 #include "runtime_uc2mp_tick.h"
 #include <stdio.h>
@@ -149,13 +150,14 @@ static int pad_latch_enabled(void) {
     return value;
 }
 
+static void gyro_forget_pad(void);
 static SDL_Gamepad *current_gamepad(void) {
     if (!sdl_ready) {
         sdl_ready = SDL_WasInit(SDL_INIT_GAMEPAD) ? 1 : SDL_InitSubSystem(SDL_INIT_GAMEPAD) ? 1 : -1;
         if (sdl_ready>0 && pad_latch_enabled()) SDL_AddEventWatch(pad_tap_watch,NULL);
     }
     if (sdl_ready<0) return NULL;
-    if (gamepad && !SDL_GamepadConnected(gamepad)) { SDL_CloseGamepad(gamepad); gamepad=NULL; }
+    if (gamepad && !SDL_GamepadConnected(gamepad)) { SDL_CloseGamepad(gamepad); gamepad=NULL; gyro_forget_pad(); }
     if (!gamepad) {
         int count=0;
         SDL_JoystickID *ids=SDL_GetGamepads(&count);
@@ -163,6 +165,7 @@ static SDL_Gamepad *current_gamepad(void) {
         if (ids && count>want) {
             gamepad=SDL_OpenGamepad(ids[want]);
             if (gamepad) {
+                gyro_forget_pad();
                 ++connected_count; printf("Runtime: gamepad connected: %s%s\n",SDL_GetGamepadName(gamepad),
                                           pad_index() ? " (GOW3_PAD_INDEX)" : "");
                 apply_light_bar(gamepad);
@@ -504,9 +507,10 @@ static void sync_controls(void) {
     const int mouse=apply_button_map(&mouse_map,&stick_keys,controls.mouse_map,MAP_MOUSE);
     if (pad || keys || mouse)
         printf("Runtime: pad map: %d gamepad, %d keyboard and %d mouse entries\n",pad,keys,mouse);
-    printf("Runtime: controls: mouse %s (sensitivity %.2f%s), controller camera speed %.2f, button icons %d\n",
+    printf("Runtime: controls: mouse %s (sensitivity %.2f%s), controller camera speed %.2f, button icons %d%s\n",
            controls.mouse ? "on" : "off",controls.mouse_sens,controls.mouse_invert ? ", inverted" : "",
-           controls.stick_speed,controls.prompts);
+           controls.stick_speed,controls.prompts,
+           controls.gyro ? ", gyro aiming on" : "");
     publish_prompts();
     pad_prompts_stale=1;
 }
@@ -597,6 +601,78 @@ static int sample_mouse(PadData *d) {
     d->right_y=(uint8_t)(sy<-1.0f ? 0 : sy>1.0f ? 255 : (int)(128.0f+sy*127.0f));
     return used;
 }
+/* Gyro aiming (runtime_gyro.h): the gamepad's gyro sensor (SDL_SENSOR_GYRO, radians per second)
+ * adds to the right stick, after the gamepad, keyboard and mouse have set it, only while the
+ * player is aiming with a gun (runtime_pad_aim_held: the Aim action's button in Controls, L2/LT
+ * by default). Off by default; GOW3_GYRO, the in-game Controls tab and the launcher enable it.
+ * The sensor is only enabled while the setting is on (battery), read in the existing pad lock
+ * and resets on disconnect. */
+static SDL_Gamepad *gyro_pad;
+static int gyro_sensor; /* 0 off, 1 enabled, -1 could not be enabled */
+static int gyro_has; /* the current gamepad reports SDL_SENSOR_GYRO */
+static int gyro_logged;
+static GyroFilter gyro_filter;
+
+static void gyro_forget_pad(void) {
+    gyro_pad=NULL; gyro_sensor=0; gyro_has=0; gyro_logged=0;
+    gyro_filter_reset(&gyro_filter);
+}
+static void gyro_sensor_sync(SDL_Gamepad *g) {
+    if (g!=gyro_pad) {
+        gyro_pad=g; gyro_sensor=0; gyro_logged=0;
+        gyro_has=g && SDL_GamepadHasSensor(g,SDL_SENSOR_GYRO);
+        gyro_filter_reset(&gyro_filter);
+    }
+    const int want=controls.gyro && g && gyro_has;
+    if (want && gyro_sensor==0) {
+        if (SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,true)) {
+            gyro_sensor=1;
+            gyro_filter_reset(&gyro_filter);
+            printf("Runtime: gyro aiming on: %s, sensor %.0f Hz\n",SDL_GetGamepadName(g),
+                   SDL_GetGamepadSensorDataRate(g,SDL_SENSOR_GYRO));
+            fflush(stdout);
+        } else {
+            gyro_sensor=-1;
+            if (!gyro_logged) {
+                gyro_logged=1;
+                printf("Runtime: gyro aiming: cannot enable the gyro sensor: %s\n",SDL_GetError());
+                fflush(stdout);
+            }
+        }
+    } else if (!want && gyro_sensor!=0) {
+        if (gyro_sensor==1 && g) SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,false);
+        gyro_sensor=0;
+        gyro_filter_reset(&gyro_filter);
+    } else if (controls.gyro && g && !gyro_has && !gyro_logged) {
+        gyro_logged=1;
+        printf("Runtime: gyro aiming: %s has no gyro sensor; gyro has no effect\n",SDL_GetGamepadName(g));
+        fflush(stdout);
+    }
+}
+static void gyro_add_stick(PadData *d, float add_x, float add_y) {
+    if (add_x==0.0f && add_y==0.0f) return;
+    float x=((float)d->right_x-128.0f)/127.0f+add_x;
+    float y=((float)d->right_y-128.0f)/127.0f+add_y;
+    x=x<-1.0f ? -1.0f : x>1.0f ? 1.0f : x;
+    y=y<-1.0f ? -1.0f : y>1.0f ? 1.0f : y;
+    const int ix=(int)(128.0f+x*127.0f), iy=(int)(128.0f+y*127.0f);
+    d->right_x=(uint8_t)(ix<0 ? 0 : ix>255 ? 255 : ix);
+    d->right_y=(uint8_t)(iy<0 ? 0 : iy>255 ? 255 : iy);
+}
+/* aiming is runtime_pad_aim_held() (the Aim action's button from Controls, L2/LT by default);
+ * only then is the stick moved. When not aiming (including while the settings menu is open)
+ * this still calibrates and tracks the bias. */
+static void gyro_tick(PadData *d, int aiming) {
+    if (!controls.gyro || gyro_sensor!=1 || !gyro_pad) return;
+    float raw[3];
+    if (!SDL_GetGamepadSensorData(gyro_pad,SDL_SENSOR_GYRO,raw,3)) return;
+    const GyroConfig cfg={.sens=controls.gyro_sens,.vertical=controls.gyro_vertical,
+                          .deadzone=controls.gyro_deadzone,.smoothing=controls.gyro_smoothing,
+                          .invert=controls.gyro_invert};
+    float sx=0.0f, sy=0.0f;
+    gyro_filter_sample(&gyro_filter,&cfg,raw[0],raw[1],d->timestamp,aiming,&sx,&sy);
+    if (aiming) gyro_add_stick(d,sx,sy);
+}
 static void sample_host(PadData *d) {
     memset(d,0,sizeof(*d));
     d->left_x=d->left_y=d->right_x=d->right_y=128;
@@ -605,9 +681,10 @@ static void sample_host(PadData *d) {
     d->timestamp=now_us();
     SDL_Gamepad *g=current_gamepad();
     prompt_activity.keyboard=prompt_activity.gamepad=0;
-    if (gow3gpu_overlay_captures_input()) return; /* settings menu open: neutral input */
-    const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
     sync_controls();
+    gyro_sensor_sync(g);
+    if (gow3gpu_overlay_captures_input()) { gyro_tick(d,0); return; } /* settings menu open: neutral input */
+    const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
     runtime_gamesettings_tick();
     publish_pad_prompts(g);
     int keyboard_used=0, gamepad_used=0;
@@ -660,6 +737,7 @@ static void sample_host(PadData *d) {
     if (d->buttons & BTN_L2) d->l2=255;
     __atomic_store_n(&pad_aim_held,(d->buttons & BTN_L2) || d->l2>30,__ATOMIC_RELAXED);
     if (d->buttons & BTN_R2) d->r2=255;
+    gyro_tick(d,runtime_pad_aim_held());
     prompt_activity.keyboard=keyboard_used;
     prompt_activity.gamepad=gamepad_used;
     prompt_activity.connected=g!=NULL;
