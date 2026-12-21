@@ -4,11 +4,13 @@ Every fixture is synthetic (fake NP communication ids and fake trophy texts), ma
 folder: no game files or real trophy names are needed. Adapted from Supermedo/uncharted_pc
 tests/test_trophies.py (GPL-2.0-or-later) for this port's cache format and probe hook.
 """
+import os
 import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -250,6 +252,18 @@ class ProbeHookTests(unittest.TestCase):
         self.assertIsNone(probe.add_trophy_names(env, self.root / 'no-game', self.user))
         self.assertNotIn('GOW3_TROPHY_NAMES', env)
         self.assertFalse((self.user / 'trophy' / 'names.txt').exists())
+
+    def test_cache_is_prepared_even_when_names_start_hidden(self):
+        # The runtime switch (GOW3_TROPHY_NAMES_SHOW / trophy_names) only hides the texts; the
+        # probe still prepares the cache so turning them on live in the Trophies tab works.
+        fixture(self.game, 1, 'NPWR09798_00', npbind=True)
+        env = {}
+        with mock.patch.dict(os.environ, {'GOW3_TROPHY_NAMES_SHOW': '0'}):
+            cache = probe.add_trophy_names(env, self.game, self.user)
+        self.assertEqual(cache, self.user / 'trophy' / 'names.txt')
+        self.assertEqual(env['GOW3_TROPHY_NAMES'], str(cache))
+        self.assertNotIn('GOW3_TROPHY_NAMES_SHOW', env)
+        self.assertEqual(trophy_names.read_cache(cache)['sets'][1]['trophies'][1]['name'], 'Erster')
 
 
 if __name__ == '__main__':

@@ -243,6 +243,9 @@ INI_DEFAULTS = {
     "async_shaders": "1", "fsr1": "0", "movie_fsr1": "0", "rcas": "1", "rcas_strength": "75",
     "movie_rcas": "1", "movie_rcas_strength": "75",
     "show_fps": "1",
+    # Trophy names and descriptions (gow3_trophies.cpp / gow3_settings.cpp): read from the cache
+    # the launcher prepares from the player's own trophy packs. Live in the Trophies tab too.
+    "trophy_names": "1",
     "upscaler": "off", "sharpen": "1", "sharpness": "0.30", "frame_gen": "0", "frame_gen_multiplier": "2",
     "xess_dll": "",
     "hdr": "0", "hdr_peak_nits": "1000", "hdr_game_nits": "203", "hdr_game_brightness": "100",
@@ -265,8 +268,77 @@ CHEATS = (("invincible", "Invincible", "Nate takes no damage. All three games.")
           ("noreload", "No reload", "The magazine never empties. Uncharted 2 and 3."),
           ("grenades", "Infinite grenades", "Grenades never run out. Uncharted 3."),
           ("onehit", "One-hit kills", "Enemies go down with one hit. Uncharted 3."))
+# Launcher-only toggles of the port hardening work (launcher.json): config key -> (environment
+# variable read by tools/probe_uncharted.py or the runtime, default). They are global (the shader
+# cache, water-ripple patch, crash handlers and pipeline-binary store are prepared before/at
+# process start), never live: a change applies on the next launch. Not here: internal rollback and
+# diagnostic switches (GOW3_RWLOCK_FRONT, GOW3_SEMA_FRONT, GOW3_THREAD_FRONT, cache versions,
+# pipeline-binary size limits) and PGO build inputs (workflow dispatch only).
+HARDENING_TOGGLES = {
+    "shader_early_fragment_tests": ("GOW3_EARLY_FRAGMENT_TESTS", True),
+    "shader_flatbuf_ubo": ("GOW3_FLATBUF_UBO", False),
+    "shader_const_ubo": ("GOW3_CONST_UBO", False),
+    "shader_fs_contract": ("GOW3_FS_CONTRACT", False),
+    "shader_relaxed_float": ("GOW3_RELAXED_FLOAT", False),
+    "water_ripple_dt": ("UNCHARTED_WATER_RIPPLE_DT", True),
+    "crash_reports": ("GOW3_CRASH_REPORT", True),
+    "crash_minidumps": ("GOW3_CRASH_DUMP", True),
+    "pipeline_binaries": ("GOW3_PIPELINE_BINARIES", False),
+}
 LAUNCHER_DEFAULTS = {"game": "u1", "diagnostics": True, "game_dir": "", "check_updates": True, "language": "1",
-                     "unlock": False}
+                     "unlock": False, "parallel_warmup": "off",
+                     **{key: default for key, (_, default) in HARDENING_TOGGLES.items()}}
+
+
+def parallel_warmup_mode(value):
+    """The parallel_warmup choice for GOW3_PARALLEL_WARMUP (vk_warmup_inbox.h).
+
+    Older launcher.json files stored a bool: True meant GOW3_PARALLEL_WARMUP=1, which the runtime
+    still reads as Auto; False/unset is Off. The choice stores "off", "auto" (the runtime's
+    automatic thread count: one worker on four cores or fewer, otherwise all but two cores, at
+    most six) or an explicit "2".."6".
+    Anything unknown stays Off, the serial warm-up."""
+    if value is True:
+        return "auto"
+    if value is False or value is None:
+        return "off"
+    if isinstance(value, int):
+        return str(value) if 2 <= value <= 6 else ("auto" if value == 1 else "off")
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on", "auto"):
+        return "auto"
+    if text in ("2", "3", "4", "5", "6"):
+        return text
+    return "off"
+
+
+def toggle_enabled(config, key, default=False):
+    """A toggle value from launcher.json or a settings ini (bools, numbers or yes/no/on strings)."""
+    value = config.get(key, default)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def hardening_env(config):
+    """Environment for the global HARDENING_TOGGLES rows and the parallel warm-up choice.
+
+    Called for every launch (tools/probe_uncharted.py copies os.environ into the runtime's env).
+    Every variable is written, so a value inherited from an older launch cannot keep a feature on
+    that the launcher has switched off. GOW3_CONST_UBO is forced off without GOW3_FLATBUF_UBO=1:
+    constant-only uniform buffers are a specialization of the flat uniform-block path.
+    Per-game live settings (trophy_names) travel in probe-u*.ini (GOW3_CONFIG) instead, so one
+    game's environment cannot override another game's choice in the Collection menu."""
+    env = {}
+    for key, (variable, default) in HARDENING_TOGGLES.items():
+        env[variable] = "1" if toggle_enabled(config, key, default) else "0"
+    if env["GOW3_FLATBUF_UBO"] != "1":
+        env["GOW3_CONST_UBO"] = "0"
+    # "off"/unset/0 keep the serial warm-up (vk_warmup_inbox.h: ParallelWarmupThreads); "auto" or
+    # the explicit thread count 2..6 are passed as such.
+    mode = parallel_warmup_mode(config.get("parallel_warmup", "off"))
+    env["GOW3_PARALLEL_WARMUP"] = "0" if mode == "off" else mode
+    return env
 
 # The PS4's system language (its id, as sceSystemServiceParamGetInt reports it) for the 22 languages
 # the Collection has text for (all three games; text1/ps4/<n>.common in core.psarc). Each game's main
@@ -1299,6 +1371,11 @@ def read_config():
                         games.setdefault(game, {}).update(entry)
             stored = {**older, **stored, "games": games}
     config.update(stored)
+    # Parallel warm-up was a bool in older configs: True -> Auto, False/unset -> Off. New global
+    # toggles are read as booleans; bad hand edits fall back to their defaults alone.
+    config["parallel_warmup"] = parallel_warmup_mode(config.get("parallel_warmup", "off"))
+    for key, (_, default) in HARDENING_TOGGLES.items():
+        config[key] = toggle_enabled(config, key, default)
     # Version 2: render resolutions above 1080p crash in gameplay; earlier presets chose them.
     if config.get("version", 1) < 2:
         config["resolution"] = "1920x1080"
@@ -2202,6 +2279,30 @@ class Launcher:
                              self.f_small, recommended)
         self.widgets[key] = self.row(page, title, hint, factory)
 
+    def config_toggle(self, page, key, title, hint, default=None):
+        """A global launcher.json toggle (HARDENING_TOGGLES): change_config saves it and play()
+        passes it on through hardening_env(). Its widget is kept in self.widgets for the tests."""
+        if default is None:
+            default = HARDENING_TOGGLES.get(key, (None, False))[1]
+
+        def factory(parent):
+            return Toggle(parent, self.s, toggle_enabled(self.config, key, default),
+                          lambda v, k=key: self.change_config(k, bool(v)))
+        self.widgets[key] = self.row(page, title, hint, factory)
+        return self.widgets[key]
+
+    def refresh_shader_opt_controls(self):
+        """Constant-only uniform buffers need the flat uniform-block path: grey the child toggle
+        out while that parent is off (the runtime ignores it then too)."""
+        widget = self.widgets.get("shader_const_ubo")
+        if not isinstance(widget, Toggle):
+            return
+        enabled = toggle_enabled(self.config, "shader_flatbuf_ubo", False)
+        widget.set_enabled(enabled)
+        hint = getattr(widget, "hint_label", None)
+        if hint is not None:
+            hint.config(fg=TEXT if enabled else MUTED)
+
     def page_setup(self):
         page = self.page()
         self.setup_intro = tk.Label(page, text="", font=self.f_body, bg=BG, fg=MUTED, anchor="w")
@@ -2529,6 +2630,11 @@ class Launcher:
         self.ini_toggle(page, "show_fps", "Show performance counter",
                         "FPS, temperatures and memory in a corner of the screen. Insert, then the Overlay "
                         "tab, changes it in the game too.")
+        self.ini_toggle(page, "trophy_names", "Show trophy names and descriptions",
+                        "In the Trophies tab of the in-game menu and on trophy-earned popups: trophy "
+                        "names and descriptions read from your own copy of the game. Off shows trophy "
+                        "pictures only. Live: the in-game Trophies tab has the same checkbox, and the "
+                        "choice is saved per game in its settings file (probe-u*.ini).")
         self.overlay_panel(page)
         self.refresh_frame_gen_multiplier()
         self.sync_sharpening()
@@ -2756,13 +2862,27 @@ class Launcher:
                         "Fewer stutters when you reach new areas. Recommended on.")
 
         def parallel_warmup(parent):
-            return Toggle(parent, self.s, bool(self.config.get("parallel_warmup", False)),
-                          lambda v: self.change_config("parallel_warmup", bool(v)))
+            # Older configs had a bool here (True -> Auto, False/unset -> Off); read_config and
+            # parallel_warmup_mode keep reading them; the choice stores "off", "auto" or "2".."6".
+            value = parallel_warmup_mode(self.config.get("parallel_warmup", "off"))
+            return Segmented(parent, (("off", "Off"), ("auto", "Auto"), ("2", "2"), ("3", "3"),
+                                      ("4", "4"), ("5", "5"), ("6", "6")),
+                             value, lambda v: self.change_config("parallel_warmup", v), self.f_small)
         self.widgets["parallel_warmup"] = self.row(
-            page, "Prepare cached shaders in parallel (experimental)",
-            "Reads the shader and pipeline cache on several threads instead of one, so the first "
-            "minutes of a session stutter less. It only matters on 6 threads or more; turn it off if "
-            "a game hangs while preparing.", parallel_warmup)
+            page, "Prepare cached shaders in parallel (experimental, next launch)",
+            "Startup only, not live: applies the next time a game starts (relaunch an open game). "
+            "Builds the cached pipelines on worker threads while the loading screen ticks, so the "
+            "first minutes stutter less; the cache is still read and shader modules created in "
+            "order. Off: one thread. Auto: one worker on 4 cores or fewer, otherwise all but two "
+            "(at most 6). 2-6: that many workers. Turn it off if a game hangs while preparing.",
+            parallel_warmup)
+
+        self.config_toggle(
+            page, "water_ripple_dt", "Water ripples follow frame time above 60 FPS (all games, next launch)",
+            "Fixes rain and water ripples running too fast above 60 FPS: each simulation step now "
+            "follows frame time, capped at 1/60 s as it is at 60 FPS. Applied to the game executable "
+            "when the game starts (all three games; needs update 1.02), so it is not live: relaunch "
+            "the game to apply a change. Off restores the original fixed 1/60 s step.")
 
         def multithreaded(parent):
             return Toggle(parent, self.s, self.game_settings()["multithreaded"],
@@ -2796,6 +2916,66 @@ class Launcher:
                  "Smaller memory reserves: about 0.5 GB less video memory (Uncharted 2 at 720p: "
                  "2.1 -> 1.5 GB). Auto, the default, turns it on for graphics cards with 4 GB or less.",
                  video_memory)
+
+        tk.Label(page, text="SHADER AND PIPELINE OPTIMIZATIONS (all games; next launch, not live)",
+                 font=self.f_small, bg=BG, fg=GOLD, anchor="w",
+                 wraplength=self.width - 2 * self.px(40) - self.px(30), justify="left").pack(
+            side="top", fill="x", pady=(self.px(10), self.px(2)))
+        tk.Label(page, text="The compiled-shader cache is global and shared by all three games. These "
+                            "switches are read when a game starts, so a change applies on the next launch "
+                            "(relaunch an open game); they are not in the in-game menu. A change can "
+                            "recompile the affected shaders once on the next launch; the opt-in switches "
+                            "keep their own cache names, so turning one off again can reuse the cache it "
+                            "left behind.",
+                 font=self.f_small, bg=BG, fg=MUTED, anchor="w",
+                 wraplength=self.width - 2 * self.px(40) - self.px(30), justify="left").pack(
+            side="top", fill="x", pady=(0, self.px(8)))
+        self.config_toggle(
+            page, "shader_early_fragment_tests", "Early fragment tests (recommended on)",
+            "On by default: when the game asks for its depth/stencil test before the pixel shader, "
+            "the shader now requests it on the GPU, so hidden pixels are rejected before shading. "
+            "Off restores late tests for A/B testing. Shaders that write depth or a stencil reference "
+            "always keep late tests. Takes effect on the next launch; changing it gives the affected "
+            "pipelines a separate cache key, so they compile once after a change.")
+        self.config_toggle(
+            page, "shader_flatbuf_ubo", "Uniform-buffer shader constants (experimental)",
+            "Experimental opt-in. Passes each shader's flat constant data as a 64 KiB uniform buffer "
+            "instead of a storage buffer: can lower draw cost on some cards. Needs "
+            "uniformBufferStandardLayout and a 64 KiB uniform range (skipped otherwise). In a similar "
+            "port this caused particles to render as coloured squares on AMD's Windows driver (cause "
+            "unknown), so enable only to test and turn it off if anything looks wrong. Next launch; "
+            "changed shaders compile once under their own cache names.")
+        self.config_toggle(
+            page, "shader_const_ubo", "Constant-only buffers in uniform blocks (experimental)",
+            "Only works with 'Uniform-buffer shader constants' above turned on; disabled while that "
+            "is off. Also passes guest buffers read only by scalar constant loads as uniform blocks: "
+            "a small draw-cost saving in testing, no measured route gain, and reads past the 64 KiB "
+            "block return zeros. Same AMD Windows particle-artefact risk as above. Next launch; "
+            "changed shaders compile once under their own cache names.")
+        self.config_toggle(
+            page, "shader_fs_contract", "Fragment FMA contraction (experimental)",
+            "Opt-in. Lets the driver fuse multiply-adds in pixel shaders into FMA instructions: can "
+            "speed up the final image pass on some cards. Results may differ in the last bit from the "
+            "PS4's unfused math, so enable only if you accept that; vertex and compute shaders stay "
+            "exact. Next launch; changed shaders compile once under their own cache names.")
+        self.config_toggle(
+            page, "shader_relaxed_float", "Relaxed pixel-shader float modes (experimental)",
+            "Experimental, AMD-oriented risk. Drops the denormal-flush/preserve and signed-zero/NaN-"
+            "preserve modes plus the FMA contraction limit in pixel shaders, for drivers whose "
+            "compiler holds back on them: can greatly speed up heavy effects on some cards. It "
+            "changes denormal, NaN and rounding behaviour, so visual differences are possible; "
+            "vertex and compute shaders keep the exact modes. Next launch; changed shaders compile "
+            "once under their own cache names.")
+        self.config_toggle(
+            page, "pipeline_binaries", "Cache Vulkan pipeline binaries (experimental, next launch)",
+            "Experimental, off by default; restart required. Saves compiled Vulkan pipelines to a "
+            "bounded on-disk store: at most 256 KiB per pipeline and 256 MiB in total (fixed "
+            "defaults). Drivers with small binaries (AMD: about 4.5 KB) can skip pipeline "
+            "compilation on later launches, so the first launch fills the store and later ones start "
+            "faster; larger binaries such as NVIDIA's (~2 MB) are skipped and the driver's own "
+            "cache is used. Restored binaries may stay in RAM in the driver, so watch memory use. "
+            "Off removes old cached pipeline binaries on the next launch.")
+        self.refresh_shader_opt_controls()
 
         self.fps_note = tk.Label(page, text="", font=self.f_small, bg=BG, fg=GOLD, anchor="w")
         self.fps_note.pack(side="top", fill="x")
@@ -3299,6 +3479,18 @@ class Launcher:
                           lambda v: self.change_config("diagnostics", v))
         self.row(page, "Performance log", "Writes frame rate statistics to the log every 5 seconds. Helps when "
                                           "you report a problem.", diagnostics)
+        self.config_toggle(
+            page, "crash_reports", "Crash reports",
+            "If the game, its graphics driver or the GPU library crashes, write a local crash report "
+            "with the fault, registers and call stacks to the analysis crashes folder; the launcher's "
+            "crash message names the report. Nothing is uploaded. Not live: crash handlers are "
+            "installed when the game starts, so a change applies on the next launch. Off also stops "
+            "the minidump.")
+        self.config_toggle(
+            page, "crash_minidumps", "Crash minidumps (Windows)",
+            "With crash reports on, also save a Windows minidump (.dmp) beside the report for a "
+            "debugger; it can be large. Off keeps the text crash report only. Not live: applies on "
+            "the next launch.")
 
         def torch_forward(parent):
             return Toggle(parent, self.s, self.config.get("torch_forward", True),
@@ -4139,6 +4331,8 @@ class Launcher:
     def change_config(self, key, value):
         self.config[key] = value
         write_config(self.config)
+        if key == "shader_flatbuf_ubo":
+            self.refresh_shader_opt_controls()
 
     # -- game -------------------------------------------------------------------------------
 
@@ -4205,10 +4399,13 @@ class Launcher:
         env["UNCHARTED_JOB_SLEEP"] = {"off": "0", "on": "1"}.get(str(self.config.get("job_sleep", "auto")), "auto")
         # renderer_vulkan/vk_instance.cpp: 1 on, auto (cards of 4.5 GiB or less), anything else off
         env["GOW3_LOW_VRAM"] = {"on": "1", "auto": "auto"}.get(str(self.config.get("low_vram", "auto")), "0")
-        # vk_pipeline_serialization.cpp: the cached pipelines are read on one thread unless this is 1.
-        env.pop("GOW3_PARALLEL_WARMUP", None)
-        if self.config.get("parallel_warmup", False):
-            env["GOW3_PARALLEL_WARMUP"] = "1"
+        # Global hardening toggles (HARDENING_TOGGLES: shader optimizations, water-ripple fix,
+        # crash reports/minidumps, pipeline binaries, parallel warm-up choice). Always written so
+        # an inherited variable cannot keep a feature on that has been switched off here.
+        env.update(hardening_env(self.config))
+        # Trophy names are a per-game live setting in probe-u*.ini (GOW3_CONFIG, read by the
+        # runtime); drop an inherited global override so it cannot contradict that file.
+        env.pop("GOW3_TROPHY_NAMES_SHOW", None)
         env["UNCHARTED_LANGUAGE"] = str(self.config.get("language", "1"))
         env["UNCHARTED_SPEAKERS"] = str(self.config.get("speakers", "auto"))
         env["UNCHARTED_U3_EXPOSURE"] = str(self.config.get("u3_exposure", "0"))

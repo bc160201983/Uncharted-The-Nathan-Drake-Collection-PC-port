@@ -11,6 +11,7 @@
 #include <mutex>
 #include <SDL3/SDL.h>
 #include "gow3_overlay.h"
+#include "gow3_settings.h"
 
 namespace Gow3Trophies {
 namespace {
@@ -262,6 +263,8 @@ void SetList(const std::string& pack_path, int list, const u32 earned[4]) {
             std::printf("Trophies: no trophy pack at %s\n", pack.c_str());
         }
     }
+    // The cache is loaded even while trophy_names is off: the in-game toggle can show the
+    // already-parsed names immediately without restarting or the probe preparing it again.
     const char* names_path = std::getenv("GOW3_TROPHY_NAMES");
     if (!names_path || !names_path[0]) {
         names.clear();
@@ -300,9 +303,11 @@ void Earned(int id) {
         std::snprintf(progress, sizeof(progress), "%d of %zu trophies", count, ids.size());
         const std::string game = GameName(list_number);
         const std::string* name = nullptr;
-        if (const auto set = names.find(list_number); set != names.end()) {
-            if (const auto found = set->second.find(id); found != set->second.end()) {
-                name = &found->second.name;
+        if (Gow3Settings::Get().trophy_names.load()) {
+            if (const auto set = names.find(list_number); set != names.end()) {
+                if (const auto found = set->second.find(id); found != set->second.end()) {
+                    name = &found->second.name;
+                }
             }
         }
         line = name && !name->empty() ? *name + "\n" + game + " - " + progress : game + "\n" + progress;
@@ -322,10 +327,13 @@ Summary List() {
     summary.list = list_number;
     summary.ids = Ids();
     const auto set = names.find(list_number);
+    // Off behaves like the old picture-only UI (before the names cache existed): no names,
+    // details, hidden flags or grades, and names_loaded stays false for the footer fallback.
+    const bool show_names = Gow3Settings::Get().trophy_names.load();
     for (const int id : summary.ids) {
         summary.earned.push_back(IsEarned(flags, id));
         const TrophyText* trophy = nullptr;
-        if (set != names.end()) {
+        if (show_names && set != names.end()) {
             if (const auto found = set->second.find(id); found != set->second.end()) {
                 trophy = &found->second;
             }

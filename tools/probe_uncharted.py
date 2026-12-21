@@ -1598,6 +1598,26 @@ def remove_pipeline_binaries(cache):
     threading.Thread(target=work, name="remove-pipeline-binaries", daemon=True).start()
 
 
+def pipeline_binaries_requested(env):
+    """GOW3_PIPELINE_BINARIES: the launcher's toggle passes 1 (on) or 0 (off). Read like the
+    runtime's EmulatorSettingsImpl::Flag (vk_instance.cpp): unset/empty or not starting with
+    1/y/t is off. The 256 KiB per-file and 256 MiB store guards are runtime side."""
+    value = env.get("GOW3_PIPELINE_BINARIES")
+    return bool(value) and value[0] in ("1", "y", "t")
+
+
+def configure_pipeline_binaries(env, cache):
+    """Applies the bounded pipeline binary store switch before a launch. An inherited =1 (the
+    launcher's enabled toggle or a test) is kept and the store is left alone; off (the default,
+    or the launcher's =0) removes the old pipeline binary store as before. Returns whether the
+    store is in use."""
+    env.setdefault("GOW3_PIPELINE_BINARIES", "0")
+    enabled = pipeline_binaries_requested(env)
+    if not enabled:
+        remove_pipeline_binaries(Path(cache))
+    return enabled
+
+
 def instance_suffix():
     """UNCHARTED_INSTANCE=<n> (n >= 2; co-op tests, 25 Oct 2026): another game on this PC with its
     own folders (analysis/<game>-i<n>, analysis/uncharted-user-i<n>), so that two instances can
@@ -2185,10 +2205,9 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     # No pipeline binaries (24 Oct 2026). Each pipeline made from one kept its ~2 MB in memory:
     # Uncharted 2 used 15.5 GB of RAM with them and 7.0 GB without, and loaded its pipelines in
     # 40 s instead of 9.6 s (the graphics driver's own shader cache does the job, faster).
-    # GOW3_PIPELINE_BINARIES=1 (test-env.txt) turns them back on.
-    env.setdefault("GOW3_PIPELINE_BINARIES", "0")
-    if env["GOW3_PIPELINE_BINARIES"] == "0":
-        remove_pipeline_binaries(Path(env["GOW3_GPU_USER_DIR"]) / "cache")
+    # GOW3_PIPELINE_BINARIES=1 (launcher toggle or test-env.txt) turns them back on, now with
+    # the runtime's size guards; the launcher passes 1 or 0, and an inherited 1 is kept.
+    configure_pipeline_binaries(env, Path(env["GOW3_GPU_USER_DIR"]) / "cache")
     env["GOW3_TOGGLE_FILE"] = str(user / "disabled-optimizations.txt")
     env["GOW3_LOADEXEC_FILE"] = str(loadexec)
     if args.capture:

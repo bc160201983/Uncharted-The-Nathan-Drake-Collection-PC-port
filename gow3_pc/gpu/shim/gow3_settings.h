@@ -95,6 +95,12 @@ struct Values {
     std::atomic<float> reactive_max{0.9f};
     std::atomic<int> debug_view{DebugNone};
     std::atomic<bool> show_fps{false};
+    /// Trophy names and descriptions in the Trophies tab and earned popups (gow3_trophies.cpp):
+    /// on by default, live in the Trophies tab. Off shows pictures only; the probe still prepares
+    /// the optional names cache so the checkbox can show names immediately. Saved as trophy_names
+    /// in the settings file; GOW3_TROPHY_NAMES_SHOW overrides it at start (the cache path itself
+    /// is GOW3_TROPHY_NAMES, a different variable).
+    std::atomic<bool> trophy_names{true};
     /// Performance overlay (gow3_perf_stats.h): items shown, font size and background opacity
     /// in percent, corner (0 top left, 1 top right, 2 bottom left, 3 bottom right), layout
     /// (0 one line, 1 one item per line). menu_tab: the menu's last tab.

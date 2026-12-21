@@ -1687,11 +1687,21 @@ const char* TrophyGradeName(char grade) {
 // The running game's trophies: earned pictures bright, the others dimmed.
 void TrophiesTab() {
     trophy_tab_shown = true;
+    auto& s = Gow3Settings::Get();
+    // Live: the trophies code reads the atomic every frame, so cached names appear or disappear
+    // at once. Store() marks the settings dirty; closing the menu saves it to the game's ini.
+    Checkbox("Show trophy names and descriptions", s.trophy_names);
+    Help("Show trophy names and descriptions from your copy of the game in this tab and in earned "
+         "popups. Off shows trophy pictures only. Takes effect immediately; saved with the other "
+         "settings when the menu closes. Also in the launcher's Display tab.");
+    ImGui::Spacing();
     const Gow3Trophies::Summary list = Gow3Trophies::List();
-    footer_help = list.names_loaded
-        ? "Trophy pictures and texts come from your copy of the game."
-        : "Trophy pictures come from your copy of the game. Trophy names and descriptions are read "
-          "from your game files by the launcher.";
+    if (!footer_help) {
+        footer_help = list.names_loaded
+            ? "Trophy pictures and texts come from your copy of the game."
+            : "Trophy pictures come from your copy of the game. Trophy names and descriptions are read "
+              "from your game files by the launcher.";
+    }
     if (list.game.empty()) {
         ImGui::TextWrapped("The game has not opened its trophy list yet.");
         return;

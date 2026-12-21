@@ -265,6 +265,36 @@ int main() {
     assert(!v.movie_rcas && v.movie_rcas_strength == 75);
     SetTestEnv("GOW3_MOVIE_RCAS", "");
     SetTestEnv("GOW3_MOVIE_RCAS_STRENGTH", "");
+
+    // Trophy names and descriptions: on by default (an old ini without the key), the live
+    // trophy_names switch persists, and GOW3_TROPHY_NAMES_SHOW overrides it at start. The cache
+    // path variable GOW3_TROPHY_NAMES is separate and never changes this switch.
+    {
+        std::ofstream out(path);
+        out << "upscaler=off\n";
+    }
+    SetTestEnv("GOW3_TROPHY_NAMES_SHOW", "");
+    Gow3Settings::Load();
+    assert(v.trophy_names);
+    {
+        std::ofstream out(path);
+        out << "trophy_names=0\n";
+    }
+    Gow3Settings::Load();
+    assert(!v.trophy_names);
+    SetTestEnv("GOW3_TROPHY_NAMES_SHOW", "1");
+    Gow3Settings::Load();
+    assert(v.trophy_names);
+    SetTestEnv("GOW3_TROPHY_NAMES_SHOW", "0");
+    Gow3Settings::Load();
+    assert(!v.trophy_names);
+    SetTestEnv("GOW3_TROPHY_NAMES_SHOW", "");
+    Gow3Settings::Load();  // file still says 0
+    assert(!v.trophy_names);
+    v.trophy_names = true;  // the Trophies tab checkbox flipped back on, then the menu saved
+    Gow3Settings::Save();
+    assert(Read(path).find("trophy_names=1\n") != std::string::npos);
+
     std::remove(path);
     std::puts("PASS: graphics settings");
 }
