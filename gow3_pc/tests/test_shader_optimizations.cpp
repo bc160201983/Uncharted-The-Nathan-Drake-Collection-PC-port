@@ -242,6 +242,7 @@ void TestUniformBufferPolicy() {
     const bool saved_const = ConstBufferUniform();
     FlatbufUniform() = false;
     ConstBufferUniform() = false;
+    constexpr u64 test_hash = 0x12345678u;
 
     BufferResource flat{};
     flat.used_types = IR::Type::U32;
@@ -253,30 +254,32 @@ void TestUniformBufferPolicy() {
     guest.has_other_read = false;
 
     // Off: everything is a storage buffer.
-    CHECK(!flat.IsUniform());
-    CHECK(!guest.IsUniform());
+    CHECK(!flat.IsUniform(test_hash));
+    CHECK(!guest.IsUniform(test_hash));
 
     // FlatbufUniform alone: only the flat buffer becomes uniform.
     FlatbufUniform() = true;
-    CHECK(flat.IsUniform());
-    CHECK(!guest.IsUniform());
+    CHECK(flat.IsUniform(test_hash));
+    CHECK(!guest.IsUniform(test_hash));
 
     // ConstBufferUniform needs FlatbufUniform; then a read-only constant-only guest buffer too.
     ConstBufferUniform() = true;
-    CHECK(guest.IsUniform());
+    CHECK(guest.IsUniform(test_hash));
     BufferResource mixed = guest;
     mixed.has_other_read = true;
-    CHECK(!mixed.IsUniform());
+    CHECK(!mixed.IsUniform(test_hash));
     BufferResource written = guest;
     written.is_written = true;
-    CHECK(!written.IsUniform());
+    CHECK(!written.IsUniform(test_hash));
     BufferResource written_flat = flat;
     written_flat.is_written = true;
-    CHECK(!written_flat.IsUniform());
+    CHECK(!written_flat.IsUniform(test_hash));
+    // The HDR tone pass keeps storage buffers: its replacement module fixes bindings 0 and 1.
+    CHECK(!guest.IsUniform(HdrTonePassPgmHash));
     FlatbufUniform() = false;
     ConstBufferUniform() = true;
-    CHECK(!flat.IsUniform());
-    CHECK(!guest.IsUniform());
+    CHECK(!flat.IsUniform(test_hash));
+    CHECK(!guest.IsUniform(test_hash));
 
     // Emission: the SPIR-V variable's storage class follows the same decision as the descriptor
     // type the pipeline layouts and BindBuffers choose (BufferDescriptorType).
@@ -303,6 +306,7 @@ void TestUniformBufferPolicy() {
     CHECK(!HasStorageClass(uniform_flat, StorageClassStorageBuffer));
 
     const auto setup_guest = [](Info& info, RuntimeInfo&, IREmitter& ir) {
+        info.pgm_hash = 0x12345678u;
         BufferResource buffer{};
         buffer.used_types = IR::Type::U32;
         buffer.buffer_type = BufferType::Guest;
@@ -322,6 +326,26 @@ void TestUniformBufferPolicy() {
     auto uniform_guest = Emit(false, profile, setup_guest);
     CHECK(HasStorageClass(uniform_guest, StorageClassUniform));
     CHECK(!HasStorageClass(uniform_guest, StorageClassStorageBuffer));
+
+    // The translated HDR tone pass (HdrTonePassPgmHash) keeps its guest buffers as storage
+    // buffers under ConstBufferUniform: the checked-in replacement shader
+    // (gow3_pc/hdr/fs_3371ae8d_hdr.spv) declares binding 0 as a storage buffer and is built into
+    // the HDR shadow pipeline with this same layout.
+    const auto setup_tone_pass = [](Info& info, RuntimeInfo&, IREmitter& ir) {
+        info.pgm_hash = HdrTonePassPgmHash;
+        BufferResource buffer{};
+        buffer.used_types = IR::Type::U32;
+        buffer.buffer_type = BufferType::Guest;
+        buffer.has_const_read = true;
+        buffer.has_other_read = false;
+        info.buffers.push_back(buffer);
+        const IR::U32 value = ir.ReadConstBuffer(ir.Imm32(0), ir.Imm32(0), IR::BufferInstInfo{});
+        (void)value;
+        SetFragmentOutputs(info, ir, false);
+    };
+    auto tone_pass = Emit(false, profile, setup_tone_pass);
+    CHECK(!HasStorageClass(tone_pass, StorageClassUniform));
+    CHECK(HasStorageClass(tone_pass, StorageClassStorageBuffer));
 
     FlatbufUniform() = saved_flat;
     ConstBufferUniform() = saved_const;

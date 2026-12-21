@@ -913,7 +913,7 @@ void EmitContext::DefineBuffers() {
         auto& spv_buffer = buffers.emplace_back(binding.buffer++, desc.buffer_type);
         // gow3 21 Dec 2026: the same BufferResource::IsUniform decision the pipeline layouts and
         // descriptor writes use (BufferDescriptorType, vk_pipeline_common.h).
-        const bool is_uniform = desc.IsUniform();
+        const bool is_uniform = desc.IsUniform(info.pgm_hash);
         if (True(desc.used_types & IR::Type::U64)) {
             spv_buffer.Alias(PointerType::U64) =
                 DefineBuffer(desc.is_written, is_coherent, 3, desc.buffer_type, U64, is_uniform);

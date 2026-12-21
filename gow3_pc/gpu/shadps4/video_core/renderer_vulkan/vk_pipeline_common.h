@@ -30,10 +30,12 @@ class DescriptorHeap;
 /// ConstBufferUniform (runtime_info.h) the read-only buffers those switches name are uniform
 /// buffers, exactly as BufferResource::IsUniform and the SPIR-V declaration (DefineBuffer) say;
 /// every other buffer stays a storage buffer. Pipeline layouts and Rasterizer::BindBuffers must
-/// both use this decision.
-inline vk::DescriptorType BufferDescriptorType(const Shader::BufferResource& buffer) {
-    return buffer.IsUniform() ? vk::DescriptorType::eUniformBuffer
-                              : vk::DescriptorType::eStorageBuffer;
+/// both use this decision. `pgm_hash` is the shader that owns the binding (a shader drawn with a
+/// fixed-descriptor replacement module keeps its guest buffers storage buffers).
+inline vk::DescriptorType BufferDescriptorType(const Shader::BufferResource& buffer,
+                                               u64 pgm_hash) {
+    return buffer.IsUniform(pgm_hash) ? vk::DescriptorType::eUniformBuffer
+                                      : vk::DescriptorType::eStorageBuffer;
 }
 
 class Pipeline {

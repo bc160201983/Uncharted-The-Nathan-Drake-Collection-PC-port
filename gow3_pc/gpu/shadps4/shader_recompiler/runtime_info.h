@@ -340,6 +340,10 @@ inline bool& FlatbufUniform() {
 /// the GTX 1050 Ti main menu at 16.5 -> 14.9 ms GPU a frame, nothing beyond noise on its recorded
 /// routes, so it stayed opt-in. A bound buffer larger than the 64 KiB block reads zeros past
 /// 64 KiB where the storage-buffer binding saw data (logged once per binding in BindBuffers).
+/// The HDR10 tone pass (HasFixedBufferDescriptors, resource.h) is excluded: it can be drawn with
+/// the statically compiled replacement module gow3_pc/hdr/fs_3371ae8d_hdr.spv, which declares
+/// guest bindings 0 and 1 as storage buffers, so its translated guest buffers must stay storage
+/// buffers too.
 inline bool& ConstBufferUniform() {
     static bool on = false;
     return on;

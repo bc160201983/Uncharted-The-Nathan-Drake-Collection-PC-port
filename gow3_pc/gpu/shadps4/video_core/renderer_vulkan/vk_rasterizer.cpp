@@ -6050,7 +6050,8 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                                            desc.is_written, buffer, offset});
                 }
                 // gow3 21 Dec 2026: a uniform buffer descriptor needs its own offset alignment.
-                const u64 offset_alignment = desc.IsUniform() ? uniform_alignment : alignment;
+                const u64 offset_alignment =
+                    desc.IsUniform(stage.pgm_hash) ? uniform_alignment : alignment;
                 const u64 offset_aligned = Common::AlignDown(offset, offset_alignment);
                 const u64 adjust = offset - offset_aligned;
                 if (adjust % 4 != 0) {
@@ -6245,7 +6246,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
         set_write.dstBinding = binding.unified++;
         set_write.dstArrayElement = 0;
         set_write.descriptorCount = 1;
-        set_write.descriptorType = BufferDescriptorType(desc);
+        set_write.descriptorType = BufferDescriptorType(desc, stage.pgm_hash);
         if (set_write.descriptorType == vk::DescriptorType::eUniformBuffer) {
             auto& info = buffer_infos.back();
             const vk::DeviceSize limit = std::min<u64>(

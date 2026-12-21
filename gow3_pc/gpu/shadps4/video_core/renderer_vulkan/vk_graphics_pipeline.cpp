@@ -86,7 +86,10 @@ u64 NsSince(Clock::time_point start) {
 // gow3: HDR10 tone pass replacements: SPIR-V fragment shaders named fs_<guest hash>_hdr.spv in
 // the hdr folder next to the executable (GOW3_HDR_SHADER_DIR overrides), read once per hash.
 // They keep the translated shader descriptors and push constants, plus a read-only settings
-// buffer at binding 12 for live peak and diffuse-white values.
+// buffer at binding 12 for live peak and diffuse-white values. The shipped tone replacement
+// declares guest bindings 0 and 1 as storage buffers, so the translated tone pass (0x3371ae8d)
+// must keep those bindings storage buffers too: Shader::HasFixedBufferDescriptors excludes it
+// from ConstBufferUniform (resource.h), and the pipeline layout below must agree with this module.
 const std::vector<u32>* HdrShadowShader(u64 ps_hash) {
     static std::mutex mutex;
     static std::unordered_map<u64, std::vector<u32>> shaders;
@@ -988,7 +991,7 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
                            : buffer.GetSharp(*stage); // See for the comment in compute PL creation
             bindings.push_back({
                 .binding = binding++,
-                .descriptorType = BufferDescriptorType(buffer),
+                .descriptorType = BufferDescriptorType(buffer, stage->pgm_hash),
                 .descriptorCount = 1,
                 .stageFlags = stage_bit,
             });

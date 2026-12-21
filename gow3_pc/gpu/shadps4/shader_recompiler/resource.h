@@ -136,6 +136,21 @@ inline bool IsGarbageEffectBuffer(u64 pgm_hash, const AmdGpu::Buffer& buffer) {
     return mapped >= (u64{1} << 30) || (mapped != size && buffer.num_records < 0xFFFF0000u);
 }
 
+/// gow3 21 Dec 2026: guest program hash of the HDR10 tone pass. The renderer can draw it with the
+/// statically compiled replacement fragment shader gow3_pc/hdr/fs_3371ae8d_hdr.spv
+/// (vk_graphics_pipeline.cpp: HdrShadowShader / EnsureHdrShadowVariant); that module declares the
+/// guest bindings 0 and 1 as storage buffers and binding 12 as its settings storage buffer, and
+/// the HDR shadow pipeline shares the translated tone pass's pipeline layout. Its descriptor types
+/// are therefore fixed: ConstBufferUniform must leave the translated tone pass's guest buffers as
+/// storage buffers too. Binding 0 of the tone pass is read only by scalar constant loads, so with
+/// GOW3_CONST_UBO=1 the layout bound a UNIFORM_BUFFER there while the replacement module read it as
+/// a storage buffer. The NVIDIA driver cannot decode that descriptor (device loss with ReadInvalid
+/// and InstructionPointerFault right after the HDR tone shadow draw).
+inline constexpr u64 HdrTonePassPgmHash = 0x3371ae8du;
+inline constexpr bool HasFixedBufferDescriptors(u64 pgm_hash) noexcept {
+    return pgm_hash == HdrTonePassPgmHash;
+}
+
 struct BufferResource {
     SharpFetch<AmdGpu::Buffer> sharp_fetch{};
     IR::Type used_types{};
@@ -161,14 +176,19 @@ struct BufferResource {
     /// gow3 21 Dec 2026: declared and bound as a uniform buffer (FlatbufUniform,
     /// ConstBufferUniform; runtime_info.h). Only read-only buffers qualify: a buffer the shader
     /// writes stays a storage buffer. The SPIR-V declaration, pipeline descriptor layouts and
-    /// descriptor writes all use this one decision.
-    bool IsUniform() const noexcept {
+    /// descriptor writes all use this one decision. `pgm_hash` is the shader being declared or
+    /// bound: a shader that can be drawn with a statically compiled replacement module whose
+    /// descriptor types are fixed (HasFixedBufferDescriptors) keeps its guest buffers storage
+    /// buffers, whichever switch is set.
+    bool IsUniform(u64 pgm_hash) const noexcept {
         if (is_written || !FlatbufUniform()) {
             return false;
         }
-        return buffer_type == BufferType::Flatbuf ||
-               (ConstBufferUniform() && buffer_type == BufferType::Guest && has_const_read &&
-                !has_other_read);
+        if (buffer_type == BufferType::Flatbuf) {
+            return true;
+        }
+        return ConstBufferUniform() && buffer_type == BufferType::Guest && has_const_read &&
+               !has_other_read && !HasFixedBufferDescriptors(pgm_hash);
     }
 
     constexpr AmdGpu::Buffer GetSharp(const auto& info) const noexcept {

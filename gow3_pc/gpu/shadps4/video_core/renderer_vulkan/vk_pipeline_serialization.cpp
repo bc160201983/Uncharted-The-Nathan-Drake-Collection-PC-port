@@ -78,7 +78,15 @@ static std::string ShaderBinaryName(u64 pgm_hash, size_t perm_idx, bool compute)
                            Shader::Optimization::UniformBarrierTag(pgm_hash, compute),
                        Shader::Optimization::AoCenterTexel(pgm_hash) ? "_aoc" : "",
                        Shader::FlatbufUniform() ? "_fu" : "",
-                       Shader::ConstBufferUniform() ? "_cu" : "",
+                       // gow3 21 Dec 2026: the HDR tone pass keeps storage buffers under
+                       // ConstBufferUniform (HasFixedBufferDescriptors, resource.h), so its
+                       // SPIR-V does not depend on the switch and its name must not either: a
+                       // "_fu_cu" binary cached by an earlier build would declare binding 0 as a
+                       // uniform block that the layout no longer uses.
+                       Shader::ConstBufferUniform() &&
+                               !Shader::HasFixedBufferDescriptors(pgm_hash)
+                           ? "_cu"
+                           : "",
                        Shader::FragmentContraction() ? "_fc" : "",
                        Shader::RelaxedFragmentFloat() ? "_rf" : "",
                        Gow3NanGuard::ShaderCacheSuffix());
