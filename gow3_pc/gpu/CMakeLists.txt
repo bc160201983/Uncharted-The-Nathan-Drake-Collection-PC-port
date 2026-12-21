@@ -45,6 +45,10 @@ find_package(fmt REQUIRED)
 find_package(Boost REQUIRED)
 # gow3 (Windows): MSYS2 has no magic_enum/miniz packages; the submodules are used instead.
 find_package(magic_enum QUIET)
+# magic_enum 0.10 reflects enums with ADL operator|/operator& as flags by default and rejects
+# named values outside the scan range. Keep the existing common-enum reflection (counts, indices
+# and formatting) across every translation unit.
+add_compile_definitions(MAGIC_ENUM_NO_AUTO_IS_FLAGS MAGIC_ENUM_NO_CHECK_OUT_OF_RANGE)
 if (NOT magic_enum_FOUND)
     add_library(magic_enum INTERFACE)
     add_library(magic_enum::magic_enum ALIAS magic_enum)

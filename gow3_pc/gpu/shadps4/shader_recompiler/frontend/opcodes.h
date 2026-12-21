@@ -2705,4 +2705,5 @@ template <>
 struct magic_enum::customize::enum_range<Shader::Gcn::Opcode> {
     static constexpr int min = static_cast<int>(Shader::Gcn::Opcode::S_ADD_U32);
     static constexpr int max = static_cast<int>(Shader::Gcn::Opcode::V_MAD_MIXHI_F16);
+    static constexpr bool is_flags = false;
 };
