@@ -94,6 +94,24 @@ inline Placement Centred() {
     return {Anchor::Centre, Vertical::Centre};
 }
 
+/// A screen-space effect drawn over the finished frame (the blood/hit overlays while the player
+/// is being shot) is authored in the game's full-target clip space. Keep its coordinates
+/// untouched instead of squeezing it into the fitted 16:9 HUD area, so it covers the whole
+/// viewport and its droplets/vignette stay on the actual screen edges at any aspect ratio. 16:9
+/// has no squeeze, so this is a no-op there.
+inline Placement ScreenEffect() {
+    return {Anchor::Full, Vertical::Full};
+}
+
+/// A depth-tested HUD draw over the frame (between the tonemap draw and the frame copy) is an
+/// in-game screen-space effect: Uncharted 2's hit/blood overlays are depth-tested clip-space
+/// quads (hud/hit-effect.fx and hud/distort-2d.fx). Depth-tested 3D menu models (the Treasures
+/// screen's treasure) are drawn into the display buffer after the copy, so `over_frame` tells
+/// the two apart. `enabled` is GOW3_BLOOD_OVERLAY (default on; =0 restores the old fit for A/B).
+inline bool ScreenSpaceEffect(bool depth_tested, bool over_frame, bool enabled = true) {
+    return enabled && depth_tested && over_frame;
+}
+
 /// The dimensions whose aspect decides the HUD correction: the final output image when the
 /// upscaler composes the frame there (output_width/output_height non-zero), otherwise the draw
 /// target (the game's own frame or display buffer). The aspect of the target the UI is drawn
@@ -477,6 +495,13 @@ inline std::array<Pass, 3> Split(int32_t game_x0, int32_t game_x1, uint32_t targ
 inline bool WideFromEnv() {
     const char* env = std::getenv("GOW3_HUD_MODE");
     return env && std::string_view{env} == "wide";
+}
+
+/// GOW3_BLOOD_OVERLAY=0: keep the in-game hit/blood overlays squeezed into the fitted 16:9 HUD
+/// area (A/B switch). Default on: they keep the game's full-target screen space.
+inline bool BloodOverlayFromEnv() {
+    const char* env = std::getenv("GOW3_BLOOD_OVERLAY");
+    return !(env && env[0] == '0');
 }
 
 /// GOW3_HUD_ASPECT (or another variable: GOW3_HUD_WIDE_ASPECT) as a float or W:H; 0 when unset.

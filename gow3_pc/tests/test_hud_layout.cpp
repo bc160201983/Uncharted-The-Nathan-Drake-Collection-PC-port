@@ -84,6 +84,13 @@ int main() {
     assert(near(AspectFromEnv(), hud));
     SetTestEnv("GOW3_HUD_ASPECT", nullptr);
     assert(AspectFromEnv() == 0.0f);
+    SetTestEnv("GOW3_BLOOD_OVERLAY", nullptr);
+    assert(BloodOverlayFromEnv());
+    SetTestEnv("GOW3_BLOOD_OVERLAY", "1");
+    assert(BloodOverlayFromEnv());
+    SetTestEnv("GOW3_BLOOD_OVERLAY", "0");
+    assert(!BloodOverlayFromEnv());
+    SetTestEnv("GOW3_BLOOD_OVERLAY", nullptr);
     assert(CompositeFromEnv() == 0x749bbec9ull);
     // Which draws are the HUD's: in-game over the tonemapped frame (indexed, and not-indexed
     // candidates by extent), draw menus after the copy into the display buffer.
@@ -128,6 +135,42 @@ int main() {
                               std::array<uint32_t, 2>{2560, 1600}}) {
         const auto model_fit = Fit(hud, w, h, 0, 0, menu_model.anchor, menu_model.vertical);
         assert(model_fit.x == 1.0f && near(model_fit.y, 0.9f));
+    }
+    // Screen-space hit/blood effects drawn over the frame keep the game's full-target
+    // coordinates: no 16:9 squeeze, so they cover the whole viewport and stay on the real edges.
+    {
+        const auto effect = ScreenEffect();
+        assert(x_anchor(effect, Anchor::Full) && y_mode(effect, Vertical::Full));
+        for (const auto [w, h] : {std::array<uint32_t, 2>{1920, 1080},
+                                  std::array<uint32_t, 2>{1728, 1080},
+                                  std::array<uint32_t, 2>{3440, 1440},
+                                  std::array<uint32_t, 2>{5120, 1440},
+                                  std::array<uint32_t, 2>{2560, 1600}}) {
+            const auto effect_fit = Fit(hud, w, h, 0, 0, effect.anchor, effect.vertical);
+            assert(effect_fit.x == 1.0f && effect_fit.y == 1.0f);
+            // 16:9 parity: the effect's placement is the same as the unfitted layout.
+            const auto old = Fit(hud, w, h, 0, 0, Anchor::Full, Vertical::Full);
+            assert(effect_fit.x == old.x && effect_fit.y == old.y);
+        }
+        // A partial effect quad at the left/right/top/bottom screen edge keeps that edge.
+        assert(near(Place(0.0f, 5120.0f, 1440.0f, 0.5f, effect.anchor), 0.0f));
+        assert(near(Place(5120.0f, 5120.0f, 1440.0f, 0.5f, effect.anchor), 5120.0f));
+        assert(near(PlaceY(0.0f, 1600.0f, 0.9f, effect.vertical), 0.0f));
+        assert(near(PlaceY(1600.0f, 1600.0f, 0.9f, effect.vertical), 1600.0f));
+        // The overlay stays full-target at 21:9 and 16:10 while the fitted HUD area is inset.
+        const float k219 = Factor(hud, 3440, 1440);
+        const float k1610 = FactorY(hud, 2560, 1600);
+        assert(near(k219, 0.744f, 1e-3f) && near(k1610, 0.9f));
+        assert(near(Place(0.0f, 3440.0f, 1440.0f, k219, Anchor::Centre),
+                    (3440.0f - 3440.0f * k219) * 0.5f));
+        assert(near(Place(0.0f, 3440.0f, 1440.0f, k219, effect.anchor), 0.0f));
+        // Depth-tested over-frame draws are screen-space effects; depth-tested draws after the
+        // copy are the 3D menu models and stay centred; non-depth UI is untouched.
+        assert(ScreenSpaceEffect(true, true));
+        assert(!ScreenSpaceEffect(true, false));
+        assert(!ScreenSpaceEffect(false, true));
+        assert(!ScreenSpaceEffect(true, true, false)); // GOW3_BLOOD_OVERLAY=0: old fit
+        assert(x_anchor(Centred(), Anchor::Centre) && y_mode(Centred(), Vertical::Centre));
     }
     // UI space: x 0..1280 and y 0..720 map to -1..1.
     const auto ui_full = Classify(E(true, 0, 1280, 0, 720), true);

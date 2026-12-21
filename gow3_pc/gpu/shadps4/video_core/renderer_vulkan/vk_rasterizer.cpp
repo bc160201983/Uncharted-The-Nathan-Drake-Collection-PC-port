@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_set>
 #include <filesystem>
 #include <boost/container/small_vector.hpp>
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
@@ -150,12 +151,19 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
         hud_trace = env[0] == '1';
     }
     hud_wide = HudLayout::WideFromEnv();
+    blood_overlay = HudLayout::BloodOverlayFromEnv();
     hud_self_scale_vs = HudLayout::SelfScaleFromEnv();
     if (hud_aspect > 0.0f) {
         std::printf("HUD: drawn in the centred %.4f:1 area (over the frame after pixel shader "
                     "%08llx, after its copy %08llx)\n", hud_aspect,
                     static_cast<unsigned long long>(hud_tracker.tonemap_ps),
                     static_cast<unsigned long long>(hud_tracker.composite_ps));
+        if (blood_overlay) {
+            std::printf("HUD: depth-tested in-game hit/blood overlays keep the full target "
+                        "(GOW3_BLOOD_OVERLAY=0: off)\n");
+        } else {
+            std::printf("HUD: hit/blood overlays keep the 16:9 fit (GOW3_BLOOD_OVERLAY=0)\n");
+        }
     }
     if (!EmulatorSettings.IsNullGPU()) {
         liverpool->BindRasterizer(this);
@@ -2488,12 +2496,23 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     bool hud_extent_valid = false;
     std::string hud_detail;
     if (hud_draw) {
-        // gow3: depth-tested HUD draws are 3D models (the treasure model in the Treasures menu),
-        // not screen-space UI. Their vertices are in model space, so reading them as NDC or the
-        // 1280x720 UI space makes the placement vary from frame to frame (at 16:10 the model
-        // jumped between Min and Full). They are menu content: fit them like the surrounding UI.
-        const bool geometry =
+        // gow3: depth-tested HUD draws are either in-game screen-space effects drawn over the
+        // finished frame (between the tonemap draw and the frame copy) or 3D menu models drawn
+        // into the display buffer after the copy (the treasure model in the Treasures screen).
+        // - Over-frame effects are clip-space quads (Uncharted 2: hud/hit-effect.fx vs 366882ce /
+        //   ps 80ad23b0 and hud/distort-2d.fx vs 03f051de / ps d7c21fc9). They are authored in
+        //   the game's full-target screen space: keep them there so the blood/damage covers the
+        //   whole viewport and sticks to the actual screen edges at 16:10 and ultrawide.
+        //   Squeezing them into the fitted 16:9 HUD area made the blood appear as a centred 16:9
+        //   rectangle. GOW3_BLOOD_OVERLAY=0 restores the old placement for A/B.
+        // - Menu models have model-space vertices, so reading them as NDC or the 1280x720 UI
+        //   space makes the placement vary from frame to frame (at 16:10 the model jumped between
+        //   Min and Full). They are menu content: fit them like the surrounding UI.
+        const bool depth_tested =
             Regs().depth_control.depth_enable || Regs().depth_control.depth_write_enable;
+        const bool screen_effect =
+            HudLayout::ScreenSpaceEffect(depth_tested, hud_tracker.over_frame, blood_overlay);
+        const bool geometry = depth_tested && !screen_effect;
         if (geometry && upscaler->Enabled()) {
             // This 3D draw is composited after the upscale; the scene depth/motion vectors that
             // Frame Generation consumes do not cover it. Generating an intermediate frame from
@@ -2502,10 +2521,27 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
         HudLayout::Placement placement = HudLayout::Centred();
         // Only the in-game HUD is split in wide mode; menus stay in the 16:9 area.
-        const bool splittable = !geometry && hud_wide && hud_tracker.last_over_frame;
+        const bool splittable =
+            !geometry && !screen_effect && hud_wide && hud_tracker.last_over_frame;
         std::vector<std::pair<float, float>> intervals;
         const u32 vs_hash = u32(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash);
-        if (!geometry) {
+        if (screen_effect) {
+            placement = HudLayout::ScreenEffect();
+            static std::mutex overlay_log_mutex;
+            static std::unordered_set<u64> overlay_logged;
+            const u64 ps_hash = fragment ? fragment->pgm_hash : 0;
+            const u64 key = u64(vs_hash) | (ps_hash << 32);
+            bool first = false;
+            {
+                std::scoped_lock lock{overlay_log_mutex};
+                first = overlay_logged.insert(key).second;
+            }
+            if (first) {
+                std::printf("HUD: screen-space overlay vs %08x ps %08x kept full-target "
+                            "(GOW3_BLOOD_OVERLAY=0: off)\n", vs_hash, u32(ps_hash));
+                std::fflush(stdout);
+            }
+        } else if (!geometry) {
             hud_extent_valid = HudExtent(pipeline, is_indexed, index_offset, hud_extent,
                                          hud_trace ? &hud_detail : nullptr,
                                          splittable ? &intervals : nullptr);

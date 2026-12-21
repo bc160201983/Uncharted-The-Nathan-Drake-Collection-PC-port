@@ -417,6 +417,7 @@ private:
     HudLayout::Tracker hud_tracker; ///< which draws are the HUD's
     bool hud_draw = false;     ///< the current draw is the HUD's
     bool hud_wide = false;     ///< GOW3_HUD_MODE=wide: side elements at the screen edges
+    bool blood_overlay = true; ///< GOW3_BLOOD_OVERLAY: in-game hit/blood overlays stay full-target
     HudLayout::Anchor hud_anchor = HudLayout::Anchor::Centre; ///< where the current HUD draw goes
     HudLayout::Vertical hud_vertical = HudLayout::Vertical::Full; ///< vertical fitting of the draw
     bool hud_trace = false;    ///< GOW3_HUD_TRACE: counts and shaders in the log
