@@ -41,7 +41,11 @@ Player-facing highlights are in [tools/release-notes/v0.9.0.md](tools/release-no
   thfrench); low-VRAM mode automatic at <=4.5 GiB; parallel shader warm-up choice Off/Auto/2-6
   threads (legacy boolean settings migrate); package rebuilds preserve `analysis/` saves,
   settings, caches and vendor DLL state (PR #451); `Start-Uncharted.cmd` uses the package's
-  Python and reports its version (Ender Arrieta); vendor-DLL updater/status/UI fixes.
+  Python and reports its version (Ender Arrieta); vendor-DLL updater/status/UI fixes. Quality
+  presets now use temporal upscaling instead of native render resolutions: Medium 720p ->
+  1080p, High 1712x960 -> 1440p, Ultra 2560x1440 -> 4K, all Quality, with the provider chosen
+  per card (DLSS on RTX, FSR 4 on RX 9000, XeSS on discrete Arc, FSR 3.1 otherwise/fallback);
+  Low and iGPU keep FSR 1. README credits and license notes updated for all 0.9.0 components.
 - **Update folders and Stop** (#387, #434/#436/#322): Stop lets the game exit so its temporary
   view is removed (with fallback), failed launches remove stale views, a decrypted 1.02 update
   is accepted without `sce_sys/param.sfo`, and update/PkgTool errors name the actual missing

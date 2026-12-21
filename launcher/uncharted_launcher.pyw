@@ -153,11 +153,12 @@ CONFIG_FILE = (PORTABLE_CONFIG_FILE if PORTABLE_CONFIG_FILE.is_file()
                else (WINE and shared_config_file()) or PREFIX_CONFIG_FILE)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 APP_TITLE = "Uncharted: The Nathan Drake Collection"
-# Credits shown on the Advanced page: the anti-aliasing technologies.
+# Credits shown on the Advanced page: the upscaling, latency and HDR technologies.
 CREDITS = ("Credits: DLSS, DLAA and DLSS Frame Generation use NVIDIA DLSS technology. NVIDIA, RTX and DLSS are trademarks of "
-           "NVIDIA Corporation. AMD FidelityFX Super Resolution (FSR 3.1, FSR 4, FSR 3 Frame Generation) by AMD. Intel XeSS "
-           "Super Resolution uses Intel XeSS technology; Intel, Intel Arc and XeSS are trademarks of Intel Corporation. Uncharted "
-           "camera motion for anti-aliasing after SuperMedo's Uncharted port.")
+           "NVIDIA Corporation. AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4, FSR 4.1.1 and FSR 3 Frame Generation) "
+           "and AMD Anti-Lag by AMD. Intel XeSS Super Resolution uses Intel XeSS technology; Intel, Intel Arc and XeSS are "
+           "trademarks of Intel Corporation. Uncharted camera motion for anti-aliasing after SuperMedo's Uncharted port. "
+           "HDR tone mapping uses RenoDX by clshortfuse. Full credits and licenses are in the README and licenses folder.")
 # The author's links in the launcher header: label, address, color, hover color.
 LINKS = (("Patreon", "https://www.patreon.com/c/bilalreloaded", "#f96854", "#ff7f6e"),
          ("YouTube", "https://www.youtube.com/@BilalReloaded/videos", "#d6302a", "#ef4038"),
@@ -372,7 +373,7 @@ def voice_languages(game_dir):
             ids.update(SPEECH_PACKS.get(pack.name.removesuffix("_ps4.psarc").lower(), ()))
     return ids
 GAME_KEYS = ("u1", "u2", "u3")
-GAME_SETTING_DEFAULTS = {"preset": "medium", "resolution": "1920x1080", "aspect": "16:9", "multithreaded": False, "save_profile": "1",
+GAME_SETTING_DEFAULTS = {"preset": "medium", "resolution": "1920x1080", "upscale": "quality", "aspect": "16:9", "multithreaded": False, "save_profile": "1",
                          "async_readback": False, "controls": None, "mouse": True, "mouse_sens": "1.0",
                          "mouse_invert": False, "prompts": "auto", "mouse_aim_sens": "1.0",
                          "mouse_vertical": "1.0", "mouse_invert_x": False, "vibration": True,
@@ -1089,37 +1090,70 @@ PRESETS = {
                    "fsr1": "1", "rcas": "1", "rcas_strength": "75", "upscaler": "off"},
     },
     "low": {
-        "title": "LOW", "summary": "60 FPS  •  1080p, FSR 1",
+        "title": "LOW", "summary": "60 FPS  •  1080p  •  FSR 1",
         "detail": "For older graphics cards: the game draws at half of 1080p and FSR 1 upscales it; "
                   "the HUD stays sharp.",
         "resolution": "1920x1080", "upscale": "performance",
         "values": {"fps_limit": "60", "frames_queued": "1", "vsync": "1", "async_shaders": "1",
-                   "fsr1": "1", "rcas": "1", "rcas_strength": "75"},
+                   "upscaler": "off", "fsr1": "1", "rcas": "1", "rcas_strength": "75"},
     },
     "medium": {
-        "title": "MEDIUM", "summary": "60 FPS  •  as on PS4",
-        "detail": "Like the PS4: 1080p at 60 FPS. Right for most PCs.",
-        "resolution": "1920x1080", "upscale": "off",
+        "title": "MEDIUM", "summary": "60 FPS  •  1080p  •  Quality",
+        "detail": "Most PCs: the game draws at 720p and Quality temporal upscaling fills a 1080p "
+                  "screen. Uses DLSS on RTX, FSR 4 on Radeon RX 9000, XeSS on Arc and FSR 3.1 "
+                  "otherwise (FSR 3.1 if the preferred upscaler is unavailable).",
+        "resolution": "1920x1080", "upscale": "quality",
         "values": {"fps_limit": "60", "frames_queued": "1", "vsync": "1", "async_shaders": "1",
-                   "fsr1": "0", "rcas": "1", "rcas_strength": "75"},
+                   "upscaler": "fsr3", "fsr1": "0", "rcas": "1", "rcas_strength": "50"},
     },
     "high": {
-        "title": "HIGH", "summary": "60 FPS  •  1440p",
-        "detail": "Sharper: the game draws at 1440p.",
-        "resolution": "2560x1440", "upscale": "off",
+        "title": "HIGH", "summary": "60 FPS  •  1440p  •  Quality",
+        "detail": "Fast GPUs: the game draws at 1712x960 and Quality temporal upscaling fills a "
+                  "1440p screen. Uses DLSS on RTX, FSR 4 on Radeon RX 9000, XeSS on Arc and "
+                  "FSR 3.1 otherwise (FSR 3.1 if unavailable).",
+        "resolution": "2560x1440", "upscale": "quality",
         "values": {"fps_limit": "60", "frames_queued": "1", "vsync": "1", "async_shaders": "1",
-                   "fsr1": "0", "rcas": "1", "rcas_strength": "50"},
+                   "upscaler": "fsr3", "fsr1": "0", "rcas": "1", "rcas_strength": "50"},
     },
     "ultra": {
-        "title": "ULTRA", "summary": "4K  •  up to 120 FPS",
-        "detail": "For fast graphics cards: native 4K and up to 120 FPS (experimental). Drake's "
-                  "Fortune draws at 1620p and scales up.",
-        "resolution": "3840x2160", "upscale": "off",
+        "title": "ULTRA", "summary": "4K  •  up to 120 FPS  •  Quality",
+        "detail": "Very fast GPUs: 4K output from a 1440p render with Quality temporal upscaling, "
+                  "up to 120 FPS (experimental). Uses DLSS on RTX, FSR 4 on Radeon RX 9000, XeSS "
+                  "on Arc and FSR 3.1 otherwise. Drake's Fortune draws at most 1620p and scales up.",
+        "resolution": "3840x2160", "upscale": "quality",
         "values": {"fps_limit": str(MAX_FPS), "frames_queued": "1", "vsync": "1", "async_shaders": "1",
-                   "fsr1": "0", "rcas": "1", "rcas_strength": "50"},
+                   "upscaler": "fsr3", "fsr1": "0", "rcas": "1", "rcas_strength": "50"},
     },
 }
 PRESET_ORDER = ("igpu", "low", "medium", "high", "ultra")
+
+
+def preferred_temporal_upscaler(gpu_name):
+    """The best temporal upscaler the launcher presets select for a graphics card.
+
+    DLSS on NVIDIA RTX cards (DLSS 4.5 when the launcher's NVIDIA DLL is installed), FSR 4 on
+    AMD Radeon RX 9000 cards (its v07 model ships with the port), XeSS on a discrete Intel Arc
+    card, and FSR 3.1 everywhere else. The runtime falls back to FSR 3.1 itself when an optional
+    vendor DLL is missing or a provider cannot start, so a preset never depends on that DLL
+    being present. Integrated graphics keep the FSR 1 iGPU preset."""
+    n = gpu_name_key(gpu_name)
+    if re.search(r"\brtx\b", n):
+        return "dlss"
+    if re.search(r"\brx\s*9\d{3}\b", n):
+        return "fsr4"
+    if DISCRETE_ARC.search(n):
+        return "xess"
+    return "fsr3"
+
+
+def new_game_ini_upscaling(gpu_name, upscale):
+    """Runtime upscaler keys for a game that has no settings file yet (new install or reset).
+
+    The Medium default now means Quality temporal upscaling. Existing settings files are never
+    rewritten here; the launcher only chooses the provider when it writes the first one."""
+    if upscale == "quality":
+        return {"upscaler": preferred_temporal_upscaler(gpu_name), "fsr1": "0"}
+    return {}
 
 
 def upscaling_options():
@@ -2390,6 +2424,12 @@ class Launcher:
         resolution = PRESETS[name]["resolution"]
         upscale = PRESETS[name]["upscale"]
         values = preset_values(name)
+        if name in ("medium", "high", "ultra"):
+            # Presets use temporal upscaling instead of lowering the output resolution. Pick
+            # the card's preferred provider (FSR 3.1 when unknown); the runtime falls back to
+            # FSR 3.1 when an optional vendor DLL is not installed or cannot start.
+            values["upscaler"] = preferred_temporal_upscaler(self.gpu_name)
+            values["fsr1"] = "0"
         if name == "igpu":
             # IGPU card adapted from PR #223 by memeguyoffical. One card for every low-end
             # integrated GPU: its class chooses how far below 1080p the game draws and the frame
@@ -4420,7 +4460,11 @@ class Launcher:
         if not self.confirm_without_update() or not self.confirm_update_files() or \
                 not self.confirm_slow_drive():
             return
+        new_settings_file = not ini_file(self.config["game"]).exists()
         self.follow_ini()  # the in-game menu's last changes, not older values kept here
+        if new_settings_file:
+            self.ini.update(new_game_ini_upscaling(
+                self.gpu_name, self.game_settings().get("upscale", "off")))
         preset = display.upscale_preset_value(self.game_settings().get("upscale", "off"))
         self.ini["preset"] = preset
         self.save_ini({**{k: self.ini.get(k, v) for k, v in INI_DEFAULTS.items()},
