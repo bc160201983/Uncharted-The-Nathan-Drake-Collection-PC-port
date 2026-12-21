@@ -519,6 +519,8 @@ bool TemporalUpscaler::OnFrameStart() {
         fsr4_failed = false; // retry after a menu change
         dlss_failed = false; // and DLSS gets a fresh feature/retry as well
         xess_failed = false;
+        failed = false;      // a shared-resource/dispatch failure of the old provider must not
+                             // keep the newly selected provider disabled
     }
     // Dynamic scene resolution scaling (live preset switching) works on all GPUs and for
     // native guest resolutions/aspects: the guest renders at the output size and the host
@@ -798,6 +800,7 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
         }
     }
     taa_next = 0;
+    taa_history_ready = false;
     CreatePipelines();
     opaque_valid = false;
     reset = true;
@@ -931,6 +934,11 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
     cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1,.pMemoryBarriers = &inputs});
     // Histories alternate between reads and writes. Queue ordering plus this dependency
     // protects both the previous write and a reused destination's previous read.
+    // History images start Undefined; after the first dispatch both have been transitioned to
+    // General, including the one not written yet. A later reset still has to name that actual
+    // old layout instead of Undefined.
+    const vk::ImageLayout history_old_layout =
+        taa_history_ready ? vk::ImageLayout::eGeneral : vk::ImageLayout::eUndefined;
     std::array<vk::ImageMemoryBarrier2, 2> barriers{};
     for (u32 i = 0; i < barriers.size(); ++i) {
         barriers[i] = {.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
@@ -939,7 +947,7 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
             .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
             .dstAccessMask = vk::AccessFlagBits2::eShaderSampledRead |
                              vk::AccessFlagBits2::eShaderStorageWrite,
-            .oldLayout = reset ? vk::ImageLayout::eUndefined : vk::ImageLayout::eGeneral,
+            .oldLayout = history_old_layout,
             .newLayout = vk::ImageLayout::eGeneral,
             .image = vk::Image(taa_history[i]),
             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
@@ -1011,6 +1019,7 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
         cmdbuf.dispatch((out_width + 7) / 8, (out_height + 7) / 8, 1);
     }
     taa_next = 1 - taa_next;
+    taa_history_ready = true;
 }
 
 void TemporalUpscaler::ExtraSharpen(vk::CommandBuffer cmdbuf, vk::Image target, bool ldr, u32 w,

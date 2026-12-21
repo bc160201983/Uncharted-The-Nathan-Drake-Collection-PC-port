@@ -20,6 +20,7 @@
 #include "gow3_thumbnail.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_fsr3_framegen.h"
+#include "video_core/renderer_vulkan/vk_xess.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/hdr_session.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
@@ -244,6 +245,9 @@ Presenter::~Presenter() {
     // call NGX shutdown after the device has already been destroyed.
     if (Dlss* dlss = Dlss::Get()) {
         dlss->Shutdown();
+    }
+    if (Xess* xess = Xess::Get()) {
+        xess->Shutdown();
     }
 
     const vk::Device device = instance.GetDevice();

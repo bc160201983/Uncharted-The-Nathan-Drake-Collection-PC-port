@@ -455,6 +455,7 @@ private:
     std::array<VideoCore::UniqueImage, 2> taa_history;
     std::array<vk::UniqueImageView, 2> taa_history_views;
     u32 taa_next = 0;
+    bool taa_history_ready = false; ///< both history images have been transitioned to General
     vk::UniqueSampler taa_sampler;
     vk::UniqueDescriptorSetLayout taa_desc_layout;
     vk::UniquePipelineLayout taa_pipeline_layout;
