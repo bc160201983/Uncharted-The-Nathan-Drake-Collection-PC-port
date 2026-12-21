@@ -67,6 +67,8 @@ static std::string ShaderBinaryName(u64 pgm_hash, size_t perm_idx, bool compute)
     // and relaxed fragment float modes (_rf, RelaxedFragmentFloat). With every switch off the name
     // is unchanged. Switching a switch costs the affected shaders one recompile and leaves the old
     // binary under the other name (as The Last of Us Remastered's FlatbufUniform did).
+    // gow3 21 Dec 2026: and the ambient occlusion center reads on a texel's center
+    // (ao_center_texel_pass.cpp, TLOU #58 ported to the Uncharted SSAO shaders), "_aoc".
     return fmt::format("{:#018x}_{}{}{}{}{}{}{}{}{}{}", pgm_hash, perm_idx,
                        Shader::Optimization::MultiwaveLdsBarriers(pgm_hash) ? "_lds4" : "",
                        Shader::Optimization::EffectLoopClamp(pgm_hash) ? "_lc1" : "",
@@ -74,6 +76,7 @@ static std::string ShaderBinaryName(u64 pgm_hash, size_t perm_idx, bool compute)
                        Shader::Optimization::SafeClothCacheTag(pgm_hash) +
                            Shader::Optimization::SharedMemoryBoundsTag(pgm_hash, compute) +
                            Shader::Optimization::UniformBarrierTag(pgm_hash, compute),
+                       Shader::Optimization::AoCenterTexel(pgm_hash) ? "_aoc" : "",
                        Shader::FlatbufUniform() ? "_fu" : "",
                        Shader::ConstBufferUniform() ? "_cu" : "",
                        Shader::FragmentContraction() ? "_fc" : "",

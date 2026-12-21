@@ -114,6 +114,9 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         }
     }
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
+    // gow3 21 Dec 2026 (The Last of Us #58, ported): the ambient occlusion's center reads on a
+    // texel's center (ao_center_texel_pass.cpp).
+    Shader::Optimization::AoCenterTexelPass(program);
     if (info.sw_stage == SwStage::TessellationControl) {
         Shader::Optimization::TessellationPreprocess(program, runtime_info);
         Shader::Optimization::HullShaderTransform(program, runtime_info);

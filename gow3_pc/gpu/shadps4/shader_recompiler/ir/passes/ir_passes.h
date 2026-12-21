@@ -27,6 +27,14 @@ void DeadCodeEliminationPass(IR::Program& program);
 /// gow3: exact integers from interpolated float varyings on GPUs without manual interpolation.
 void InterpolatedIntegerPass(IR::Program& program);
 void ConstantPropagationPass(IR::BlockList& program);
+/// gow3 21 Dec 2026 (ao_center_texel_pass.cpp, ported from The Last of Us Remastered #58, pass by
+/// Caio Magalhães/ravencaio, original fix Guistevan PR #232): the Uncharted collection's ambient
+/// occlusion compute shaders read their center depth, normals and auxiliary image at a texel's
+/// center, not on the boundary between two full-size texels (vertical stripes on RTX GPUs).
+/// GOW3_AO_CENTER_TEXEL=0: off. AoCenterTexel: whether this shader gets the pass (its cached
+/// binary has its own `_aoc` name).
+bool AoCenterTexel(u64 pgm_hash);
+void AoCenterTexelPass(IR::Program& program);
 void FlattenExtendedUserdataPass(IR::Program& program);
 void ReadLaneEliminationPass(IR::Program& program);
 ResourceDiscoveryList ResourceDiscoverPass(IR::Program& program, const Profile& profile);
