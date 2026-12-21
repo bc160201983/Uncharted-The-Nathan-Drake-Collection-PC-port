@@ -1,5 +1,5 @@
-Uncharted: The Nathan Drake Collection - PC port (beta)
-=============================================================
+Uncharted: The Nathan Drake Collection - PC port
+================================================
 By BilalReloaded - https://github.com/bc160201983/Uncharted-The-Nathan-Drake-Collection-PC-port
 
 Requirements
@@ -16,9 +16,16 @@ How to play
    named like it plus "-patch" (e.g. CUSA02344-patch, with or without its uroot folder). The
    launcher shows the version it uses under Advanced.
 4. Pick a game card and a preset, then press PLAY.
-   Low: 720p + FSR 1 at 60 FPS (weak GPUs). Medium: 1080p 60 (as on PS4).
-   High: 1440p 60. Ultra: 4K at up to 120 FPS (fast GPUs; Uncharted 1
-   draws at 1620p and upscales).
+   iGPU: 1080p via FSR 1 Ultra Performance, Performance or Quality, chosen for the card
+        (30-60 FPS integrated graphics).
+   Low: 1080p output from 960x540 with FSR 1 Performance, 60 FPS (weak GPUs).
+   Medium: 1080p output from 1280x720 with Quality temporal upscaling, 60 FPS (most PCs).
+   High: 1440p output from 1712x960 with Quality temporal upscaling, 60 FPS (fast GPUs).
+   Ultra: 4K output from 2560x1440 with Quality temporal upscaling, up to 120 FPS
+        (very fast GPUs; Uncharted 1 draws at most 1620p and scales up).
+   Medium, High and Ultra use DLSS on RTX, FSR 4 on Radeon RX 9000, XeSS on discrete
+   Intel Arc, and FSR 3.1 otherwise or as a fallback. You can change the upscaler or
+   quality in the Display tab.
    In game, Insert or LT + R3 opens the menu (display, anti-aliasing, frame rate, overlay,
    controls); both shortcuts can be changed in its Controls tab.
 5. Keyboard and mouse work out of the box (WASD move, mouse look, right mouse aim, left mouse
@@ -38,8 +45,9 @@ Notes
   GitHub, are size/SHA-256 verified when published, and are replaced atomically with rollback.
   No download or online check is required to open the launcher; it falls back to the
   built-in catalog, and failures are reported. Close the game while updating.
-  AMD FSR (FSR 1, FSR 3.1, FSR 4 and FSR 4.1.1) is compiled into the runtime and needs no AMD
-  DLLs. Intel XeSS Super Resolution is loaded from libxess.dll (official Intel XeSS SDK 2.x/3.x):
+  AMD FSR 1, FSR 3.1 and FSR 4 are built into the runtime and need no AMD DLLs; FSR 4.1.1 is
+  offered when its separately supplied model files are present (they are not in this package).
+  Intel XeSS Super Resolution is loaded from libxess.dll (official Intel XeSS SDK 2.x/3.x):
   the launcher downloads/updates the default libxess.dll from Intel's official release and shows
   a missing/outdated warning when XeSS is selected. Other installed XeSS SDK versions stored as
   libxess-<version>.dll can be selected in the XeSS version picker (applied on the next restart);
@@ -154,21 +162,59 @@ Known issues
    and shows more above and below.
 
 Credits
-- Port, launcher and game fixes: BilalReloaded.
-- DLAA and DLSS Frame Generation use NVIDIA DLSS technology (DLSS SDK 310.9.16). NVIDIA, RTX
-  and DLSS are trademarks of NVIDIA Corporation. nvngx_dlss.dll and nvngx_dlssg.dll are
-  downloaded by the launcher from NVIDIA's official DLSS SDK release, not bundled here;
-  NVIDIA's license for them: licenses\nvidia-dlss\LICENSE.txt.
-- AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4, FSR 3 Frame Generation) by AMD;
-  the FSR 3 Frame Generation and FSR 4 providers use the MIT-licensed ffx-vulkan portable
-  module by Q2RTX/FSR-Vulkan, built from AMD's MIT-licensed source.
-- Intel XeSS Super Resolution uses Intel's optional libxess.dll from the XeSS SDK (headers
-  from SDK 3.0.2, MIT; see gow3_pc/gpu/third_party/xess/LICENSE.txt). Intel, Intel Arc and
-  XeSS are trademarks of Intel Corporation. The port bundles no Intel runtime DLL.
-- Uncharted's camera motion for anti-aliasing: after SuperMedo's Uncharted port.
-- Runtime from the gow3_pc project and the shadPS4 video core.
+- Port, launcher and original game fixes: BilalReloaded.
+- moistman7: HDR10 output, Uncharted 2 scene HDR, ultrawide movie/reflection fixes and DLSS
+  display-change fixes (PR #156).
+- Ferosnow95 and Ali: Uncharted 3 ultrawide HUD placement, reticles and pickup rings, light
+  shafts and lamp cones past 16:9, and per-game HUD options (PR #423, PR #424).
+- thfrench: optional portable launcher.json (PR #443).
+- SandeMC (GillianMC): unified upscaling/AA UI, Intel XeSS, Frame Generation, Reflex and
+  Anti-Lag, movie FSR 1, 16:10 HUD fitting, controller gyro aiming, launcher-managed vendor
+  DLLs, package data preservation, the 0.9.0 hardening work and release preparation
+  (PRs #444, #445, #447-#452).
+- Ender Arrieta: parallel shader warm-up, automatic low-VRAM mode, Start-Uncharted.cmd fixes,
+  update-folder handling, clean Stop and removal of stale views.
+- Mevlock and Supermedo: many ported Vulkan, shader-recompiler, texture-cache, runtime,
+  audio, threading and guest-memory fixes.
+- Guistevan and Caio Magalhaes (ravencaio): the ambient-occlusion center-texel fix for RTX
+  stripes (TLOU Remastered PR #232, integrated by Caio/ravencaio).
+- abdullaho21: Gravity Rush port fixes (FSR 4.1.1 resource waits, draw/shader-module
+  cleanup, readback protection, worker vertex-fault recovery and runtime races).
+- afkarxyz: PistonPort fixes (safer file reads during GPU texture tracking and HTILE
+  stencil clear handling).
+- Aedan Lawrence: TLOU Remastered fixes adapted here (edge-flicker padding, live TAA switch
+  stability and single-queue copy-queue support).
+- Felipe Prado, Chris Chreece, johulk, BeneausVillach, sourama, Jgamrot, Mahdi Akbari
+  Zarkesh, Devran Cosmo Uenal, marks-jhojan and the other shadPS4 and community contributors:
+  upstream texture-cache, memory, GPU, shader and portability fixes. Individual authors and
+  PRs are recorded in CHANGELOG.md and the commit history.
+- Uncharted's temporal anti-aliasing camera motion: after SuperMedo's Uncharted port.
+- Runtime foundations: the gow3_pc project and the shadPS4 video core.
 
-License
-GNU GPL v2 or later (LICENSE.txt); the source is at the address above. The licenses of the
-bundled libraries are in licenses\ (THIRD-PARTY.txt lists every DLL package, its version,
-license and source). Not affiliated with Sony, Naughty Dog or Bluepoint Games.
+Licenses
+- The port is licensed under GNU GPL v2 or later (LICENSE.txt); the source is at the address
+  above. The package's licenses\ folder contains the notices of every bundled component, and
+  licenses\THIRD-PARTY.txt lists each bundled MSYS2 DLL package with version, license and URL.
+- NVIDIA DLSS, DLAA, DLSS Frame Generation and Reflex: use NVIDIA DLSS technology; NVIDIA,
+  RTX and DLSS are trademarks of NVIDIA Corporation. gow3_dlss.dll is adapted from
+  IFreemz/shadPS4-Bloodborne-DLSS-FSR (MIT; licenses\gow3-dlss-bridge\). NVIDIA's SDK license
+  is in licenses\nvidia-dlss\. Vendor DLLs (nvngx_dlss.dll, nvngx_dlssg.dll and Streamline)
+  are not bundled; the launcher downloads official NVIDIA files into your installation.
+- AMD FSR and FidelityFX: FSR 1, FSR 3.1, FSR 4, FSR 4.1.1, FSR 3 Frame Generation and
+  Anti-Lag support uses AMD FidelityFX technology; AMD and FidelityFX are trademarks of
+  Advanced Micro Devices, Inc. The FSR-Vulkan provider is based on Q2RTX's FSR Vulkan work
+  and AMD's MIT-licensed FidelityFX SDK sources (licenses\fsr-vulkan\). FSR 4 uses the v07
+  INT8 model as built by Q2RTX from AMD's MIT-licensed FidelityFX source (licenses\fsr4\).
+  No AMD vendor DLLs are required or bundled. FSR 4.1.1 is offered only when its separately
+  supplied model files are present; they are not included in this package.
+- Intel XeSS: uses Intel XeSS technology; Intel, Intel Arc and XeSS are trademarks of Intel
+  Corporation. The optional official libxess.dll is not bundled; the launcher downloads and
+  updates it from Intel's official XeSS SDK release. The integration notice is in
+  licenses\xess\; installed Intel DLLs remain under Intel's license.
+- RenoDX HDR: HDR tone-mapping shaders include code from clshortfuse/renodx commit
+  b6b32f47789ff9d0e640a0e0db6c9421b5397f34 under the MIT license; see
+  licenses\renodx\LICENSE and licenses\renodx\SOURCE.txt.
+- Other bundled third-party code: FSR-Vulkan, AMD FidelityFX notices, FFmpeg, SDL3, imgui,
+  magic_enum, miniz, Xbyak, half, sirit, LibAtrac9, DejaVu fonts, GCN headers, liborbispkg,
+  Python and Pillow. Their license files are in licenses\ (and python\LICENSE.txt).
+- Not affiliated with Sony, Naughty Dog or Bluepoint Games.
