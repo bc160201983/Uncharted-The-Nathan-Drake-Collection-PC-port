@@ -1494,9 +1494,45 @@ def read_config():
     # turns it off again keeps it off. (9 is a step of a development build.)
     if config.get("version", 1) < 10:
         games["u1"]["multithreaded"] = True
+    # Version 11 (0.9.0): Low keeps FSR 1, while Medium/High/Ultra now use Quality temporal
+    # upscaling instead of native rendering. Migrate only a canonical old preset whose settings
+    # file still matches the old recipe; customized settings are left alone.
+    if config.get("version", 1) < 11:
+        old_presets = {
+            "low": ("1920x1080", "performance", "3", "fsr1"),
+            "medium": ("1920x1080", "off", "0", "native"),
+            "high": ("2560x1440", "off", "0", "native"),
+            "ultra": ("3840x2160", "off", "0", "native"),
+        }
+        for game, entry in games.items():
+            preset = entry.get("preset")
+            if preset not in old_presets:
+                continue
+            resolution, upscale, old_preset, kind = old_presets[preset]
+            if entry.get("resolution") != resolution or entry.get("upscale") != upscale:
+                continue
+            path = ini_file(game)
+            raw = {}
+            if path.is_file():
+                try:
+                    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                        if "=" in line and not line.lstrip().startswith("#"):
+                            key, value = line.split("=", 1)
+                            raw[key.strip()] = value.strip()
+                except OSError:
+                    continue
+                if raw.get("preset") != old_preset or raw.get("upscaler", "off") not in ("off", "taa"):
+                    continue
+                if raw.get("fsr1", "0") != ("1" if kind == "fsr1" else "0"):
+                    continue
+            entry["resolution"] = PRESETS[preset]["resolution"]
+            entry["upscale"] = PRESETS[preset]["upscale"]
+            if path.is_file():
+                write_ini(game, {**preset_values(preset),
+                                 "preset": display.upscale_preset_value(PRESETS[preset]["upscale"])})
     for name in GAME_SETTING_DEFAULTS:
         config.pop(name, None)
-    config["version"] = 10
+    config["version"] = 11
     # Under Wine the game folder is also kept as a Linux path: another prefix can show the same
     # folder under another drive letter (Launcher.game_dir).
     folder = config.get("game_dir")

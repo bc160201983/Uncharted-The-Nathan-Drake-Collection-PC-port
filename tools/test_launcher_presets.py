@@ -1,7 +1,9 @@
 """Launcher Quality presets now use temporal upscaling instead of native lower resolutions."""
 import importlib.machinery
 import importlib.util
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -162,6 +164,52 @@ class ApplyPresetTests(unittest.TestCase):
         self.assertEqual(ui2.ini["upscaler"], "off")
         self.assertEqual(ui2.ini["fsr1"], "1")
         self.assertEqual(display.unified_choice(ui2.ini), "fsr1")
+
+
+class PresetMigrationTests(unittest.TestCase):
+    def test_canonical_old_presets_move_to_upscaling_without_touching_custom_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            old = {name: getattr(launcher, name) for name in
+                   ("ROOT", "USER_DIR", "INI_FILE", "CONFIG_FILE", "PREFIX_CONFIG_FILE",
+                    "PORTABLE_CONFIG_FILE")}
+            try:
+                launcher.ROOT = tmp / "port"
+                launcher.USER_DIR = tmp / "port" / "analysis" / "uncharted-user"
+                launcher.USER_DIR.mkdir(parents=True)
+                launcher.INI_FILE = launcher.USER_DIR / "probe.ini"
+                launcher.CONFIG_FILE = tmp / "launcher.json"
+                launcher.PREFIX_CONFIG_FILE = launcher.CONFIG_FILE
+                launcher.PORTABLE_CONFIG_FILE = tmp / "portable.json"
+                entries = {
+                    "u1": {"preset": "medium", "resolution": "1920x1080", "upscale": "off"},
+                    "u2": {"preset": "high", "resolution": "2560x1440", "upscale": "off"},
+                    "u3": {"preset": "low", "resolution": "1920x1080", "upscale": "performance"},
+                }
+                launcher.CONFIG_FILE.write_text(json.dumps(
+                    {"version": 10, "game": "u1", "games": entries}), encoding="utf-8")
+                (launcher.USER_DIR / "probe-u1.ini").write_text(
+                    "preset=0\nupscaler=off\nfsr1=0\nrcas_strength=75\n", encoding="utf-8")
+                # A custom upscaler in the old Medium preset is not a canonical old recipe.
+                (launcher.USER_DIR / "probe-u2.ini").write_text(
+                    "preset=0\nupscaler=dlss\nfsr1=0\nsharpen=1\n", encoding="utf-8")
+                config = launcher.read_config()
+                self.assertEqual(config["version"], 11)
+                u1 = config["games"]["u1"]
+                self.assertEqual((u1["resolution"], u1["upscale"]), ("1920x1080", "quality"))
+                u1_ini = launcher.read_ini("u1")
+                self.assertEqual((u1_ini["upscaler"], u1_ini["fsr1"], u1_ini["preset"]),
+                                 ("fsr3", "0", "1"))
+                # u2 is customized and has no settings file migration; its DLSS choice survives.
+                self.assertEqual(config["games"]["u2"]["upscale"], "off")
+                self.assertEqual(launcher.read_ini("u2")["upscaler"], "dlss")
+                # u3 had no runtime ini yet: selection moves to the current Low recipe and the
+                # first Play writes its FSR 1 provider.
+                self.assertEqual(config["games"]["u3"]["upscale"], "performance")
+                self.assertFalse((launcher.USER_DIR / "probe-u3.ini").exists())
+            finally:
+                for name, value in old.items():
+                    setattr(launcher, name, value)
 
 
 if __name__ == "__main__":
