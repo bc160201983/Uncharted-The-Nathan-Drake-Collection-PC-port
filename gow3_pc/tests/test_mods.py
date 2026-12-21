@@ -61,7 +61,9 @@ class ModTests(unittest.TestCase):
         self.assertEqual(mods.selected(self.moddir, config), ['B', 'C'])
 
     def test_no_mod_returns_original_game(self):
-        self.assertEqual(mods.build_overlay(self.game, self.root / 'out', []), self.game)
+        # resolve(): a TEMP folder can come back as an 8.3 short name (VINILO~1) on Windows.
+        self.assertEqual(mods.build_overlay(self.game, self.root / 'out', []).resolve(),
+                         self.game.resolve())
         self.assertFalse((self.root / 'out').exists())
 
     def test_directory_conflict_does_not_modify_base(self):

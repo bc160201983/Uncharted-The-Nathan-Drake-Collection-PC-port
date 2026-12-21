@@ -15,17 +15,23 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'gow3_pc' / 'scripts'))
+try:
+    from game_folder import UPDATE_SUFFIXES, is_update_dir  # the rules shared with the launcher (#3)
+finally:
+    sys.path.pop(0)
 TOOL = ROOT / "tools" / "pkgtool" / "PkgTool.exe"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # The update's metadata outside its file system (the PKG's entries), as sce_sys files.
 METADATA = {"PARAM_SFO": "param.sfo", "PLAYGO_CHUNK_DAT": "playgo-chunk.dat",
             "PLAYGO_CHUNK_SHA": "playgo-chunk.sha", "PLAYGO_MANIFEST_XML": "playgo-manifest.xml",
             "SHAREPARAM_JSON": "shareparam.json", "CHANGEINFO__CHANGEINFO_XML": "changeinfo/changeinfo.xml"}
-# What the port needs from update 1.02: the three games' executables and their new data.
-REQUIRED = ("eboot.bin", "big2-ps4_Shipping.elf", "big3-ps4_Shipping.elf", "sce_sys/param.sfo",
+# What the port needs from update 1.02: the three games' executables and their new data. sce_sys is
+# not required: the base game supplies its region metadata, and an update extracted without its
+# param.sfo (24 Nov 2026) works and was reported as "missing or damaged" for nothing.
+REQUIRED = ("eboot.bin", "big2-ps4_Shipping.elf", "big3-ps4_Shipping.elf",
             "u1data/data.psarc", "u2data/data.psarc", "u3data/data.psarc",
             "u1data/build/main/bin.psarc", "u2data/build/main/bin.psarc", "u3data/build/main/bin.psarc")
-UPDATE_SUFFIXES = ("-patch", "-update", "_patch", "_update")
 
 
 class UpdateError(Exception):
@@ -232,23 +238,26 @@ def check_folder(folder, game):
     update's root or its uroot."""
     folder = Path(folder)
     root = next((candidate for candidate in (folder / "uroot", folder)
-                 if (candidate / "eboot.bin").is_file() and (candidate / "sce_sys" / "param.sfo").is_file()),
-                None)
+                 if is_update_dir(candidate)), None)
     if root is None:
         raise UpdateError("This folder is not an extracted game update: it has no eboot.bin and "
-                          "sce_sys\\param.sfo (in it or in its uroot folder).")
+                          "sce_sys (in it or in its uroot folder).")
     game_sfo = Path(game) / "sce_sys" / "param.sfo"
     if not game_sfo.is_file():
         raise UpdateError("Choose the game folder first (the one with eboot.bin and sce_sys).")
     if root.resolve() == Path(game).resolve():
         raise UpdateError("That is the game folder itself. Choose the update's folder.")
-    update, base = sfo_values(root / "sce_sys" / "param.sfo"), sfo_values(game_sfo)
-    if update.get("CATEGORY") != "gp":
-        raise UpdateError(f"This folder holds a game ('{update.get('TITLE', '?')}', version "
-                          f"{update.get('APP_VER', '?')}), not an update.")
-    if update.get("TITLE_ID") != base.get("TITLE_ID"):
-        raise UpdateError(f"This update is for {update.get('TITLE_ID', '?')}, your game is "
-                          f"{base.get('TITLE_ID', '?')}. Use the update of the same region.")
+    # An extracted update may keep no param.sfo (24 Nov 2026): its files are laid over the base game,
+    # whose region metadata is then the one in use, so there is nothing to compare.
+    update_sfo = root / "sce_sys" / "param.sfo"
+    if update_sfo.is_file():
+        update, base = sfo_values(update_sfo), sfo_values(game_sfo)
+        if update.get("CATEGORY") != "gp":
+            raise UpdateError(f"This folder holds a game ('{update.get('TITLE', '?')}', version "
+                              f"{update.get('APP_VER', '?')}), not an update.")
+        if update.get("TITLE_ID") != base.get("TITLE_ID"):
+            raise UpdateError(f"This update is for {update.get('TITLE_ID', '?')}, your game is "
+                              f"{base.get('TITLE_ID', '?')}. Use the update of the same region.")
     missing = check_update(root)
     if missing:
         raise UpdateError("The update folder has missing or damaged files (extract the update "

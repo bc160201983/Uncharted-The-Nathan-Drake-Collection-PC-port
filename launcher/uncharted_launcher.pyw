@@ -774,91 +774,19 @@ def binding_label(binding):
     return MOUSE_LABELS.get(name, name) if kind == "mouse" else name
 
 
-def is_game_dir(folder):
-    """The Collection's game folder (CUSA02344): eboot.bin and sce_sys/param.sfo."""
-    return bool(folder) and (Path(folder) / "eboot.bin").is_file() and \
-        (Path(folder) / "sce_sys" / "param.sfo").is_file()
-
-
-UPDATE_SUFFIXES = ("-patch", "-update", "_patch", "_update")
+# The rules for the game folder and its update live in gow3_pc/scripts/game_folder.py: the probe,
+# the installer, game_update.py and this launcher all use the same ones (24 Nov 2026, #3: four
+# copies of the rule drifted apart and cost four bugs).
+sys.path.insert(0, str(ROOT / "gow3_pc" / "scripts"))
+try:
+    from game_folder import app_version, find_update, is_game_dir, is_update_dir
+finally:
+    sys.path.pop(0)
 
 
 def game_update_dir(folder):
-    """The game's update (e.g. 1.02) next to its folder, found as tools/probe_uncharted.py does:
-    named like the game folder plus -patch or -update, with or without uroot."""
-    folder = Path(folder)
-    title = folder.parent if folder.name.lower() == "uroot" else folder
-    names = {title.name.lower() + suffix for suffix in UPDATE_SUFFIXES}
-    try:
-        for entry in title.parent.iterdir():
-            if entry.name.lower() in names:
-                for candidate in (entry / "uroot", entry):
-                    if is_game_dir(candidate):
-                        return candidate
-    except OSError:
-        pass
-    return None
-
-
-def app_version(folder):
-    """APP_VER of a game folder (sce_sys/param.sfo); 01.02 when the executables are 1.02 although
-    param.sfo says otherwise (dumps with the update merged in that kept the 1.00 param.sfo), and
-    01.00 when they are 1.00 although param.sfo says 01.02 (26 Oct 2026, #148 and #176: the
-    launcher showed 1.02, the games ran 1.00 and crashed where 1.02 has fixes)."""
-    try:
-        data = (Path(folder) / "sce_sys" / "param.sfo").read_bytes()
-        _, _, keys, values, count = struct.unpack_from("<IIIII", data)
-        for i in range(count):
-            key_at, _, length, _, value_at = struct.unpack_from("<HHIII", data, 20 + i * 16)
-            key = data[keys + key_at:data.index(bytes(1), keys + key_at)].decode()
-            if key == "APP_VER":
-                version = data[values + value_at:values + value_at + length].rstrip(bytes(1)).decode()
-                if version < "01.02" and has_update_102_code(folder):
-                    return "01.02"
-                if version >= "01.02" and has_update_100_code(folder):
-                    return "01.00"
-                return version
-    except (OSError, ValueError, struct.error):
-        pass
-    return None
-
-
-# Uncharted 2's torch code as update 1.02 compiled it (tools/probe_uncharted.py
-# TORCH_FORWARD_PATCHES; 1.00 lays this code out differently).
-UPDATE_102_CODE = bytes.fromhex("488d05cc9fd500 8b4850 84c9 7440 8a50".replace(" ", ""))
-_update_102_cache = {}
-
-
-# Uncharted 2's PlayerBase::UpdateFocus assert as version 1.00 compiled it (exact bytes; also in
-# the dumped 1.00 executable as it is). tools/probe_uncharted.py U2_FOCUS_100.
-UPDATE_100_CODE = bytes.fromhex(
-    "c4e37904c900c5f0c2c900c5f850c183f80f7438e8a8d71a004885c07427488d3d4c9c8300"
-    "488d354b998300488d155b9c8300488d0d7e99830041b84d0400004531c9ffd0cd41")
-
-
-def _executable_codes(folder):
-    """(has the 1.02 code, has the 1.00 code) of the folder's Uncharted 2 executable; both False
-    when it is missing. Cached by file and write time."""
-    path = Path(folder) / "big2-ps4_Shipping.elf"
-    try:
-        key = (str(path), path.stat().st_mtime_ns)
-    except OSError:
-        return False, False
-    if key not in _update_102_cache:
-        try:
-            data = path.read_bytes()
-            _update_102_cache[key] = (UPDATE_102_CODE in data, UPDATE_100_CODE in data)
-        except OSError:
-            _update_102_cache[key] = (False, False)
-    return _update_102_cache[key]
-
-
-def has_update_102_code(folder):
-    return _executable_codes(folder)[0]
-
-
-def has_update_100_code(folder):
-    return _executable_codes(folder)[1]
+    """The game's update (1.02) next to its folder. Kept as a name for the callers below."""
+    return find_update(folder)
 
 
 def dark_title_bar(window):
@@ -2089,7 +2017,7 @@ class Launcher:
         folder = self.config.get("update_dir") or ""
         if folder:
             for candidate in (Path(folder), Path(folder) / "uroot"):
-                if is_game_dir(candidate):
+                if is_update_dir(candidate):
                     return candidate
         return None
 
