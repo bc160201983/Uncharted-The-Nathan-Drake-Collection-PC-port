@@ -1374,6 +1374,11 @@ bool TemporalUpscaler::Scaled() const {
     return scaled_session || target_width != 1920 || target_height != 1080;
 }
 
+std::array<u32, 2> TemporalUpscaler::OutputSize() const {
+    return Scaled() ? std::array<u32, 2>{target_width, target_height}
+                    : std::array<u32, 2>{0, 0};
+}
+
 void TemporalUpscaler::OnColorTarget(VideoCore::ImageId color) {
     if (composite_frames) {
         // Uncharted: the copy of the finished frame (RGBA8 at the render size) that the composite
