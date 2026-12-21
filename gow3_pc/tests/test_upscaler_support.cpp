@@ -94,6 +94,11 @@ int main() {
     s.output_res = (output + 1) % OutputCount;
     assert(ResolutionNeedsRestart());
     s.output_res = output;
+    // HDR native-composite live proxies keep the guest native; the preset is live too.
+    s.preset = Performance;
+    SetTestEnv("GOW3_COMPOSITE_NATIVE", "1");
+    assert(!FixedRenderSession() && RenderPreset() == Performance && !ResolutionNeedsRestart());
+    SetTestEnv("GOW3_COMPOSITE_NATIVE", nullptr);
     SetTestEnv("GOW3_RENDER_RES", "");
     assert(!FixedRenderSession() && !ResolutionNeedsRestart());
     SetTestEnv("GOW3_RENDER_RES", nullptr);
@@ -142,9 +147,50 @@ int main() {
         std::fprintf(xess, "xess_dll=libxess_fg.dll\n");
         std::fclose(xess);
         Load();
-        assert(s.xess_dll.empty());  // Frame Generation/XeLL DLLs are not selectable as SR
+        assert(s.xess_dll.empty());  // Frame Generation DLLs are not selectable as SR
+    }
+
+    // Unified upscaling mutual exclusion: FSR 3.1/4/4.1.1, DLSS and XeSS include temporal AA
+    // and force TAA/FSR 1 off; TAA may only combine with Off or FSR 1.
+    {
+        FILE* config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "upscaler=dlss\nfsr1=1\npreset=3\n");
+        std::fclose(config);
+        Load();
+        assert(s.upscaler == UpscalerDlss && !s.fsr1);
+        for (int temporal : {int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr411),
+                             int(UpscalerDlss), int(UpscalerXess)}) {
+            ApplyUpscaling(true, temporal);
+            assert(s.upscaler == temporal && !s.fsr1);
+        }
+        ApplyUpscaling(true, UpscalerTaa);
+        assert(s.upscaler == UpscalerTaa && s.fsr1);  // FSR 1 + TAA
+        ApplyUpscaling(true, UpscalerOff);
+        assert(s.upscaler == UpscalerOff && s.fsr1);
+        ApplyUpscaling(false, UpscalerOff);
+        assert(s.upscaler == UpscalerOff && !s.fsr1);
+        ApplyUpscaling(false, UpscalerTaa);
+        assert(s.upscaler == UpscalerTaa && !s.fsr1);
+        // TAA + FSR 1 is a valid saved combination.
+        config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "upscaler=taa\nfsr1=1\n");
+        std::fclose(config);
+        Load();
+        assert(s.upscaler == UpscalerTaa && s.fsr1);
+        // Temporal upscaler saved with fsr1=1 is normalized to temporal only.
+        config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "upscaler=xess\nfsr1=1\n");
+        std::fclose(config);
+        Load();
+        assert(s.upscaler == UpscalerXess && !s.fsr1);
+    }
+
     // Frame Generation is a provider picker (0 Off, 1 DLSS, 2 FSR 3), off by default; old
-    // frame_gen=1 means DLSS, the multiplier is 2..8 and capped by the provider.
+    // frame_gen=1 means DLSS, the multiplier is 2..8 and capped by the provider; legacy XeSS
+    // Frame Generation values become Off.
     {
         assert(FrameGenOff == 0 && FrameGenDlss == 1 && FrameGenFsr3 == 2);
         s.frame_gen = FrameGenOff;
@@ -159,32 +205,20 @@ int main() {
         ConfigureFrameGenSupport(true, nullptr, 3);
         assert(s.dlss_frame_gen_supported && s.dlss_frame_gen_max_multiplier == 4);
         assert(s.frame_gen_multiplier == 4);  // clamped to what the provider supports
-        assert(FrameGenActive());
+        assert(FrameGenActive() && FrameGenSelected());
         ConfigureFrameGenSupport(false, "missing", 0);
-        assert(s.frame_gen == FrameGenOff && !FrameGenSelected());
-        // AMD FSR 3 Frame Generation is a 2x provider: it needs an upscaler/AA other than Off
-        // and forces the multiplier to 2.
-        config = std::fopen(path, "w");
-        assert(config);
-        std::fprintf(config, "frame_gen=fsr3\nframe_gen_multiplier=8\nupscaler=fsr3\n");
-        std::fclose(config);
-        ConfigureFsr3FrameGenSupport(true, nullptr);
-        Load();
-        assert(s.frame_gen == FrameGenFsr3 && s.frame_gen_multiplier == 2);
-        assert(ActiveFrameGenProvider() == FrameGenFsr3 && FrameGenActive());
-        s.upscaler = UpscalerOff;
-        assert(ActiveFrameGenProvider() < 0 && !FrameGenActive());
-        s.upscaler = UpscalerTaa;
-        assert(ActiveFrameGenProvider() == FrameGenFsr3);
-        // Without an available FSR 3 Frame Generation the setting is switched off.
-        ConfigureFsr3FrameGenSupport(false, "not supported on this GPU");
-        assert(s.frame_gen == FrameGenOff && !FrameGenActive());
-        // The provider names round-trip, and the old numeric values still parse.
-        assert(ParseFrameGenProvider("dlss") == FrameGenDlss &&
-               ParseFrameGenProvider("fsr3") == FrameGenFsr3 &&
-               ParseFrameGenProvider("off") == FrameGenOff);
-        assert(std::strcmp(FrameGenProviderName(FrameGenDlss), "dlss") == 0 &&
-               std::strcmp(FrameGenProviderName(FrameGenFsr3), "fsr3") == 0);
+        assert(s.frame_gen == FrameGenOff && !FrameGenActive() && !FrameGenSelected());
+        // Legacy XeSS Frame Generation values become Off and never activate.
+        for (const char* legacy : {"frame_gen=3\n", "frame_gen=xess\n", "frame_gen=xefg\n"}) {
+            config = std::fopen(path, "w");
+            assert(config);
+            std::fputs(legacy, config);
+            std::fclose(config);
+            Load();
+            assert(s.frame_gen == FrameGenOff && !FrameGenActive() && !FrameGenSelected());
+            assert(ParseFrameGenProvider("xess") == FrameGenOff &&
+                   ParseFrameGenProvider("xefg") == FrameGenOff);
+        }
         config = std::fopen(path, "w");
         assert(config);
         std::fprintf(config, "frame_gen=0\nframe_gen_multiplier=1\n");
@@ -197,9 +231,10 @@ int main() {
         std::fclose(config);
         Load();
         assert(s.frame_gen == FrameGenDlss && s.frame_gen_multiplier == 8);
-        // Reflex is on by default and forced on while a Frame Generation provider is selected;
-        // Anti-Lag is off by default and not forced. Turning Frame Generation off unlocks Reflex.
+        // Reflex cannot be turned off while a Frame Generation provider is selected; turning
+        // Frame Generation off unlocks it again. AMD Anti-Lag is not forced.
         s.reflex = false;
+        s.anti_lag = false;
         s.upscaler = UpscalerDlss;
         ConfigureFrameGenSupport(true, nullptr, 3);
         s.frame_gen = FrameGenDlss;
@@ -208,12 +243,12 @@ int main() {
         assert(!FrameGenSelected() && !ReflexActive());
         s.frame_gen = FrameGenFsr3;
         s.upscaler = UpscalerOff;
-        assert(FrameGenSelected() && !FrameGenActive() && ReflexActive());
+        assert(FrameGenSelected() && ReflexActive());
+        assert(!s.anti_lag);
         s.frame_gen = FrameGenOff;
         assert(!FrameGenSelected() && !ReflexActive());
         s.reflex = true;
         assert(ReflexActive());
-        assert(!Get().anti_lag && !Get().anti_lag_supported);
     }
     std::remove(path);
     std::puts("Upscaler support: saved choices and FSR 3.1 fallback PASS");

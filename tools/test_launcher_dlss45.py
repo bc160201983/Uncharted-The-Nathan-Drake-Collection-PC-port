@@ -67,8 +67,7 @@ class LauncherDlss45Tests(unittest.TestCase):
         def read_version(path):
             return self.version[0] if Path(path).name == "nvngx_dlss.dll" else None
 
-        self.reader = mock.patch.object(launcher.display, "read_file_version",
-                                        side_effect=read_version)
+        self.reader = mock.patch.object(launcher.dlls, "read_file_version", side_effect=read_version)
         self.reader_mock = self.reader.start()
         self.addCleanup(self.reader.stop)
         self.app = None
@@ -130,12 +129,34 @@ class LauncherDlss45Tests(unittest.TestCase):
         self.assertEqual(app.ini["sharpen"], "1")  # stored for non-DLSS upscalers
         self.assertEqual(app.ini["rcas_strength"], "75")
 
-    def test_version_is_read_from_the_file_not_cached(self):
-        # The DLL is read on each check, so a file replaced during the session is seen.
+    def test_dll_downloaded_during_session_disables_controls(self):
+        app = self.make_app("upscaler=off\nfsr1=0\nsharpen=1\nsharpness=0.30\nrcas=1\n"
+                            "rcas_strength=75\n", None, create_dll=False)
+        app.change_upscaling("dlss")
+        self.assertEqual(app.dlss_version(), None)
+        self.assertTrue(app.aa_sharpness_widget.enabled)  # no DLL yet
+        # The launcher's download worker installs the DLL and the poll refreshes the status.
+        self.version[0] = DLSS45
+        (self.out / "nvngx_dlss.dll").write_bytes(b"MZ")
+        state = {"progress": (0, 0), "done": True, "error": None,
+                 "result": {"version": "310.9.16"}}
+        app.dll_busy = "nvidia_dlss"
+        with mock.patch.object(launcher.messagebox, "showinfo"), \
+                mock.patch.object(launcher.messagebox, "showerror"), \
+                mock.patch.object(launcher.messagebox, "showwarning"):
+            app._dll_update_poll("nvidia_dlss", state)
+        self.assertIsNone(app.dll_busy)
+        self.assert_dlss45_disabled(app)
+
+    def test_stale_manager_status_falls_back_to_the_file(self):
+        # The manager cached an old version at startup; the real file is now 310.9.16.0.
         app = self.make_app("upscaler=off\nfsr1=0\nsharpen=1\nsharpness=0.30\nrcas=1\n"
                             "rcas_strength=75\n", DLSS_OLD)
         self.version[0] = DLSS45
-        (self.out / "nvngx_dlss.dll").write_bytes(b"MZ45")
+        self.assertEqual(
+            app.dll_results["nvidia_dlss"]["status"]["files"]["nvngx_dlss.dll"]["version"],
+            DLSS_OLD)
+        (self.out / "nvngx_dlss.dll").write_bytes(b"MZ45")  # the file on disk was replaced too
         self.assertEqual(app.dlss_version(), DLSS45)
         app.change_upscaling("dlss")
         self.assert_dlss45_disabled(app)
@@ -160,6 +181,18 @@ class LauncherDlss45Tests(unittest.TestCase):
         self.assertEqual(app.aa_sharpness_widget.value, "0.37")
         self.assertEqual(app.aa_sharpness_widget.display, "0.30")
         self.assertEqual(app.aa_sharpness_widget.labels["0.30"].cget("bg"), launcher.GOLD)
+
+    def test_refresh_without_manager_still_syncs_sharpening(self):
+        app = self.make_app("upscaler=dlss\nfsr1=0\nsharpen=1\nsharpness=0.30\nrcas=1\n"
+                            "rcas_strength=75\n", DLSS45)
+        app.dlls = None
+        app.ini["upscaler"] = "off"  # force sync_sharpening to re-enable, then call refresh
+        app.refresh_dll_ui()
+        self.assertTrue(app.rcas_widget.enabled)  # stale until an upscaler sync runs
+        app.ini["upscaler"] = "dlss"
+        app.refresh_dll_ui()
+        self.assertFalse(app.rcas_widget.enabled)
+        self.assertFalse(app.aa_sharpness_widget.enabled)
 
     def test_non_45_dlss_keeps_sharpening_enabled(self):
         app = self.make_app("upscaler=dlss\nfsr1=0\nsharpen=1\nsharpness=0.30\nrcas=1\n"

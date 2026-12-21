@@ -12,7 +12,7 @@ SETTINGS = ROOT / "gow3_pc" / "gpu" / "shim" / "gow3_settings.cpp"
 class LauncherOverlayItemsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        tree = ast.parse(LAUNCHER.read_text(encoding="utf-8"))
+        tree = ast.parse(LAUNCHER.read_text(encoding="utf-8-sig"))
         cls.defaults = None
         cls.items = None
         for node in ast.walk(tree):
@@ -34,13 +34,13 @@ class LauncherOverlayItemsTest(unittest.TestCase):
         keys = [key for key, _label in self.items]
         self.assertEqual(len(keys), len(set(keys)))
         self.assertEqual(set(keys), set(self.runtime_keys))
-        self.assertEqual(len(keys), 9)
+        self.assertEqual(len(keys), 10)
         for key in keys:
             self.assertIn(key, self.defaults)
 
     def test_feature_items_are_present_and_default_on(self):
         labels = dict(self.items)
-        for key in ("overlay_frame_gen", "overlay_latency"):
+        for key in ("overlay_frame_gen", "overlay_hdr", "overlay_latency"):
             self.assertIn(key, labels)
             self.assertEqual(self.defaults[key], "1")
 

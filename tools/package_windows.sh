@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 # Builds dist/Uncharted-windows/ and dist/Uncharted-windows.zip: a folder that runs on any Windows
 # 10/11 x64 PC with a Vulkan GPU, without Python or MSYS2 installed.
 #   Uncharted Launcher.exe   starter (tools/windows_starter) -> python\pythonw.exe launcher\...
@@ -139,7 +139,7 @@ mkdir -p "$licenses"
 mkdir -p "$licenses/renodx"
 cp gow3_pc/hdr/renodx/LICENSE gow3_pc/hdr/renodx/SOURCE.txt "$licenses/renodx/"
 for dir in gow3_pc/gpu/third_party/* gow3_pc/third_party/*; do
-    for file in "$dir"/LICENSE* "$dir"/COPYING* "$dir"/COPYRIGHT*; do
+    for file in "$dir"/LICENSE* "$dir"/COPYING* "$dir"/COPYRIGHT* "$dir"/NOTICE*; do
         [[ -f $file ]] || continue
         mkdir -p "$licenses/$(basename -- "$dir")"
         cp "$file" "$licenses/$(basename -- "$dir")/"

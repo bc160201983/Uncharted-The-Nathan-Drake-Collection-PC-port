@@ -288,6 +288,15 @@ class StatusAndWarningTests(unittest.TestCase):
         self.assertEqual(self.manager.component_ids_for_roles({"dlss", "xess"}),
                          ["nvidia_dlss", "intel_xess"])
         self.assertEqual(self.manager.component_ids_for_roles({"fsr4"}), [])
+        # The automatic check's role -> component mapping for each selected feature.
+        self.assertEqual(self.manager.component_ids_for_roles(
+            dlls.roles_for_selection("dlss", "1")), ["nvidia_dlss"])
+        self.assertEqual(self.manager.component_ids_for_roles(
+            dlls.roles_for_selection("xess", "0")), ["intel_xess"])
+        self.assertEqual(self.manager.component_ids_for_roles(
+            dlls.roles_for_selection("fsr4", "2")), [])
+        self.assertEqual(self.manager.component_ids_for_roles(
+            dlls.roles_for_selection("off", "0")), [])
 
     def test_local_results_cleans_stale_install_files(self):
         stale_new = self.out / ".nvngx_dlss.dll.1-deadbeef.new"
@@ -465,6 +474,26 @@ class FakeGithubTests(unittest.TestCase):
         # The component that was not requested keeps its local pinned status, with no network.
         self.assertIsNone(results["zip_files"]["error"])
         self.assertEqual(results["zip_files"]["candidate"]["origin"], "pinned")
+
+    def test_check_limits_network_to_xess_component(self):
+        calls = []
+        real_fetch = dlls.fetch_json
+
+        def spy(url, timeout):
+            calls.append(url)
+            return real_fetch(url, timeout)
+
+        with mock.patch.dict(os.environ, {dlls.API_ENV: self.server.base}):
+            results = self.manager.check(timeout=5, fetch_json_func=spy,
+                                         component_ids=["zip_files"])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("/repos/test/ziprepo/releases", calls[0])
+        self.assertNotIn("/repos/test/repo/", calls[0])
+        self.assertIsNone(results["zip_files"]["error"])
+        self.assertEqual(results["zip_files"]["candidate"]["origin"], "remote")
+        # The NVIDIA component was not requested: no network, local pinned status only.
+        self.assertIsNone(results["raw_files"]["error"])
+        self.assertEqual(results["raw_files"]["candidate"]["origin"], "pinned")
 
     def test_install_without_candidate_checks_only_that_component(self):
         calls = []

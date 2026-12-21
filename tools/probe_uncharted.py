@@ -538,14 +538,10 @@ QUALITY_POKES = {
     "big3-ps4_Shipping.elf": {"hires_shadows": ["18c6444"], "full_res_textures": ["18c6a40"]},
 }
 # 1 Nov 2026 (GitHub #169 "disable the depth of field"): the same debug menus' "Enable Depth of
-# Field" (render-settings block + 0x1bd; U2 menu item 0xbca021, U3 0xe30f71) and "Enable Camera /
-# Object Motion Blur" (bytes 0x1b9 / 0x1ba of the block behind the pointer at U2 0x104ad90, U3
-# 0x16e3078; menu items U2 0xbca6f0 / 0xbca7d0, U3 0xe31660 / 0xe31740), kept at 0 while chosen
-# (launcher -> Advanced; UNCHARTED_NO_DOF=1, UNCHARTED_NO_MOTION_BLUR=1). Uncharted 1 not mapped.
-QUALITY_POKES["big2-ps4_Shipping.elf"].update({"no_dof": ["1247cfd=0"],
-                                              "no_motion_blur": ["*104ad90+1b9=0", "*104ad90+1ba=0"]})
-QUALITY_POKES["big3-ps4_Shipping.elf"].update({"no_dof": ["18c643d=0"],
-                                              "no_motion_blur": ["*16e3078+1b9=0", "*16e3078+1ba=0"]})
+# Field" (render-settings block + 0x1bd; U2 menu item 0xbca021, U3 0xe30f71), kept at 0 while
+# chosen (launcher -> Advanced; UNCHARTED_NO_DOF=1). Uncharted 1 not mapped.
+QUALITY_POKES["big2-ps4_Shipping.elf"].update({"no_dof": ["1247cfd=0"]})
+QUALITY_POKES["big3-ps4_Shipping.elf"].update({"no_dof": ["18c643d=0"]})
 # Drake's Fortune keeps each reward's status in its own record (bit 0 unlocked) and its debug
 # switch also writes them, so its checks are patched instead: every reward reads as unlocked,
 # usable and counted ("Unlocked 47 of 47"), and the Story Cutscenes list skips no chapter. The
@@ -836,19 +832,16 @@ def hor_plus_patches(executable):
 
 
 # HUD layout (all three games at 16:10; Uncharted 2 also ultrawide; launcher -> Display -> HUD;
-# UNCHARTED_HUD = 16:9 | wide | stretch; Stretched is the game's own stretch, and below 16:9
-# Wide is the same 16:9 fit). The HUD and menus are laid out in a 1280x720 UI space that the game
-# maps to the whole screen, so past 16:9 they were stretched to the sides and below 16:9
-# vertically. The runtime places each UI draw by its own horizontal and vertical extent
+# UNCHARTED_HUD = 16:9 | wide | stretch). The HUD and menus are laid out in a 1280x720 UI space
+# that the game maps to the whole screen, so past 16:9 they were stretched to the sides and below
+# 16:9 vertically. The runtime places each UI draw by its own horizontal and vertical extent
 # (gpu/.../hud_layout.h; GOW3_HUD_ASPECT, GOW3_HUD_MODE): across the whole width it keeps the full
 # width (fades, backdrops, full-width bars); across the whole height it keeps the full height
 # (wipes, side panels); edge-touching draws stay anchored to that edge; the rest is drawn into the
 # 16:9 area, in the middle or (wide, past 16:9 only) at the left/right screen edge when it lies
 # wholly in that third. In game the HUD, subtitles and prompts are drawn over the finished frame
-# (after the tonemap draw 484cdbf5, into its target; a non-indexed draw is fitted only when it is
-# a typed position attribute in the 1280x720 UI space, so a full-screen pass keeps the whole
-# target); menus into the display buffer after the frame copy (749bbec9). No game code is patched
-# for it.
+# (after the tonemap draw 484cdbf5, indexed draws into its target); menus into the display buffer
+# after the frame copy (749bbec9). No game code is patched for it.
 def hud_mode():
     """UNCHARTED_HUD: 16:9 (the default), wide or stretch (the game's own, stretched)."""
     mode = os.environ.get("UNCHARTED_HUD", "16:9").strip().lower()
@@ -866,8 +859,7 @@ def hud_layout(executable, width, height):
     """The UI mode the runtime applies at this render size, or None (16:9, stretch, or ultrawide
     outside Uncharted 2, which the launcher HUD setting covers). At 16:10 all three games fit
     their 16:9 UI into the centred 16:9 area instead of stretching it vertically; wide has no
-    horizontal squeeze to split there, so it becomes 16:9, while stretch keeps the game's own
-    stretch."""
+    horizontal squeeze to split there, so it becomes 16:9."""
     mode = hud_mode()
     aspect = width / height
     if mode == "stretch" or abs(aspect - 16 / 9) <= 0.01:
@@ -1333,7 +1325,8 @@ def apply_upscaling_launch_env(env, render_size, output, width, height):
     launch). The live scene-preset path keeps the guest at its native size (no
     GOW3_RENDER_RES) and records that native size in GOW3_OUTPUT_RES even when the launch
     upscaler is not temporal: the in-game menu can switch to a temporal upscaler later, and
-    the live proxies need the actual native size as their base.
+    the live proxies need the actual native size as their base (SDR and HDR; the HDR native
+    composite path is applied afterwards).
     """
     if "x" not in output and render_size != (width, height):
         # Drake's Fortune above the size it can render at: that size is upscaled to the one
@@ -1594,17 +1587,28 @@ def net_game_env(env, user, roots):
 def native_hdr_composite(env, game_key, render_size, hdr_on):
     """HDR at the game's own size (all three games share the tone pass, gow3_pc/hdr): the scene
     HDR and the float HUD chain live on the upscaling path, so the frame takes it at 1:1
-    (GOW3_COMPOSITE_NATIVE). The anti-aliasing then runs on the finished frame, as when upscaling.
-    Read at start: switching HDR on in the game takes a restart for the scene.
+    (GOW3_COMPOSITE_NATIVE) with live reduced scene/post proxies for temporal upscalers; the
+    HDR shadows and the upscale follow the live Quality preset while HUD/UI stay native.
+    The runtime can enable this session live when HDR is switched on in the game (overlay/Image
+    tab), so GOW3_HDR_NATIVE_CAPABLE marks a launch that may use it even while HDR is off now.
     UNCHARTED_HDR_NATIVE=0 keeps the native path (anti-aliasing before post processing, SDR scene).
     The launcher cannot see the display: without HDR output (no HDR display) the renderer removes
     the variables listed in GOW3_COMPOSITE_NATIVE_ENV and the session is the native one."""
-    if ("GOW3_RENDER_RES" in env or game_key not in ("u1", "u2", "u3") or not hdr_on
+    if (game_key not in ("u1", "u2", "u3") or "GOW3_RENDER_RES" in env
             or os.environ.get("UNCHARTED_TEMPORAL_AA", "1") == "0"
             or os.environ.get("UNCHARTED_HDR_NATIVE", "1") == "0"):
         return False
-    added = ["GOW3_RENDER_RES", "GOW3_OUTPUT_RES"]
-    added += [name for name in ("GOW3_UI_COMPOSITE_PS", "GOW3_UI_TONEMAP_PS") if name not in env]
+    # The native-composite HDR chain can be enabled live from the in-game Image tab, so a launch
+    # that starts with HDR off still advertises the session and its composite shaders. These
+    # defaults only matter once the runtime activates the session for HDR; SDR stays native.
+    env["GOW3_HDR_NATIVE_CAPABLE"] = "1"
+    added_ui = [name for name in ("GOW3_UI_COMPOSITE_PS", "GOW3_UI_TONEMAP_PS") if name not in env]
+    env.setdefault("GOW3_UI_COMPOSITE_PS", "749bbec9")
+    env.setdefault("GOW3_UI_TONEMAP_PS", "484cdbf5")
+    if not hdr_on:
+        return False
+    added = [name for name in ("GOW3_RENDER_RES", "GOW3_OUTPUT_RES") if name not in env]
+    added += added_ui
     env["GOW3_RENDER_RES"] = env["GOW3_OUTPUT_RES"] = f"{render_size[0]}x{render_size[1]}"
     env["GOW3_COMPOSITE_NATIVE"] = "1"
     env.setdefault("GOW3_UI_COMPOSITE_PS", "749bbec9")
@@ -1728,7 +1732,7 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     env = os.environ.copy()
     wanted = cheat_names(executable)
     rewards = os.environ.get("UNCHARTED_UNLOCK_REWARDS", "0") == "1"
-    quality = [name for name in ("hires_shadows", "full_res_textures", "no_dof", "no_motion_blur")
+    quality = [name for name in ("hires_shadows", "full_res_textures", "no_dof")
                if os.environ.get("UNCHARTED_" + name.upper(), "0") == "1"
                and name in QUALITY_POKES.get(executable, {})]
     if (wanted or rewards or quality) and "GOW3_POKE" not in env:

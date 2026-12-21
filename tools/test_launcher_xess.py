@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = REPO_ROOT / "launcher" / "uncharted_launcher.pyw"
 
 
@@ -25,6 +25,7 @@ class LauncherXessTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.launcher = load_launcher()
+        cls.display = cls.launcher.display
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -49,13 +50,14 @@ class LauncherXessTest(unittest.TestCase):
         self.assertEqual(self.launcher.INI_DEFAULTS["xess_dll"], "")
 
     def test_xess_version_picker_lists_default_and_installed_versions(self):
-        self.assertEqual(self.launcher.xess_version_options(), [("", "Default (libxess.dll)")])
+        self.assertEqual(self.display.xess_version_options(self.root),
+                         [("", "Default (libxess.dll)")])
         self.touch("libxess.dll")
         self.touch("libxess-2.9.0.dll")
         self.touch("libxess-2.10.0.dll")
         self.touch("libxess-3.0.2.dll")
         self.touch("libxess_fg.dll")  # Frame Generation DLL: not an SR runtime
-        self.assertEqual(self.launcher.xess_version_options(), [
+        self.assertEqual(self.display.xess_version_options(self.root), [
             ("", "Default (libxess.dll)"),
             ("libxess-3.0.2.dll", "XeSS 3.0.2"),
             ("libxess-2.10.0.dll", "XeSS 2.10.0"),
@@ -64,11 +66,17 @@ class LauncherXessTest(unittest.TestCase):
 
     def test_xess_version_picker_without_default_runtime(self):
         self.touch("libxess-3.0.2.dll")
-        self.assertEqual(self.launcher.xess_version_options(), [
+        self.assertEqual(self.display.xess_version_options(self.root), [
             ("", "Default (libxess.dll)"),
             ("libxess-3.0.2.dll", "XeSS 3.0.2"),
         ])
         self.assertIn(("xess", "XeSS"), self.launcher.upscaling_options())
+
+    def test_aa_sharpening_supports_xess_but_not_taa_off_or_fsr1(self):
+        self.assertEqual(self.display.aa_sharpen_effective(True, 0.3, "xess", False), (True, 0.3))
+        for choice in ("off", "taa", "fsr1"):
+            self.assertEqual(self.display.aa_sharpen_effective(True, 0.3, choice, False),
+                             (False, 0.0))
 
 
 if __name__ == "__main__":

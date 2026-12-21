@@ -140,7 +140,16 @@ int main() {
         const auto output = stencil_index > 7 ? SceneResolution::Size{3840,2160}
                                              : SceneResolution::Size{};
         const auto size = SceneResolution::ForPreset(preset, output);
-        targets.SetSize(size);
+        const u64 generation = targets.Generation();
+        const bool resized = targets.SetSize(size);
+        if (resized) {
+            // A size change replaces every proxy and retires the previous generation: Frame
+            // Generation snapshots must be invalidated before the old views are presented.
+            assert(targets.Generation() == generation + 1);
+            assert(!targets.Tracks(images[color_id].image_uid));
+        } else {
+            assert(targets.Generation() == generation);
+        }
         assert(SceneResolution::Unpack(SceneResolution::Pack(size)) == size);
         clear_native(0xffff0000, copied_stencil); // blue
         auto c = targets.Read(color_id,cv);

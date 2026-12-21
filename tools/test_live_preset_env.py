@@ -1,9 +1,11 @@
 """Launch-size and live scene-preset env rules shared by the launcher and probe."""
 import importlib.machinery
 import importlib.util
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "launcher"))
@@ -20,18 +22,28 @@ _loader.exec_module(launcher)
 
 
 class LauncherLaunchSizeTests(unittest.TestCase):
-    def test_non_scaled_launches_still_pass_the_native_output_size(self):
-        settings = {"resolution": "2560x1600", "aspect": "16:9", "upscale": "off"}
+    def test_sdr_non_scaled_launches_still_pass_the_native_output_size(self):
+        settings = {"resolution": "2560x1600", "aspect": "16:10", "upscale": "off"}
         for upscaling in ("off", "fsr1"):
             with self.subTest(upscaling=upscaling):
                 self.assertEqual(launcher.game_launch_sizes(settings, upscaling),
                                  ("2560x1600", "2560x1600"))
         self.assertEqual(launcher.TEMPORAL_UPSCALERS, display.TEMPORAL_UPSCALERS)
-        self.assertEqual(launcher.game_launch_sizes(settings, "fsr3"),
-                         ("2560x1600", "2560x1600"))
+
+    def test_temporal_upscalers_keep_native_sizes_for_sdr_and_hdr(self):
+        settings = {"resolution": "2560x1600", "aspect": "16:10", "upscale": "ultra"}
+        for upscaling in ("fsr3", "fsr4", "fsr411", "dlss", "xess"):
+            for hdr_on in (False, True):
+                with self.subTest(upscaling=upscaling, hdr_on=hdr_on):
+                    self.assertEqual(launcher.game_launch_sizes(settings, upscaling, hdr_on),
+                                     ("2560x1600", "2560x1600"))
+
+    def test_hdr_non_scaled_keeps_the_existing_fixed_layout(self):
+        settings = {"resolution": "2560x1600", "aspect": "16:10", "upscale": "off"}
+        self.assertEqual(launcher.game_launch_sizes(settings, "off", True), ("2560x1600", None))
 
     def test_scaled_fsr1_forwards_its_render_and_output_size(self):
-        settings = {"resolution": "2560x1600", "aspect": "16:9", "upscale": "quality"}
+        settings = {"resolution": "2560x1600", "aspect": "16:10", "upscale": "quality"}
         render, output = launcher.game_launch_sizes(settings, "fsr1")
         self.assertEqual(output, "2560x1600")
         self.assertNotEqual(render, output)
@@ -71,6 +83,16 @@ class ProbeLivePresetEnvTests(unittest.TestCase):
         probe.apply_upscaling_launch_env(env, (2560, 1600), "2560x1600", 2560, 1600)
         self.assertNotIn("GOW3_OUTPUT_RES", env)
         self.assertNotIn("GOW3_RENDER_RES", env)
+
+    def test_hdr_live_preset_keeps_the_native_output_for_native_composite(self):
+        env = {}
+        with mock.patch.dict(os.environ, {"UNCHARTED_TEMPORAL_AA": "1",
+                                          "UNCHARTED_HDR_NATIVE": "1"}):
+            probe.apply_upscaling_launch_env(env, (2560, 1600), "2560x1600", 2560, 1600)
+            self.assertTrue(probe.native_hdr_composite(env, "u2", (2560, 1600), True))
+        self.assertEqual(env["GOW3_OUTPUT_RES"], "2560x1600")
+        self.assertEqual(env["GOW3_RENDER_RES"], "2560x1600")
+        self.assertEqual(env["GOW3_COMPOSITE_NATIVE"], "1")
 
 
 if __name__ == "__main__":

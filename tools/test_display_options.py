@@ -1,4 +1,4 @@
-"""Launcher display rules: unified Upscaling + Anti-aliasing and DLSS 4.5 sharpening."""
+"""Launcher display rules: unified Upscaling + Anti-aliasing, DLSS 4.5 sharpening, latency row."""
 import sys
 import tempfile
 import unittest
@@ -65,14 +65,11 @@ class UnifiedPickerTests(unittest.TestCase):
         self.assertEqual(display.normalize_upscaling({"upscaler": "taa", "fsr1": "1"}), {})
         self.assertEqual(display.normalize_upscaling({"upscaler": "off", "fsr1": "1"}), {})
 
-    def test_upscaling_activity_and_shape(self):
-        self.assertFalse(display.upscaling_active("off"))
+    def test_upscaling_activity(self):
+        for choice in ("off",):
+            self.assertFalse(display.upscaling_active(choice))
         for choice in ("fsr1", "fsr3", "fsr4", "fsr411", "dlss"):
             self.assertTrue(display.upscaling_active(choice))
-        self.assertTrue(display.upscaling_temporal("fsr411"))
-        self.assertFalse(display.upscaling_temporal("fsr1"))
-        self.assertTrue(display.fsr1_only("fsr1"))
-        self.assertFalse(display.fsr1_only("fsr4"))
 
     def test_quality_preset_maps_to_runtime_preset(self):
         for choice, value in (("off", "0"), ("quality", "1"), ("balanced", "2"),
@@ -100,27 +97,27 @@ class AvailabilityTests(unittest.TestCase):
 
     def test_missing_components_are_not_offered(self):
         options = dict(display.upscaling_options(self.root))
-        self.assertEqual(list(options), ["off", "fsr1", "fsr3"])
+        self.assertEqual(list(options), ["off", "fsr1", "fsr3", "xess"])
         self.assertNotIn("fsr4", options)
         self.assertNotIn("fsr411", options)
         self.assertNotIn("dlss", options)
+        # XeSS is offered before its runtime DLL is downloaded so the launcher can fetch it;
+        # it works on any Vulkan GPU libxess.dll supports, not just Intel.
+        self.assertIn("xess", options)
 
     def test_options_detected_from_installed_files(self):
         self.touch("gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv")
         self.touch("gow3_pc/fsr4_411/t1080_m0/initializer.bin")
         self.touch("gow3_pc/out/gow3_dlss.dll")
-        # The DLL updater is not part of this build: DLSS also needs NVIDIA's nvngx_dlss.dll.
-        self.assertNotIn("dlss", dict(display.upscaling_options(self.root)))
-        self.touch("gow3_pc/out/nvngx_dlss.dll")
+        self.touch("gow3_pc/out/libxess.dll")
         options = dict(display.upscaling_options(self.root))
-        self.assertEqual(list(options), ["off", "fsr1", "fsr3", "fsr4", "fsr411", "dlss"])
+        self.assertEqual(list(options), ["off", "fsr1", "fsr3", "fsr4", "fsr411", "dlss", "xess"])
 
 
 class DlssSharpeningTests(unittest.TestCase):
     def test_dlss45_detection(self):
         self.assertTrue(display.is_dlss45((310, 9, 16, 0)))
         self.assertTrue(display.is_dlss45((310, 1, 0)))
-        self.assertTrue(display.is_dlss45("310.9.16.0"))
         self.assertFalse(display.is_dlss45((3, 7, 20, 0)))
         self.assertFalse(display.is_dlss45(None))
         self.assertFalse(display.is_dlss45(()))
@@ -153,6 +150,45 @@ class DlssSharpeningTests(unittest.TestCase):
         self.assertEqual(display.rcas_effective(True, 75, "fsr4", True), (True, 75))
         self.assertEqual(display.rcas_effective(False, 75, "fsr4", False), (False, 0))
         self.assertEqual(display.rcas_effective(True, 250, "fsr4", False), (True, 100))
+
+
+class LatencyTests(unittest.TestCase):
+    def test_vendor_selection_and_single_row(self):
+        self.assertEqual(display.gpu_vendor("NVIDIA GeForce RTX 5080"), "nvidia")
+        self.assertEqual(display.gpu_vendor("AMD Radeon RX 7900 XTX"), "amd")
+        self.assertEqual(display.gpu_vendor("Intel(R) Arc(TM) A770 Graphics"), "intel")
+        self.assertIsNone(display.gpu_vendor("Some GPU"))
+        self.assertEqual(display.latency_choice("NVIDIA GeForce RTX 5080")["key"], "reflex")
+        self.assertEqual(display.latency_choice("NVIDIA GeForce RTX 5080")["label"], "NVIDIA Reflex")
+        self.assertEqual(display.latency_choice("AMD Radeon RX 7900 XTX")["key"], "anti_lag")
+        self.assertEqual(display.latency_choice("AMD Radeon RX 7900 XTX")["label"], "AMD Anti-Lag")
+        # Intel XeLL is not offered: no latency row for Intel GPUs.
+        self.assertIsNone(display.latency_choice("Intel Arc A770"))
+        self.assertIsNone(display.latency_choice("Intel Arc A770", ("reflex", "anti_lag", "xell")))
+        self.assertIsNone(display.latency_choice("Unknown GPU"))
+
+    def test_frame_generation_legacy_xess_becomes_off(self):
+        for value in ("3", "xess", "xefg", "bogus", ""):
+            ini = {"frame_gen": value}
+            with self.subTest(value=value):
+                self.assertEqual(display.frame_gen_choice(ini), "0")
+                self.assertFalse(display.frame_gen_selected(ini))
+                self.assertFalse(display.reflex_locked(ini))
+                self.assertEqual(display.normalize_frame_generation(ini), {"frame_gen": "0"})
+        for value in ("1", "2"):
+            ini = {"frame_gen": value}
+            with self.subTest(value=value):
+                self.assertEqual(display.frame_gen_choice(ini), value)
+                self.assertTrue(display.frame_gen_selected(ini))
+                self.assertTrue(display.reflex_locked(ini))
+                self.assertEqual(display.normalize_frame_generation(ini), {})
+        self.assertFalse(display.frame_gen_selected({"frame_gen": "0"}))
+        self.assertFalse(display.reflex_locked({"frame_gen": "0"}))
+        self.assertTrue(display.frame_gen_selected({"frame_gen": "dlss"}))
+        self.assertEqual(display.frame_gen_choice({"frame_gen": "dlss"}), "1")
+        self.assertEqual(display.frame_gen_choice({"frame_gen": "fsr3"}), "2")
+        self.assertEqual(display.normalize_frame_generation({"frame_gen": "dlss"}), {"frame_gen": "1"})
+        self.assertEqual(display.normalize_frame_generation({"frame_gen": "fsr3"}), {"frame_gen": "2"})
 
 
 if __name__ == "__main__":

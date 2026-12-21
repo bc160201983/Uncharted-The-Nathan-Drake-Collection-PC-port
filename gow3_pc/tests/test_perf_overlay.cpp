@@ -63,8 +63,16 @@ int main() {
     assert(P::Format(fg, P::Fps | P::FrameGen, false) ==
            "120 FPS (60 real + 60 generated)\nDLSS FG 2x");
     assert(P::Format(fg, P::FrameGen, true) == "DLSS FG 2x (60 real + 60 generated)");
-    // The low-latency item only appears when a latency mode is active.
-    assert(P::Format(fg, P::Latency, true).empty());
+    // HDR10 and low-latency items only appear when active.
+    assert(P::Format(fg, P::Hdr | P::Latency, true).empty());
+    fg.hdr_enabled = true;
+    fg.hdr_supported = true;
+    fg.hdr_peak_nits = 1000;
+    assert(P::Format(fg, P::Hdr, true) == "HDR10 1000 nits");
+    fg.hdr_supported = false;
+    assert(P::Format(fg, P::Hdr, true) == "HDR10 unavailable");
+    fg.hdr_enabled = false;
+    assert(P::Format(fg, P::Hdr, true).empty());
     fg.latency = "NVIDIA Reflex (forced by Frame Generation)";
     assert(P::Format(fg, P::Latency, true) == "NVIDIA Reflex (forced by Frame Generation)");
 
@@ -127,7 +135,8 @@ int main() {
     assert(v.overlay_items == P::DefaultItems && v.overlay_scale == 100 && v.overlay_corner == 1);
     Gow3Settings::Load();
     // Keys absent from an older config keep the new items' default (on; they show only when active).
-    assert(v.overlay_items == (P::FrameTime | P::Gpu | P::Cpu | P::Vram | P::FrameGen | P::Latency));
+    assert(v.overlay_items == (P::FrameTime | P::Gpu | P::Cpu | P::Vram | P::FrameGen | P::Hdr |
+                               P::Latency));
     assert(v.overlay_scale == 300 && v.overlay_corner == 2 && v.overlay_opacity == 0);
     assert(v.overlay_layout == 1 && v.menu_tab == 3);
     v.overlay_items = P::Fps | P::Ram;
@@ -137,7 +146,7 @@ int main() {
     Gow3Settings::Save();
     const std::string saved = Read(path);
     for (const char* line : {"overlay_fps=1\n", "overlay_frametime=0\n", "overlay_ram=1\n", "overlay_vram=0\n",
-                             "overlay_frame_gen=0\n", "overlay_latency=0\n",
+                             "overlay_frame_gen=0\n", "overlay_hdr=0\n", "overlay_latency=0\n",
                              "overlay_scale=150\n", "overlay_corner=2\n", "overlay_opacity=70\n",
                              "overlay_layout=1\n", "menu_tab=1\n"}) {
         assert(saved.find(line) != std::string::npos);
@@ -146,10 +155,10 @@ int main() {
         std::ofstream out(path);
         out << "overlay_fps=1\noverlay_frametime=0\noverlay_upscaler=0\noverlay_gpu=0\n"
                "overlay_cpu=0\noverlay_ram=0\noverlay_vram=0\noverlay_frame_gen=0\n"
-               "overlay_latency=1\n";
+               "overlay_hdr=1\noverlay_latency=0\n";
     }
     Gow3Settings::Load();
-    assert(v.overlay_items == (P::Fps | P::Latency));
+    assert(v.overlay_items == (P::Fps | P::Hdr));
     {
         std::ofstream out(path);
         out << "overlay_corner=9\nmenu_tab=-1\noverlay_scale=10\n";
