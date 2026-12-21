@@ -98,15 +98,17 @@ jobs:
           echo '::error::PGO training builds (pgo=generate) are instrumented and cannot be published as releases.' >&2
           exit 1
 
-      # AMD FSR 4 native model files only. The workflow does not fetch or bundle NVIDIA DLSS:
-      # players install the NVIDIA vendor DLLs themselves (the launcher's vendor DLL manager can
-      # fetch official nvngx_dlss.dll/nvngx_dlssg.dll into their own install when a compatible
-      # gow3_dlss.dll bridge is present).
-      - name: FSR 4 model files
+      # Our own DLSS bridge (compiled here from gow3_pc/gpu/dlss_bridge) and the AMD FSR 4 model.
+      # NVIDIA's vendor DLLs are NOT bundled: the launcher's vendor DLL manager downloads them
+      # into the player's own install. The DLSS SDK files fetched by fetch_aa_files.sh stay in
+      # gow3_pc/out only for the bridge build; package_windows.sh copies just gow3_dlss.dll and
+      # the licenses, never nvngx_dlss.dll/nvngx_dlssg.dll.
+      - name: Anti-aliasing files (DLSS bridge, FSR 4)
         continue-on-error: true
         run: |
           export MSYS2_ROOT=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
-          tools/fetch_aa_files.sh fsr4
+          tools/fetch_aa_files.sh dlss fsr4
+          rm -f gow3_pc/out/nvngx_dlss.dll gow3_pc/out/nvngx_dlssg.dll
 
       - name: Package
         run: |
