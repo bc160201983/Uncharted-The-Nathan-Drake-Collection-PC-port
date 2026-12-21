@@ -282,7 +282,7 @@ HARDENING_TOGGLES = {
     "shader_relaxed_float": ("GOW3_RELAXED_FLOAT", False),
     "water_ripple_dt": ("UNCHARTED_WATER_RIPPLE_DT", True),
     "crash_reports": ("GOW3_CRASH_REPORT", True),
-    "crash_minidumps": ("GOW3_CRASH_DUMP", True),
+    "crash_minidumps": ("GOW3_CRASH_DUMP", False),
     "pipeline_binaries": ("GOW3_PIPELINE_BINARIES", False),
 }
 LAUNCHER_DEFAULTS = {"game": "u1", "diagnostics": True, "game_dir": "", "check_updates": True, "language": "1",
@@ -3489,7 +3489,8 @@ class Launcher:
         self.config_toggle(
             page, "crash_minidumps", "Crash minidumps (Windows)",
             "With crash reports on, also save a Windows minidump (.dmp) beside the report for a "
-            "debugger; it can be large. Off keeps the text crash report only. Not live: applies on "
+            "debugger; it can be huge, so it is off by default. Off keeps the text crash report "
+            "only. Not live: applies on "
             "the next launch.")
 
         def torch_forward(parent):

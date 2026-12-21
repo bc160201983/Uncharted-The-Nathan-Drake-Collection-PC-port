@@ -504,7 +504,7 @@ static CrashJob g_job;
 static wchar_t g_dir_w[CRASH_DIR_MAX];
 static HMODULE g_dbghelp;
 static Gow3MiniDumpWriteDumpFn g_minidump_write;
-static int g_crash_dump_enabled = 1;
+static int g_crash_dump_enabled = 0;
 static volatile unsigned long g_helper_tid;
 
 static int utf8_to_wide(const char *text, wchar_t *out, int capacity) {
@@ -845,8 +845,9 @@ int gow3_crash_configure(const char *report_dir) {
     snprintf(g_dir, sizeof(g_dir), "%.*s", (int)sizeof(g_dir) - 1, report_dir);
     size_t length = strlen(g_dir);
     while (length > 1 && (g_dir[length - 1] == '/' || g_dir[length - 1] == '\\')) g_dir[--length] = 0;
+    /* Minidumps can be hundreds of MB: opt in explicitly with GOW3_CRASH_DUMP=1. */
     const char *dump_env = getenv("GOW3_CRASH_DUMP");
-    int dump_enabled = !(dump_env && dump_env[0] == '0' && dump_env[1] == 0);
+    int dump_enabled = dump_env && dump_env[0] == '1' && dump_env[1] == 0;
 #ifdef _WIN32
     if (!utf8_to_wide(g_dir, g_dir_w, (int)(sizeof(g_dir_w) / sizeof(g_dir_w[0])))) return 0;
     if (make_directories_w(g_dir_w) != 0) return 0;

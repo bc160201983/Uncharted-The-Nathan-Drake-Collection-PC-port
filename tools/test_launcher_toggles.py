@@ -39,7 +39,7 @@ TOGGLE_DEFAULTS = {
     "shader_relaxed_float": False,
     "water_ripple_dt": True,
     "crash_reports": True,
-    "crash_minidumps": True,
+    "crash_minidumps": False,
     "pipeline_binaries": False,
 }
 # The environment variables each new launcher toggle owns (GOW3_CONST_UBO depends on FLATBUF).
@@ -78,7 +78,7 @@ class ToggleDefaultsAndMappingTests(unittest.TestCase):
             "GOW3_RELAXED_FLOAT": "0",
             "UNCHARTED_WATER_RIPPLE_DT": "1",
             "GOW3_CRASH_REPORT": "1",
-            "GOW3_CRASH_DUMP": "1",
+            "GOW3_CRASH_DUMP": "0",
             "GOW3_PIPELINE_BINARIES": "0",
             "GOW3_PARALLEL_WARMUP": "0",
         })
@@ -182,15 +182,17 @@ class WaterRippleMappingTests(unittest.TestCase):
 class CrashToggleMappingTests(unittest.TestCase):
     def test_reports_and_minidumps_map_to_their_runtime_variables(self):
         default = launcher.hardening_env({})
-        self.assertEqual((default["GOW3_CRASH_REPORT"], default["GOW3_CRASH_DUMP"]), ("1", "1"))
+        self.assertEqual((default["GOW3_CRASH_REPORT"], default["GOW3_CRASH_DUMP"]), ("1", "0"))
         reports_off = launcher.hardening_env({"crash_reports": False})
-        self.assertEqual((reports_off["GOW3_CRASH_REPORT"], reports_off["GOW3_CRASH_DUMP"]), ("0", "1"))
+        self.assertEqual((reports_off["GOW3_CRASH_REPORT"], reports_off["GOW3_CRASH_DUMP"]), ("0", "0"))
         dumps_off = launcher.hardening_env({"crash_minidumps": False})
         self.assertEqual((dumps_off["GOW3_CRASH_REPORT"], dumps_off["GOW3_CRASH_DUMP"]), ("1", "0"))
+        dumps_on = launcher.hardening_env({"crash_minidumps": True})
+        self.assertEqual((dumps_on["GOW3_CRASH_REPORT"], dumps_on["GOW3_CRASH_DUMP"]), ("1", "1"))
         both_off = launcher.hardening_env({"crash_reports": False, "crash_minidumps": False})
         self.assertEqual((both_off["GOW3_CRASH_REPORT"], both_off["GOW3_CRASH_DUMP"]), ("0", "0"))
         # The crash directory is still probe's choice; the toggles only write the two switches.
-        for env in (default, reports_off, dumps_off, both_off):
+        for env in (default, reports_off, dumps_off, dumps_on, both_off):
             self.assertNotIn("GOW3_CRASH_DIR", env)
 
 
@@ -312,7 +314,7 @@ class SettingsPersistenceTests(unittest.TestCase):
         self.assertEqual(env["GOW3_RELAXED_FLOAT"], "1")
         self.assertEqual(env["UNCHARTED_WATER_RIPPLE_DT"], "0")
         self.assertEqual(env["GOW3_CRASH_REPORT"], "0")
-        self.assertEqual(env["GOW3_CRASH_DUMP"], "0")
+        self.assertEqual(env["GOW3_CRASH_DUMP"], "1")
         self.assertEqual(env["GOW3_PIPELINE_BINARIES"], "1")
         self.assertEqual(env["GOW3_PARALLEL_WARMUP"], "5")
 
@@ -436,7 +438,7 @@ class LauncherUiWiringTests(unittest.TestCase):
         self.assertFalse(app.widgets["shader_relaxed_float"].value)
         self.assertTrue(app.widgets["water_ripple_dt"].value)
         self.assertTrue(app.widgets["crash_reports"].value)
-        self.assertTrue(app.widgets["crash_minidumps"].value)
+        self.assertFalse(app.widgets["crash_minidumps"].value)
         self.assertFalse(app.widgets["pipeline_binaries"].value)
         self.assertEqual(app.widgets["parallel_warmup"].value, "off")
         self.assertTrue(app.widgets["trophy_names"].value)
@@ -464,12 +466,12 @@ class LauncherUiWiringTests(unittest.TestCase):
         # Water ripple, crash diagnostics and pipeline binaries.
         app.widgets["water_ripple_dt"].set(False, notify=True)
         app.widgets["crash_reports"].set(False, notify=True)
-        app.widgets["crash_minidumps"].set(False, notify=True)
+        app.widgets["crash_minidumps"].set(True, notify=True)
         app.widgets["pipeline_binaries"].set(True, notify=True)
         env = launcher.hardening_env(app.config)
         self.assertEqual(env["UNCHARTED_WATER_RIPPLE_DT"], "0")
         self.assertEqual(env["GOW3_CRASH_REPORT"], "0")
-        self.assertEqual(env["GOW3_CRASH_DUMP"], "0")
+        self.assertEqual(env["GOW3_CRASH_DUMP"], "1")
         self.assertEqual(env["GOW3_PIPELINE_BINARIES"], "1")
 
         # Parallel warm-up choice.
@@ -496,7 +498,7 @@ class LauncherUiWiringTests(unittest.TestCase):
         self.assertIs(saved["shader_const_ubo"], True)
         self.assertIs(saved["water_ripple_dt"], False)
         self.assertIs(saved["crash_reports"], False)
-        self.assertIs(saved["crash_minidumps"], False)
+        self.assertIs(saved["crash_minidumps"], True)
         self.assertIs(saved["pipeline_binaries"], True)
         self.assertEqual(saved["parallel_warmup"], "off")
 

@@ -50,9 +50,10 @@ Player-facing highlights are in [tools/release-notes/v0.9.0.md](tools/release-no
   MP3 mid-stream reset and ATRAC9 input fixes; FSR-Vulkan FSR 3.1.6 transient frees, UMA fallback
   and protected-memory policy; FSR history reset and compute-queue remap fix; 19 shadPS4
   correctness backports and Mevlock/Supermedo shader/runtime fixes with original credits.
-- **Crash-time diagnostics**: local `crash-*.txt` reports and Windows minidumps for guest/GPU/host
-  faults, first-report-wins gating, graphics device-loss reporting, launcher report-path surfacing
-  and probe artifact pruning. Nothing is uploaded.
+- **Crash-time diagnostics**: local `crash-*.txt` reports for guest/GPU/host faults on by default;
+  Windows minidumps are opt-in (`GOW3_CRASH_DUMP=1`, launcher default off) because they are large.
+  First-report-wins gating, graphics device-loss reporting, launcher report-path surfacing and
+  probe artifact pruning. Nothing is uploaded.
 - **Water ripple timing** (#414): for 1.02 executables of all three games, the water/rain
   simulation step is clamped to real frame time (max 1/60 s); at 60 FPS and below behavior is
   unchanged, above 60 FPS ripples no longer run fast. Launcher toggle `UNCHARTED_WATER_RIPPLE_DT`.

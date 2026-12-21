@@ -219,6 +219,25 @@ int main(int argc, char **argv) {
         puts("Crash report opt-out tests passed");
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "--default-text-only")) {
+#ifdef _WIN32
+        _putenv("GOW3_CRASH_DUMP=");
+#else
+        unsetenv("GOW3_CRASH_DUMP");
+#endif
+        create_dir(argv[2]);
+        assert(gow3_crash_configure(argv[2]));
+        gow3_crash_set_guest_image(guest, GUEST_SIZE);
+        gow3_crash_set_thread_name_provider(test_thread_name);
+        assert(gow3_crash_report(GOW3_CRASH_GRAPHICS, NULL, "text report only") == 1);
+        char txt[1024], dmp[1024];
+        assert(find_file(argv[2], ".txt", txt, sizeof(txt)));
+        assert(!find_file(argv[2], ".dmp", dmp, sizeof(dmp)));
+        assert(read_text(txt, report_text, sizeof(report_text)) > 200);
+        cleanup(argv[2], txt, dmp);
+        puts("Crash report default text-only tests passed");
+        return 0;
+    }
     int graphics = argc == 3 && !strcmp(argv[1], "--graphics");
     char dir[512];
     if (argc == 3 && (graphics || !strcmp(argv[1], "--plain"))) {
@@ -234,6 +253,10 @@ int main(int argc, char **argv) {
     }
     create_dir(dir);
     prepare_guest();
+#ifdef _WIN32
+    /* Minidumps are opt-in; exercise the explicit training/debugging switch here. */
+    _putenv("GOW3_CRASH_DUMP=1");
+#endif
     assert(gow3_crash_configure(dir));
     gow3_crash_set_guest_image(guest, GUEST_SIZE);
     gow3_crash_set_thread_name_provider(test_thread_name);
@@ -338,6 +361,23 @@ int main(int argc, char **argv) {
         assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 #endif
         (void)child_txt; (void)child_dmp;
+        char text_only_dir[600];
+        snprintf(text_only_dir, sizeof(text_only_dir), "%.500s-textonly", dir);
+        cleanup(text_only_dir, NULL, NULL);
+#ifdef _WIN32
+        intptr_t text_status = _spawnl(_P_WAIT, argv[0], argv[0], "--default-text-only", text_only_dir, NULL);
+        assert(text_status == 0);
+#else
+        pid_t text_child = fork();
+        assert(text_child >= 0);
+        if (text_child == 0) {
+            execl(argv[0], argv[0], "--default-text-only", text_only_dir, (char *)NULL);
+            _exit(127);
+        }
+        int text_status = 0;
+        assert(waitpid(text_child, &text_status, 0) == text_child);
+        assert(WIFEXITED(text_status) && WEXITSTATUS(text_status) == 0);
+#endif
         puts("Crash report full tests passed");
     } else {
         cleanup(dir, txt, dmp);

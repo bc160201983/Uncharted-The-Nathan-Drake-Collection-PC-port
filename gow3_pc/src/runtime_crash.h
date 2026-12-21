@@ -19,8 +19,9 @@ enum Gow3CrashKind {
 
 /* Prepares the report directory (creates it), snapshots loaded modules, loads dbghelp on
  * Windows (at startup, not while crashing), and reads the optional environment switches:
- * GOW3_CRASH_REPORT=0 disables crash reports entirely; GOW3_CRASH_DUMP=0 keeps the text report
- * but skips the Windows minidump. Returns 1 when reports are enabled and the directory is ready. */
+ * GOW3_CRASH_REPORT=0 disables crash reports entirely. Text logs are on by default; the
+ * Windows minidump is opt-in with GOW3_CRASH_DUMP=1 (unset or 0 keeps only the text report).
+ * Returns 1 when reports are enabled and the directory is ready. */
 int gow3_crash_configure(const char *report_dir);
 void gow3_crash_set_guest_image(const void *base, uint64_t size);
 
