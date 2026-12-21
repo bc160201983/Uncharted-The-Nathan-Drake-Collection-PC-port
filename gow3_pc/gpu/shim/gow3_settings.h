@@ -126,11 +126,19 @@ struct Values {
     std::atomic<int> fps_limit{60};
     std::atomic<bool> async_shaders{true};
     std::atomic<bool> fsr1{false};
+    /// FSR 1 for prerecorded movie frames only (EASU upscaling to the window and RCAS, at the
+    /// presenter before post-processing): independent of the game's upscaler selection.
+    std::atomic<bool> movie_fsr1{false};
+    /// Movie-only RCAS (FSR 1 for movies): separate from the gameplay/final-image sharpening.
+    std::atomic<bool> movie_rcas{true};
+    std::atomic<int> movie_rcas_strength{75};
     std::atomic<bool> rcas{true};
     std::atomic<int> rcas_strength{75};
     /// Set by the presenter: sharpening ran on the last frame (it needs FSR 1 when the game's
     /// image is smaller than the window).
     std::atomic<bool> rcas_applied{false};
+    /// Set by the presenter: the movie-only FSR 1 pass upscaled the last presented movie frame.
+    std::atomic<bool> movie_fsr1_applied{false};
     /// Set by the presenter: the game's image and the window it is shown in, in pixels.
     std::atomic<int> image_width{0}, image_height{0}, window_width{0}, window_height{0};
     std::atomic<int> frames_queued{1};
@@ -289,6 +297,8 @@ int RenderPreset();
 bool ResolutionNeedsRestart();
 /// A startup graphics option differs from the one this launch started with.
 bool GraphicsNeedRestart();
+/// True when the shared movie-frame detection is needed (the optional movie-only FSR 1 pass).
+bool MovieDetectionActive();
 /// Writes the file (menu changes).
 /// Key and value lines as the settings file holds them.
 using KeyValues = std::vector<std::pair<std::string, std::string>>;

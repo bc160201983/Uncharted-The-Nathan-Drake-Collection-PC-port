@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "gow3_overlay.h"
 
 #include <algorithm>
@@ -203,9 +203,8 @@ std::atomic<bool> choice_retiring{false};
 std::atomic<bool> trophy_showing{false}; // a popup is up or its texture still to free (Visible)
 float base_scale = 1.0f;
 
-// Present rate for the FPS counter.
+// Present interval for ImGui's frame delta (the FPS counter comes from Gow3PerfStats).
 std::chrono::steady_clock::time_point last_present{};
-float frame_ms_avg = 0.0f;
 
 void CancelCapture();
 void ReloadControls();
@@ -376,12 +375,80 @@ std::string UpscalerLabel(const Gow3Settings::Values& s) {
     case Gow3Settings::UpscalerFsr4: return "FSR 4";
     case Gow3Settings::UpscalerFsr411: return "FSR 4.1.1";
     case Gow3Settings::UpscalerTaa: label = "TAA"; break;
-    case Gow3Settings::UpscalerDlss: return "DLSS";
-    case Gow3Settings::UpscalerXess: return "XeSS";
+    case Gow3Settings::UpscalerDlss: return s.dlss45.load() ? "DLSS 4.5" : "DLSS";
+    case Gow3Settings::UpscalerXess: {
+        // The runtime actually loaded (xessGetVersion), falling back to the selected file name.
+        label = "XeSS";
+        if (const auto* xess = Vulkan::Xess::Get(); xess && !xess->LibraryVersion().empty()) {
+            label += " " + xess->LibraryVersion();
+        } else if (s.xess_dll.starts_with("libxess-") && s.xess_dll.ends_with(".dll") &&
+                   s.xess_dll.size() > 12) {
+            label += " " + s.xess_dll.substr(8, s.xess_dll.size() - 12);
+        }
+        return label;
+    }
     default: break;
     }
     if (s.fsr1.load() && !Gow3Settings::IsTemporalUpscaler(upscaler)) {
         label = label.empty() ? "FSR 1" : label + " + FSR 1";
+    }
+    if (label.empty()) {
+        label = "Off";
+    }
+    return label;
+}
+
+/// The temporal upscaler's active quality preset and render -> output size ("Quality 1280x720 ->
+/// 1920x1080"); empty for Off, TAA and FSR 1 (no temporal quality preset).
+std::string UpscalerDetail(const Gow3Settings::Values& s) {
+    const int upscaler = s.upscaler.load();
+    if (!Gow3Settings::IsTemporalUpscaler(upscaler)) {
+        return {};
+    }
+    std::string detail = Gow3Settings::PresetName(Gow3Settings::RenderPreset());
+    const int render_width = s.active_render_width.load();
+    const int render_height = s.active_render_height.load();
+    const int output_width = s.image_width.load();
+    const int output_height = s.image_height.load();
+    if (render_width > 0 && render_height > 0 && output_width > 0 && output_height > 0) {
+        char size[80];
+        if (render_width != output_width || render_height != output_height) {
+            std::snprintf(size, sizeof(size), "%dx%d -> %dx%d", render_width, render_height,
+                          output_width, output_height);
+        } else {
+            std::snprintf(size, sizeof(size), "%dx%d", output_width, output_height);
+        }
+        detail += " ";
+        detail += size;
+    }
+    return detail;
+}
+
+/// Frame Generation provider and its effective multiplier ("DLSS FG 4x", "FSR 3 FG 2x"), or empty
+/// when Frame Generation is off or unavailable.
+std::string FrameGenLabel(const Gow3Settings::Values& s) {
+    const int provider = Gow3Settings::ActiveFrameGenProvider();
+    if (provider == Gow3Settings::FrameGenDlss) {
+        const int requested = std::clamp(s.frame_gen_multiplier.load(), 2, 8);
+        const int supported = std::max(2, s.dlss_frame_gen_max_multiplier.load());
+        return "DLSS FG " + std::to_string(std::min(requested, supported)) + "x";
+    }
+    if (provider == Gow3Settings::FrameGenFsr3) {
+        return "FSR 3 FG 2x";
+    }
+    return {};
+}
+
+/// The low-latency API the presenter actually enables this frame, with Frame Generation's forced
+/// Reflex marked; empty when none is active. XeLL is gone (DirectX 12-only in the XeSS SDK).
+std::string LatencyLabel(const Gow3Settings::Values& s) {
+    std::string label;
+    if (s.reflex_supported.load() && Gow3Settings::ReflexActive()) {
+        label = Gow3Settings::FrameGenSelected() ? "NVIDIA Reflex (forced by Frame Generation)"
+                                                 : "NVIDIA Reflex";
+    }
+    if (s.anti_lag_supported.load() && s.anti_lag.load()) {
+        label += label.empty() ? "AMD Anti-Lag" : " + AMD Anti-Lag";
     }
     return label;
 }
@@ -496,61 +563,6 @@ void AntiAliasingPickerRow() {
     ImGui::PopID();
 }
 
-/// The temporal upscaler's active quality preset and render -> output size ("Quality 1280x720 ->
-/// 1920x1080"); empty for Off, TAA and FSR 1 (no temporal quality preset).
-std::string UpscalerDetail(const Gow3Settings::Values& s) {
-    const int upscaler = s.upscaler.load();
-    if (!Gow3Settings::IsTemporalUpscaler(upscaler)) {
-        return {};
-    }
-    std::string detail = Gow3Settings::PresetName(Gow3Settings::RenderPreset());
-    const int render_width = s.active_render_width.load();
-    const int render_height = s.active_render_height.load();
-    const int output_width = s.image_width.load();
-    const int output_height = s.image_height.load();
-    if (render_width > 0 && render_height > 0 && output_width > 0 && output_height > 0) {
-        char size[80];
-        if (render_width != output_width || render_height != output_height) {
-            std::snprintf(size, sizeof(size), "%dx%d -> %dx%d", render_width, render_height,
-                          output_width, output_height);
-        } else {
-            std::snprintf(size, sizeof(size), "%dx%d", output_width, output_height);
-        }
-        detail += " ";
-        detail += size;
-    }
-    return detail;
-}
-
-/// Frame Generation provider and its effective multiplier ("DLSS FG 4x", "FSR 3 FG 2x"), or empty
-/// when Frame Generation is off or unavailable.
-std::string FrameGenLabel(const Gow3Settings::Values& s) {
-    const int provider = Gow3Settings::ActiveFrameGenProvider();
-    if (provider == Gow3Settings::FrameGenDlss) {
-        const int requested = std::clamp(s.frame_gen_multiplier.load(), 2, 8);
-        const int supported = std::max(2, s.dlss_frame_gen_max_multiplier.load());
-        return "DLSS FG " + std::to_string(std::min(requested, supported)) + "x";
-    }
-    if (provider == Gow3Settings::FrameGenFsr3) {
-        return "FSR 3 FG 2x";
-    }
-    return {};
-}
-
-/// The low-latency API the presenter actually enables this frame, with Frame Generation's forced
-/// Reflex marked; empty when none is active.
-std::string LatencyLabel(const Gow3Settings::Values& s) {
-    std::string label;
-    if (s.reflex_supported.load() && Gow3Settings::ReflexActive()) {
-        label = Gow3Settings::FrameGenSelected() ? "NVIDIA Reflex (forced by Frame Generation)"
-                                                 : "NVIDIA Reflex";
-    }
-    if (s.anti_lag_supported.load() && s.anti_lag.load()) {
-        label += label.empty() ? "AMD Anti-Lag" : " + AMD Anti-Lag";
-    }
-    return label;
-}
-
 const Vulkan::Instance* overlay_instance = nullptr; // for the overlay's measurements
 
 // The performance overlay's text with the current settings (also the menu's preview).
@@ -571,6 +583,9 @@ std::string OverlayText() {
     sample.upscaler_detail = UpscalerDetail(s);
     sample.frame_gen = FrameGenLabel(s);
     sample.frame_gen_active = !sample.frame_gen.empty();
+    sample.hdr_enabled = s.hdr.load();
+    sample.hdr_supported = s.hdr_supported.load();
+    sample.hdr_peak_nits = s.hdr_peak_nits.load();
     sample.latency = LatencyLabel(s);
     return P::Format(sample, items, s.overlay_layout == 0);
 }
@@ -582,7 +597,8 @@ void ImageTab() {
     if (BeginRows("##display")) {
         ChoiceRow("Display mode", s.display_mode, G::DisplayModeNames.data(), nullptr, G::DisplayModeCount,
                   "Windowed, borderless window or exclusive fullscreen.");
-        CheckRow("VSync", s.vsync, "Waits for the monitor: no tearing, a little more input delay.");
+        CheckRow("VSync", s.vsync,
+                 "Waits for the monitor: no tearing, a little more input delay.");
         // One dynamic latency row for the vendor API this GPU/driver actually offers.
         if (s.anti_lag_supported) {
             CheckRow("AMD Anti-Lag", s.anti_lag,
@@ -607,20 +623,42 @@ void ImageTab() {
             InfoRow("Low latency",
                     "no vendor low-latency API is available on this GPU or driver");
         }
-
         // Without an HDR display it can still be switched off (an ini from another display).
         ImGui::BeginDisabled(!s.hdr_supported && !s.hdr);
         CheckRow("HDR", s.hdr,
-                 s.hdr_supported ? "HDR10 output. Turn on HDR in Windows display settings first. "
-                                   "Restart after enabling HDR to apply it to the scene."
-                                 : "Needs a display with HDR turned on in Windows display settings.");
+                 s.hdr_supported
+                     ? "HDR10 output, applied live: the scene, HUD and display switch without a "
+                       "restart. Needs HDR turned on in Windows display settings and an HDR10 "
+                       "display (the display state is re-checked while the game runs)."
+                     : "HDR10 is not offered now: needs a display with HDR turned on in Windows "
+                       "display settings. HDR switches itself off automatically while HDR10 is "
+                       "unavailable.");
         ImGui::BeginDisabled(!s.hdr);
-        SliderRow("Peak brightness", s.hdr_peak_nits, 400, 4000, "%d nits",
+        SliderRow("Peak brightness", s.hdr_peak_nits, 48, 4000, "%d nits",
                   "The brightest highlights; set it to your display's peak.");
-        SliderRow("Game brightness", s.hdr_game_nits, 80, 500, "%d nits",
-                  "The brightness of white surfaces in the game (203 = the HDR reference).");
-        SliderRow("HUD brightness", s.hdr_ui_nits, 80, 500, "%d nits",
-                  "The brightness of the HUD, menus and this overlay.");
+        SliderRow("Paper white", s.hdr_game_nits, 48, 500, "%d nits",
+                  "Diffuse/reference white in nits: the game's 100% white and the reference for "
+                  "UI scaling. 203 = ITU-R BT.2408 HDR reference white (RenoDX ToneMapGameNits).");
+        SliderRow("Game brightness", s.hdr_game_brightness, 50, 200, "%d%%",
+                  "Scene exposure relative to paper white (100% = authored brightness). Changes "
+                  "the 3D scene only; the HUD and menus stay at UI brightness.");
+        SliderRow("UI brightness", s.hdr_ui_nits, 48, 500, "%d nits",
+                  "Reference white for the HUD, menus and this overlay (RenoDX UI Brightness).");
+        const char* mapper_labels[] = {"RenoDX (RenoDRT)", "ACES", "Vanilla"};
+        const int mapper_values[] = {Gow3Settings::HdrToneMapperRenoDrt,
+                                     Gow3Settings::HdrToneMapperAces,
+                                     Gow3Settings::HdrToneMapperVanilla};
+        ChoiceRow("Tone mapper", s.hdr_tone_mapper, mapper_labels, mapper_values,
+                  int(Gow3Settings::HdrToneMapperCount),
+                  "Tone mapper for the HDR scene. RenoDX (RenoDRT) is the RenoDX tonemapper; "
+                  "ACES and Vanilla use the same RenoDX pipeline alternatives.");
+        CheckRow("Movie AutoHDR", s.hdr_movie_autohdr,
+                 "RenoDX's BT.2446a inverse tone mapping for the prerendered SDR cutscene movies "
+                 "while HDR10 output is on: video SDR white goes to Movie brightness (capped at "
+                 "Peak brightness), black stays black. Off: movies stay flat SDR.");
+        SliderRow("Movie brightness", s.hdr_movie_nits, 100, 4000, "%d nits",
+                  "SDR video white for Movie AutoHDR (capped at Peak brightness). Separate from "
+                  "Paper white and UI brightness.");
         ImGui::EndDisabled();
         ImGui::EndDisabled();
         ImGui::EndTable();
@@ -634,13 +672,24 @@ void ImageTab() {
         ImGui::SeparatorText("Upscaling");
         if (BeginRows("##upscaling")) {
             UpscalingPickerRow("Off, FSR 1 or a temporal upscaler (FSR 3.1, FSR 4, FSR 4.1.1, "
-                               "DLSS, XeSS). Temporal upscalers include TAA/anti-aliasing and draw "
-                               "the scene below the output size by the live Quality preset.");
+                               "DLSS, XeSS). Temporal upscalers include TAA/anti-aliasing and "
+                               "draw the scene below the output size by the live Quality preset.");
             QualityPresetRow();
             AntiAliasingPickerRow();
-            if (const char* problem = s.fsr4_problem.load()) {
-                InfoRow("FSR", problem);
-            }
+            CheckRow("FSR 1 for movies", s.movie_fsr1,
+                     "Runs a GPU FSR 1 pass on movie frames. A movie frame already at window "
+                     "size is first reduced on the GPU to the native decoded movie resolution "
+                     "(e.g. 2560x1600 -> 1920x1200), then EASU-upscaled to the window; movie "
+                     "frames smaller than the window are upscaled directly. Movie sharpening "
+                     "(RCAS) below is separate from gameplay Sharpening; embedded subtitles/UI "
+                     "in the movie are resampled with it. Off by default.");
+            CheckRow("Movie sharpening (RCAS)", s.movie_rcas,
+                     "Sharpens the movie frame after FSR 1 EASU (AMD FidelityFX RCAS). Separate "
+                     "from Sharpening (RCAS) for gameplay and the final image; on by default at 75%.");
+            ImGui::BeginDisabled(!s.movie_rcas);
+            SliderRow("Movie sharpening strength", s.movie_rcas_strength, 0, 100, "%d%%",
+                      "How strong the movie sharpening is (75% by default).");
+            ImGui::EndDisabled();
             // XeSS runtime/model version: each official SDK version ships its own XeSS model.
             if (upscaler == Gow3Settings::UpscalerXess) {
                 // InstalledDlls scans the executable directory: cache it and its UI labels once.
@@ -702,9 +751,8 @@ void ImageTab() {
                       provider_values, 3,
                       "Off by default. Generates in-between frames from the final frame, depth "
                       "and camera motion. NVIDIA DLSS needs DLSS selected and an RTX 40/50 GPU "
-                      "with nvngx_dlssg.dll; AMD FSR 3 is 2x and needs any anti-aliasing/upscaler "
-                      "other than Off (FSR 3.1, FSR 4, TAA or DLSS). Experimental; costs some "
-                      "GPU time.");
+                      "with nvngx_dlssg.dll; AMD FSR 3 is 2x and needs any upscaler/AA other than "
+                      "Off (FSR 3.1, FSR 4, TAA or DLSS). Experimental; costs some GPU time.");
             if (provider == Gow3Settings::FrameGenDlss && !dlss_available) {
                 const char* problem = s.dlss_frame_gen_problem.load();
                 InfoRow("DLSS Frame Generation",
@@ -841,6 +889,9 @@ void ImageTab() {
                          : composite_upscaling ? "upscales the game before the HUD"
                          : upscaling ? "active"
                                      : "no effect (image not smaller than window)");
+        InfoRow("FSR 1 for movies", !s.movie_fsr1 ? "off"
+                                    : s.movie_fsr1_applied ? "upscales the native movie frame"
+                                                           : "on (movies only)");
         InfoRow("Sharpening", s.rcas_applied ? "applied" : "not applied");
         ImGui::EndTable();
     }
@@ -892,9 +943,10 @@ void OverlayTab() {
         ImGui::TableNextColumn();
         static const char* const names[] = {"FPS", "Frametime", "Upscaler", "GPU (use and temperature)",
                                             "CPU (game use and temperature)", "RAM (game)",
-                                            "VRAM (used / available)", "Frame generation",
+                                            "VRAM (used / available)", "Frame generation", "HDR",
                                             "Low latency"};
-        for (unsigned item = 0; item < 9; ++item) {
+        static_assert(std::size(names) == 10);
+        for (unsigned item = 0; item < std::size(names); ++item) {
             const unsigned bit = 1u << item;
             bool on = (s.overlay_items & bit) != 0;
             if (ImGui::Checkbox(names[item], &on)) {
@@ -1618,8 +1670,7 @@ void ControlsTab() {
 // Startup options changed since this launch (applied by "Apply and restart").
 int RestartChanges() {
     const auto& s = Gow3Settings::Get();
-    return (s.deferred_readback != s.startup_deferred_readback) +
-           (s.stale_readback != s.startup_stale_readback) + (s.xess_dll != s.startup_xess_dll);
+    return (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback);
 }
 
 // The running game's trophies: earned pictures bright, the others dimmed.
@@ -2527,13 +2578,10 @@ void SetTextEntry(bool active, const std::string& prompt, const std::string& tex
 }
 
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
-    // Present interval for the FPS readout (measured also while nothing is drawn).
+    // Present interval for ImGui's frame delta (measured also while nothing is drawn).
     const auto now = std::chrono::steady_clock::now();
     const float ms = std::chrono::duration<float, std::milli>(now - last_present).count();
     last_present = now;
-    if (ms > 0.0f && ms < 1000.0f) {
-        frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
-    }
     ConfirmRestart();
     // GOW3_MENU_AT_START=<tab> (tests and screenshots): opens the menu on that tab once the game
     // has shown ten seconds of frames after loading.
@@ -2563,6 +2611,36 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
             Gow3Settings::Get().menu_tab = comma ? std::clamp(std::atoi(comma + 1), 0, 4) : 0;
         }
         SetOpen(!menu_open);
+    }
+    // Scripted HDR toggles (the same switch as the Image tab's HDR checkbox):
+    // GOW3_TEST_HDR_FILE=<file> holding 0/1, read about once a second, or
+    // GOW3_TEST_HDR_TOGGLE=<seconds> flipping the setting every that many seconds after the
+    // game shows frames.
+    static const char* test_hdr_file = std::getenv("GOW3_TEST_HDR_FILE");
+    static u32 test_hdr_file_frames = 0;
+    if (test_hdr_file && initialized && !loading && ++test_hdr_file_frames % 64 == 0) {
+        if (FILE* f = std::fopen(test_hdr_file, "r")) {
+            int value = -1;
+            const bool read = std::fscanf(f, "%d", &value) == 1 && (value == 0 || value == 1);
+            std::fclose(f);
+            if (read && Gow3Settings::Get().hdr != (value != 0)) {
+                Gow3Settings::Get().hdr = value != 0;
+                std::printf("Test: HDR %s (GOW3_TEST_HDR_FILE)\n", value ? "on" : "off");
+                std::fflush(stdout);
+            }
+        }
+    }
+    static const int hdr_toggle_frames = [] {
+        const char* env = std::getenv("GOW3_TEST_HDR_TOGGLE");
+        return env && *env ? std::max(30, int(std::atof(env) * 60.0)) : -1;
+    }();
+    static u32 hdr_toggle_count = 0;
+    if (!test_hdr_file && hdr_toggle_frames > 0 && initialized && !loading &&
+        ++hdr_toggle_count % u32(hdr_toggle_frames) == 0) {
+        auto& s = Gow3Settings::Get();
+        s.hdr = !s.hdr.load();
+        std::printf("Test: HDR %s (GOW3_TEST_HDR_TOGGLE)\n", s.hdr.load() ? "on" : "off");
+        std::fflush(stdout);
     }
     // The close shortcut (ClosePadMask, Ctrl + Shift + Q) held for CloseHoldSeconds: the window's
     // own close event, as if its close button was pressed.

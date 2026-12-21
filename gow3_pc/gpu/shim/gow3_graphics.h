@@ -4,6 +4,7 @@
 // apply through "Apply and restart". The launcher reads and writes the same keys.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <string_view>
 
@@ -72,6 +73,52 @@ inline bool FsrPassRuns(bool fsr1, bool rcas, int in_w, int in_h, int out_w, int
     const bool upscale = in_w < out_w && in_h < out_h;
     const bool same = in_w == out_w && in_h == out_h;
     return (fsr1 && upscale) || (rcas && same);
+}
+/// Effective source size for the GPU movie FSR 1 pass: the presented movie image (`presented_w`
+/// x `presented_h`, which the game may already have scaled to the window) is reduced so its
+/// fitted movie picture is the native decoded size (`native_w` x `native_h`); letterbox bars
+/// scale with it. True when the presented image is larger than that effective source and the
+/// pass needs to downsample to it on the GPU first. `stretch` is GOW3_MOVIE_STRETCH.
+inline bool MovieEffectiveSource(int native_w, int native_h, int presented_w, int presented_h,
+                                 bool stretch, int& effective_w, int& effective_h) {
+    if (native_w <= 0 || native_h <= 0 || presented_w <= 0 || presented_h <= 0) {
+        return false;
+    }
+    int fit_w = presented_w, fit_h = presented_h;
+    if (!stretch) {
+        if ((long long)native_w * presented_h > (long long)native_h * presented_w) {
+            fit_h = std::min(presented_h, int((long long)presented_w * native_h / native_w) & ~1);
+        } else {
+            fit_w = std::min(presented_w, int((long long)presented_h * native_w / native_h) & ~1);
+        }
+    }
+    if (fit_w <= 0 || fit_h <= 0) {
+        return false;
+    }
+    effective_w = int(((long long)presented_w * native_w + fit_w / 2) / fit_w);
+    effective_h = int(((long long)presented_h * native_h + fit_h / 2) / fit_h);
+    if (effective_w <= 0 || effective_h <= 0) {
+        return false;
+    }
+    return effective_w < presented_w || effective_h < presented_h;
+}
+
+/// Whether the movie-only FSR 1 pass handles this frame: the option and the movie flag are on,
+/// global FSR 1 is not already upscaling the presented frame, and the effective source is
+/// smaller than the output (EASU) or equal to it with movie RCAS on. When the window is larger
+/// than the presented movie image the source is the presented image itself (no downsample).
+inline bool MovieFsrRuns(bool movie_fsr1, bool movie_frame, bool global_fsr_upscales, int src_w,
+                         int src_h, int out_w, int out_h, bool movie_rcas) {
+    if (!movie_fsr1 || !movie_frame || global_fsr_upscales) {
+        return false;
+    }
+    if (src_w < out_w && src_h < out_h) {
+        return true;
+    }
+    if (src_w == out_w && src_h == out_h) {
+        return movie_rcas;
+    }
+    return false;
 }
 
 /// What the present limit really allows: the engine ceiling caps it.

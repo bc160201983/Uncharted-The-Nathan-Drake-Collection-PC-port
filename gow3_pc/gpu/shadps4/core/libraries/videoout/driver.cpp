@@ -23,6 +23,7 @@
 #include "gow3_toggles.h"
 #include "gow3_settings.h"
 #include "gow3_graphics.h"
+#include "gow3_movie.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -957,17 +958,15 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
 
 } // namespace Libraries::VideoOut
 
-namespace Libraries::Videodec2 {
-extern std::atomic<s64> last_movie_frame_ns; // shim/videodec2/videodec2.cpp
-} // namespace Libraries::Videodec2
-
 namespace Libraries::VideoOut {
 
 namespace {
-/// A movie frame was decoded in the last 300 ms: a prerecorded cutscene is playing.
+/// A movie frame was decoded in the last 300 ms: a prerecorded cutscene is playing (shared
+/// Gow3Movie movie-frame detection).
 bool MovieActive(std::chrono::steady_clock::time_point now) {
-    const s64 last = Videodec2::last_movie_frame_ns.load(std::memory_order_relaxed);
-    return last && now.time_since_epoch().count() - last < 300'000'000;
+    const s64 now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        now.time_since_epoch()).count();
+    return Gow3Movie::MovieDecodeActiveAt(now_ns, Gow3Movie::LastDecodedFrameNs());
 }
 } // namespace
 

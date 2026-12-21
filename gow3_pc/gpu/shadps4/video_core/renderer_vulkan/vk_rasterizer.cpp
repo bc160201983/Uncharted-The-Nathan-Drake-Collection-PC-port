@@ -18,6 +18,8 @@
 #include "gow3_toggles.h"
 #include "gow3_settings.h"
 #include "gow3_watch_range.h"
+#include "gow3_movie.h"
+#include "gow3_settings.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
 #include "common/decoder.h"
@@ -3316,7 +3318,8 @@ static void RecordFullBarrier(vk::CommandBuffer cmdbuf) {
 }
 
 void Rasterizer::NoteDisplayStorageWrite(const Shader::Info& cs) {
-    if (!upscaler->CompositeFrames()) {
+    const bool detect = Gow3Settings::MovieDetectionActive();
+    if (!upscaler->CompositeFrames() && !detect) {
         return;
     }
     for (const auto& image_desc : cs.images) {
@@ -3325,7 +3328,16 @@ void Rasterizer::NoteDisplayStorageWrite(const Shader::Info& cs) {
         }
         const VAddr address = image_desc.GetSharp(cs).Address();
         if (address && FrameCapture::IsDisplayBuffer(address)) {
-            upscaler->OnDisplayStorageWrite(address);
+            if (detect) {
+                // Shared movie-frame detection (Gow3Movie): a movie conversion compute shader
+                // (or a combined movie+subtitle dispatch such as Uncharted 3's while the
+                // decoder runs) writing the display buffer marks it as movie content.
+                Gow3Movie::NoteDisplayComputeWrite(address,
+                                                   Gow3Movie::IsMovieShaderKey(cs.pgm_hash));
+            }
+            if (upscaler->CompositeFrames()) {
+                upscaler->OnDisplayStorageWrite(address);
+            }
             return;
         }
     }
@@ -7264,6 +7276,23 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
             attachment.image_layout = target.layout;
         }
         image->usage.render_target = 1u;
+        if (cb == 0 && Gow3Settings::MovieDetectionActive() &&
+            FrameCapture::IsDisplayBuffer(image->info.guest_address)) {
+            // Shared movie-frame detection (Gow3Movie): a draw writing the display buffer with a
+            // movie conversion shader or movie UI shader; other displays fall back to decoder
+            // activity only until a display write was classified.
+            bool movie_shader = false;
+            for (const Shader::Info* stage : pipeline->GetStages()) {
+                if (!stage) {
+                    continue;
+                }
+                if (Gow3Movie::IsMovieShaderKey(stage->pgm_hash) ||
+                    UiComposition::MovieShader(stage->pgm_hash)) {
+                    movie_shader = true;
+                }
+            }
+            Gow3Movie::NoteDisplayWrite(image->info.guest_address, movie_shader);
+        }
         if (cb == 0 && upscaler->Enabled()) {
             color_redirected = upscaler->RedirectColor(image_id, desc.view_info, redirect);
             float_color0 = color_redirected && upscaler->RedirectedToFloat();

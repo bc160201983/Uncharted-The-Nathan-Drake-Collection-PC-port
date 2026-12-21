@@ -1,16 +1,25 @@
 #include "../gpu/shim/videodec2/videodec2.h"
 #include "../gpu/shim/videodec2/videodec_error.h"
+#include "../gpu/shim/gow3_movie.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
 }
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <array>
+#include <vector>
 #include "test_environment.h"
 using namespace Libraries::Videodec2;
 int main() {
     SetTestEnv("GOW3_MOVIE_SIZE", nullptr);
+    // Movie conversion shaders are recognized by their 1/1920 and 1/1088 sampling literals even
+    // without GOW3_MOVIE_SIZE (the 1080p display size), for shared movie-frame detection.
+    const std::uint32_t movie_code[]{0x3a088889, 0x39888889, 0x3a70f0f1, 0x39f0f0f1};
+    assert(Gow3Movie::ShaderKey(0x1234, movie_code, 4) == 0x1234);
+    assert(Gow3Movie::IsMovieShaderKey(0x1234));
+    assert(!Gow3Movie::IsMovieShaderKey(0x5678));
     OrbisVideodec2ComputeMemoryInfo compute{};
     compute.this_size=sizeof(compute);
     assert(!sceVideodec2QueryComputeMemoryInfo(&compute) && compute.cpu_gpu_memory_size);
@@ -59,6 +68,35 @@ int main() {
     }
     for (int i=0;i<8;++i) { assert(!sceVideodec2Flush(decoder,&buffer,&output)); check(); }
     assert(units==6 && pictures==6 && seen==0x3f);
+    // Shared movie-frame detection (Gow3Movie): the decode timestamp is stamped and a frame is
+    // movie content only within the 300 ms window (steady-clock nanoseconds).
+    const auto last_frame = Gow3Movie::LastDecodedFrameNs();
+    assert(last_frame > 0);
+    assert(Gow3Movie::MovieDecodeActiveAt(last_frame, last_frame));
+    assert(Gow3Movie::MovieDecodeActiveAt(last_frame + 299'999'999, last_frame));
+    assert(!Gow3Movie::MovieDecodeActiveAt(last_frame + 300'000'000, last_frame));
+    assert(!Gow3Movie::MovieDecodeActiveAt(last_frame - 1, last_frame));
+    assert(!Gow3Movie::MovieDecodeActiveAt(last_frame, 0));
+    assert(Gow3Movie::MovieDecodeActive());
+    // Display-buffer classification: the last display write decides (so a gameplay frame right
+    // after a movie is not movie content), unknown buffers fall back to decoder activity.
+    Gow3Movie::NoteDisplayWrite(0x1000, false);
+    Gow3Movie::NoteDisplayWrite(0x2000, true);
+    assert(!Gow3Movie::MovieFramePresented(0x1000));
+    assert(Gow3Movie::MovieFramePresented(0x2000));
+    assert(Gow3Movie::MovieFramePresented(0x3000));
+    // A movie compute dispatch followed by the game's non-movie display copy is one movie frame;
+    // the next frame's display copy (without another movie compute dispatch) is not.
+    Gow3Movie::NoteDisplayComputeWrite(0x4000, false); // decoder activity marks it movie
+    assert(Gow3Movie::MovieFramePresented(0x4000));
+    Gow3Movie::NoteDisplayWrite(0x4000, false);
+    assert(Gow3Movie::MovieFramePresented(0x4000));
+    Gow3Movie::NoteDisplayWrite(0x4000, false);
+    assert(!Gow3Movie::MovieFramePresented(0x4000));
+    // Native decoded movie size is recorded even when no display-size scratch copy is made;
+    // the GPU movie FSR 1 pass uses it for the effective source resolution.
+    u32 native_w = 0, native_h = 0;
+    assert(Gow3Movie::NativeSize(native_w, native_h) && native_w == 64 && native_h == 48);
     av_parser_close(parser); avcodec_free_context(&parsing);
     assert(!sceVideodec2Reset(decoder));
     output.this_size=8;

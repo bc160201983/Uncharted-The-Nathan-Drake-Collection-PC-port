@@ -34,7 +34,6 @@ except ImportError:
 import updater  # launcher/updater.py: updates from the GitHub releases
 import vendor_dlls as dlls  # launcher/vendor_dlls.py: vendor upscaler DLL downloads/updates
 import display_options as display  # launcher/display_options.py: unified Upscaling/TAA/sharpening rules
-import latency_options  # launcher/latency_options.py: the vendor low-latency row
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "launcher" / "assets"
@@ -153,7 +152,6 @@ CREDITS = ("Credits: DLSS, DLAA and DLSS Frame Generation use NVIDIA DLSS techno
            "NVIDIA Corporation. AMD FidelityFX Super Resolution (FSR 3.1, FSR 4, FSR 3 Frame Generation) by AMD. Intel XeSS "
            "Super Resolution uses Intel XeSS technology; Intel, Intel Arc and XeSS are trademarks of Intel Corporation. Uncharted "
            "camera motion for anti-aliasing after SuperMedo's Uncharted port.")
-           "motion for anti-aliasing after SuperMedo's Uncharted port.")
 # The author's links in the launcher header: label, address, color, hover color.
 LINKS = (("Patreon", "https://www.patreon.com/c/bilalreloaded", "#f96854", "#ff7f6e"),
          ("YouTube", "https://www.youtube.com/@BilalReloaded/videos", "#d6302a", "#ef4038"),
@@ -235,19 +233,24 @@ FPS_LIMITS = [(30, "30"), (40, "40"), (45, "45"), (50, "50"), (55, "55"), (60, "
 
 # Runtime options in probe.ini (key -> default) and launcher-only ones.
 INI_DEFAULTS = {
-    "display_mode": "windowed", "vsync": "1", "reflex": "1", "anti_lag": "0", "fps_limit": "60",
-    "frames_queued": "1",
-    "async_shaders": "1", "fsr1": "0", "rcas": "1", "rcas_strength": "75", "show_fps": "1",
+    "display_mode": "windowed", "vsync": "1", "reflex": "1", "anti_lag": "0",
+    "fps_limit": "60", "frames_queued": "1",
+    "async_shaders": "1", "fsr1": "0", "movie_fsr1": "0", "rcas": "1", "rcas_strength": "75",
+    "movie_rcas": "1", "movie_rcas_strength": "75",
+    "show_fps": "1",
     "upscaler": "off", "sharpen": "1", "sharpness": "0.30", "frame_gen": "0", "frame_gen_multiplier": "2",
     "xess_dll": "",
+    "hdr": "0", "hdr_peak_nits": "1000", "hdr_game_nits": "203", "hdr_game_brightness": "100",
+    "hdr_ui_nits": "203", "hdr_tone_mapper": "renodx",
+    "hdr_movie_autohdr": "1", "hdr_movie_nits": "500",
     # The performance counter (Display tab): the items on its line, its corner, layout, text size
     # and background opacity. The runtime's defaults; the in-game Overlay tab writes them too.
-    # Items as the runtime starts (DefaultItems: FPS, frame time, upscaler, frame generation and
+    # Items as the runtime starts (DefaultItems: FPS, frame time, upscaler, frame generation, HDR,
     # low latency) until the game has written its ini once. The new feature items only add a line
     # when that feature is active.
     "overlay_fps": "1", "overlay_frametime": "1", "overlay_gpu": "0", "overlay_cpu": "0",
     "overlay_ram": "0", "overlay_vram": "0", "overlay_upscaler": "1", "overlay_frame_gen": "1",
-    "overlay_latency": "1", "overlay_corner": "1",
+    "overlay_hdr": "1", "overlay_latency": "1", "overlay_corner": "1",
     "overlay_layout": "0", "overlay_scale": "100", "overlay_opacity": "50",
 }
 # Cheats (Advanced page): name, title, hint. tools/probe_uncharted.py turns on the games' own
@@ -934,13 +937,11 @@ RESOLUTIONS = [("960x540", "540p"), ("1280x720", "720p"), ("1600x900", "900p"), 
 # show more at the top and bottom.
 ASPECTS = [("16:10", "16:10"), ("16:9", "16:9"), ("21:9", "21:9"), ("32:9", "32:9")]
 # 16:10 (tools/probe_uncharted.py hud_layout): all three games fit their HUD and menus into the
-# centred 16:9 area (Wide is the same as 16:9 there; Stretched keeps the game's own stretch).
-# Uncharted 2 at 21:9 / 32:9: the centred 16:9 area, with the side elements at the screen edges
-# (Wide), or the game's own stretch.
+# centred 16:9 area. Uncharted 2 at 21:9 / 32:9: the centred 16:9 area, with the side elements at
+# the screen edges (Wide), or the game's own stretch.
 HUD_WIDE_AREAS = [("screen", "Screen edges"), ("21:9", "21:9"), ("32:9", "32:9")]
 HUD_MODES = [("16:9", "16:9"), ("wide", "Wide"), ("stretch", "Stretched")]
 ASPECT_WIDTHS = {"16:10": 16 / 10, "16:9": 16 / 9, "21:9": 64 / 27, "32:9": 32 / 9}
-# Upscaling: the resolution chosen is the output; the game draws at it divided by the quality's
 # Upscaling: the resolution chosen is the output; the game draws at it divided by the quality's
 # scale and the upscaler brings each frame up to it before the HUD is drawn. The Upscaling picker
 # lists Off, FSR 1 (spatial) and the temporal upscalers FSR 3.1/4/4.1.1/DLSS/XeSS (the runtime's
@@ -949,8 +950,8 @@ ASPECT_WIDTHS = {"16:10": 16 / 10, "16:9": 16 / 9, "21:9": 64 / 27, "32:9": 32 /
 UPSCALE_PRESETS = [("off", "Native AA"), ("quality", "Quality"), ("balanced", "Balanced"),
                    ("performance", "Performance"), ("ultra", "Ultra Performance")]
 UPSCALE_SCALES = {"quality": 1.5, "balanced": 1.7, "performance": 2.0, "ultra": 3.0}
-TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr411", "dlss", "xess")
-# Upscaler DLL roles this launcher can offer. The automatic startup check only checks the
+TEMPORAL_UPSCALERS = display.TEMPORAL_UPSCALERS
+# Upscaler DLL roles this launcher can offer.  The automatic startup check only checks the
 # roles needed by the selected upscaler/frame-generation setting; the manual check covers
 # every role listed here.
 DLL_ROLES = ("dlss", "frame_gen", "xess")
@@ -991,17 +992,22 @@ def game_sizes(settings, upscaling):
     return render, output
 
 
-def game_launch_sizes(settings, upscaling):
+def game_launch_sizes(settings, upscaling, hdr_on=False):
     """The UNCHARTED_RESOLUTION / UNCHARTED_OUTPUT_RES sizes passed to probe_uncharted.py.
 
-    Temporal upscalers keep the guest at the chosen output size; the runtime scales host
-    scene targets live from the Quality preset (`preset` in the game's settings) without
-    GOW3_RENDER_RES. Off/FSR 1/TAA keep their existing layout, but still pass the chosen
-    output size so a later in-game switch to a temporal upscaler has the native base."""
+    Temporal upscalers in SDR and HDR keep the guest at the chosen output size; the runtime
+    scales host scene targets live from the Quality preset (`preset` in the game's settings)
+    without a startup render-size patch (HDR uses the native-composite HDR10 chain at 1:1 and
+    its reduced scene/tone/shadows live). Off/FSR 1/TAA keep their existing layout; HDR with
+    those still uses the fixed composite path and its startup-patched render size. In SDR the
+    chosen output size is passed even without scaling, so a later in-game switch to a temporal
+    upscaler has the native base without a restart."""
     output = aspect_resolution(settings["resolution"], settings.get("aspect", "16:9"))
     if upscaling in TEMPORAL_UPSCALERS:
         return output, output
     render, upscaled = game_sizes(settings, upscaling)
+    if hdr_on:
+        return render, upscaled
     return render, upscaled or output
 
 
@@ -1081,48 +1087,9 @@ PRESET_ORDER = ("igpu", "low", "medium", "high", "ultra")
 
 def upscaling_options():
     """Off, FSR 1 and FSR 3.1 always; FSR 4/4.1.1 when their model/assets are installed, DLSS
-    when its files are beside Uncharted.exe."""
+    when our gow3_dlss.dll bridge is beside Uncharted.exe. The vendor nvngx_dlss.dll is
+    downloaded by the launcher (vendor_dlls.py), so DLSS stays selectable when it is missing."""
     return display.upscaling_options(ROOT)
-
-
-def xess_version_key(name):
-    """Sort key for libxess-<version>.dll names: dotted numbers, not filenames (2.9 < 2.10)."""
-    stem = name[len("libxess-"):-len(".dll")]
-    try:
-        return (tuple(int(part) for part in stem.split(".")), name)
-    except ValueError:
-        return ((), name)
-
-
-def xess_dll_files():
-    """Installed Intel XeSS runtimes beside the game: Default libxess.dll and side-by-side
-    libxess-<version>.dll copies of official XeSS SDK releases (2.x/3.x)."""
-    out = ROOT / "gow3_pc/out"
-    files = []
-    try:
-        if (out / "libxess.dll").is_file():
-            files.append("libxess.dll")
-        versioned = []
-        for path in out.glob("libxess-*.dll"):
-            if path.is_file() and path.name.lower().endswith(".dll"):
-                versioned.append(path.name)
-        files.extend(sorted(versioned, key=xess_version_key, reverse=True))
-    except OSError:
-        pass
-    return files
-
-
-def xess_version_options():
-    """The XeSS runtime/model picker: a clear Default (libxess.dll) plus every installed
-    libxess-<version>.dll. Each official XeSS SDK version carries its own XeSS model; the public
-    SDK has no separate network/model-preset API."""
-    options = [("", "Default (libxess.dll)")]
-    for name in xess_dll_files():
-        if name == "libxess.dll":
-            continue
-        stem = name[len("libxess-"):-len(".dll")]
-        options.append((name, f"XeSS {stem}"))
-    return options
 
 
 def preset_values(name):
@@ -1512,11 +1479,13 @@ class Toggle(tk.Canvas):
     def draw(self):
         self.delete("all")
         pad = max(1, int(2 * self.s))
+        # A disabled toggle can still be on (Reflex locked on by Frame Generation): keep its
+        # on/off state visible; the arrow cursor and locked hint say it cannot be clicked.
         if self.enabled:
             track = GOLD if self.value else LINE
             outline = track
         else:
-            track = PANEL
+            track = GOLD if self.value else PANEL
             outline = LINE
         round_rect(self, 1, 1, self.w - 1, self.h - 1, self.h // 2, fill=track, outline=outline)
         d = self.h - 2 * pad - 2
@@ -1984,6 +1953,11 @@ class Launcher:
         """The selected game's settings from its file (the in-game menu writes it too)."""
         self.ini = read_ini(self.config["game"])
         fixes = display.normalize_upscaling(self.ini)
+        fixes.update(display.normalize_frame_generation(self.ini))
+        # HDR is switched off when Windows HDR / HDR10 is not available, rather than left
+        # checked in the UI; the runtime does the same at startup when it can see the display.
+        if self.ini.get("hdr", "0") == "1" and display.windows_hdr_available() is False:
+            fixes["hdr"] = "0"
         if fixes:
             write_ini(self.config["game"], fixes)
             self.ini.update(fixes)
@@ -2020,8 +1994,6 @@ class Launcher:
             if isinstance(widget, Toggle):
                 widget.set(self.ini.get(key, INI_DEFAULTS[key]) == "1")
             elif isinstance(widget, Segmented):
-                widget.set(self.ini.get(key, INI_DEFAULTS[key]))
-            elif isinstance(widget, Dropdown):
                 widget.set(self.ini.get(key, INI_DEFAULTS[key]))
         # The performance counter's items are Chip pills (overlay_panel): the loop above skips them.
         for key, widget in getattr(self, "overlay_chips", {}).items():
@@ -2373,8 +2345,6 @@ class Launcher:
             if isinstance(self.widgets.get("multithreaded"), Toggle):
                 self.widgets["multithreaded"].set(settings["multithreaded"])
         self.sync_sharpening()
-        if hasattr(self, "refresh_latency_row"):
-            self.refresh_latency_row()
         settings["preset"] = name
         self.ini["preset"] = display.upscale_preset_value(upscale)
         write_config(self.config)
@@ -2402,11 +2372,10 @@ class Launcher:
         self.widgets["hud"] = self.row(
             page, "HUD (16:10 all games, Uncharted 2 ultrawide)",
             "At 16:10 all three games fit their 16:9 HUD, menus and title screens into the centred "
-            "16:9 area automatically; Wide does the same there, while Stretched keeps the game's own "
-            "vertical stretch. Uncharted 2 at 21:9 and 32:9: 16:9 keeps the HUD and menus in the "
-            "middle 16:9 of the screen; Wide moves the corner elements (ammo, prompts at the sides) "
-            "out to the screen edges, the rest stays in the middle (experimental); Stretched is the "
-            "game's own, stretched to the sides.",
+            "16:9 area automatically (Wide and Stretched have no effect there). Uncharted 2 at 21:9 "
+            "and 32:9: 16:9 keeps the HUD and menus in the middle 16:9 of the screen; Wide moves the "
+            "corner elements (ammo, prompts at the sides) out to the screen edges, the rest stays in "
+            "the middle (experimental); Stretched is the game's own, stretched to the sides.",
             hud)
 
         def hud_wide(parent):
@@ -2437,10 +2406,9 @@ class Launcher:
             page, "Upscaling",
             "More FPS: the game draws below the resolution and each frame is upscaled to it; the HUD and "
             "menus stay sharp at the resolution. FSR 1 is the lightest and works on any card; FSR 3.1, "
-            "FSR 4, FSR 4.1.1, DLSS (NVIDIA RTX cards) and XeSS (Intel XeSS runtime) use the "
-            "previous frames: more detail, and they include TAA/anti-aliasing themselves. DLSS's "
-            "NVIDIA DLLs are downloaded/updated by the launcher when needed. Also in the in-game menu.",
-            upscaling)
+            "FSR 4, FSR 4.1.1 and DLSS (NVIDIA RTX cards) use the previous frames: more detail, and they "
+            "include TAA/anti-aliasing themselves. DLSS's NVIDIA DLLs are downloaded/updated by the "
+            "launcher when needed. Also in the in-game menu.", upscaling)
 
         # Directly below Upscaling, shown with an upscaler only (refresh_upscale).
         def upscale(parent):
@@ -2455,40 +2423,40 @@ class Launcher:
         self.upscale_control = self.row(
             page, "Quality preset",
             "How much below the resolution the game draws: Quality 1/1.5, Balanced 1/1.7, Performance 1/2, "
-            "Ultra Performance 1/3 of its width and height. Native AA (DLAA with DLSS, Native AA with "
-            "XeSS) draws at the resolution and only smooths edges. Applies when the game starts: the "
-            "render resolution is fixed at launch.", upscale)
+            "Ultra Performance 1/3 of its width and height. Native AA (DLAA with DLSS) draws at the "
+            "resolution and only smooths edges. Applies when the game starts: the render resolution is "
+            "fixed at launch.", upscale)
         self.upscale_row = self.upscale_control.master
 
-        # XeSS runtime/model version (shown when Upscaling is XeSS; applied after a restart).
+        # XeSS runtime/model version: shown when Upscaling is XeSS (applied after a restart).
         def xess_version(parent):
-            options = xess_version_options()
-            current = self.ini.get("xess_dll", "")
-            if current and all(value != current for value, _ in options):
-                options.append((current, f"{current} (not installed)"))
-            widget = Dropdown(parent, options, current, lambda v: self.change("xess_dll", v), self.f_small)
+            widget = Dropdown(parent, display.xess_version_options(ROOT),
+                              self.ini.get("xess_dll", ""),
+                              lambda v: self.change("xess_dll", v), self.f_small)
             self.widgets["xess_dll"] = widget
             return widget
-        self.xess_version_row = self.row(
+        self.xess_version_control = self.row(
             page, "XeSS version",
-            "Official Intel XeSS runtime used on the next restart: Default uses libxess.dll; installed "
-            "libxess-<version>.dll copies select other official XeSS SDK versions (2.x/3.x), each carrying "
-            "its own XeSS model.", xess_version).master
+            "Official Intel XeSS runtime used on the next restart: Default uses libxess.dll (kept "
+            "up to date by the launcher's DLL updater); installed libxess-<version>.dll copies select "
+            "other official XeSS SDK versions (2.0.1-3.0.2), each carrying its own XeSS model.",
+            xess_version)
+        self.xess_version_row = self.xess_version_control.master
+        self.xess_version_row.pack_forget()
 
         def anti_aliasing(parent):
             return Segmented(parent, display.ANTI_ALIASING_LABELS,
                              anti_aliasing_choice(self.ini), self.change_anti_aliasing, self.f_small)
         self.aa_control = self.row(
             page, "Anti-aliasing",
-            "Off or TAA. TAA works with Off and FSR 1; FSR 3.1, FSR 4, FSR 4.1.1, DLSS and XeSS "
-            "include their own anti-aliasing.", anti_aliasing)
+            "Off or TAA. TAA works with Off and FSR 1; temporal upscalers include their own "
+            "anti-aliasing.", anti_aliasing)
         self.refresh_render_size()
         self.ini_choice(page, "display_mode", "Display mode",
                         "A normal window, a borderless window (quick Alt+Tab) or fullscreen.",
                         [("windowed", "Windowed"), ("borderless", "Borderless"), ("fullscreen", "Fullscreen")])
         self.ini_toggle(page, "vsync", "VSync", "Stops tearing (a line across the picture when the camera turns). "
                                                "Recommended on. Can be used with Frame Generation on or off.")
-
         # One latency row: NVIDIA Reflex on NVIDIA cards, AMD Anti-Lag on AMD cards.
         def latency(parent):
             box = tk.Frame(parent, bg=BG)
@@ -2501,14 +2469,14 @@ class Launcher:
         self.latency_key = None
         self.refresh_latency_row()
 
-        # Anti-aliasing sharpening and RCAS next to each other.
+        # Anti-aliasing sharpening and RCAS next to each other (same Sharpening section).
         def aa_sharpen(parent):
             self.aa_sharpen_toggle = Toggle(parent, self.s, self.ini.get("sharpen", "1") == "1",
                                             self.change_aa_sharpen)
             return self.aa_sharpen_toggle
         self.aa_sharpen_control = self.row(
             page, "Anti-aliasing sharpening",
-            "Sharpens the anti-aliased image (FSR and DLSS; TAA has none).", aa_sharpen)
+            "Sharpens the anti-aliased image (FSR, DLAA and XeSS; TAA has none).", aa_sharpen)
 
         def aa_sharpness(parent):
             value = f"{float(self.ini.get('sharpness', '0.30')):.2f}"
@@ -2529,7 +2497,24 @@ class Launcher:
             page, "Sharpening (RCAS)",
             "Makes the final picture crisper (AMD FidelityFX RCAS). Not applied with DLSS 4.5.",
             sharpening)
+        self.ini_toggle(
+            page, "movie_fsr1", "FSR 1 for movies (cutscenes)",
+            "Runs a GPU FSR 1 pass on cutscene movies, independently of gameplay's Upscaling. "
+            "A movie frame already at window size is reduced on the GPU to the native decoded "
+            "resolution first, then EASU-upscaled to the window; Movie sharpening (RCAS) is "
+            "separate from gameplay Sharpening. Off by default.")
 
+        def movie_sharpening(parent):
+            value = (self.ini.get("movie_rcas_strength", "75")
+                     if self.ini.get("movie_rcas", "1") == "1" else "off")
+            self.movie_sharpening_widget = Segmented(
+                parent, [("off", "Off"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%")],
+                value, self.change_movie_sharpening, self.f_small)
+            return self.movie_sharpening_widget
+        self.row(page, "Movie sharpening (RCAS)",
+                 "Sharpens movie/cutscene frames after FSR 1 EASU (AMD FidelityFX RCAS). Separate "
+                 "from gameplay Sharpening (RCAS) and not disabled by DLSS 4.5; on at 75% by default.",
+                 movie_sharpening)
         self.ini_choice(page, "frame_gen", "Frame Generation (experimental)",
                         "Off by default. Generates in-between frames for smoother motion from the "
                         "final frame, depth and camera motion (the HUD/menus are interpolated with "
@@ -2545,6 +2530,46 @@ class Launcher:
                         "4x currently; higher needs Multi Frame Generation). Also in the in-game menu.",
                         [("2", "2x"), ("3", "3x"), ("4", "4x"), ("5", "5x"), ("6", "6x"),
                          ("7", "7x"), ("8", "8x")], recommended="2")
+        self.ini_toggle(page, "hdr", "HDR10 output",
+                        "Needs HDR turned on in Windows display settings and an HDR10 display. HDR "
+                        "can also be switched live in the in-game Image tab without restarting (the "
+                        "scene, HUD and output switch together); brightness controls are there too. "
+                        "HDR switches itself off automatically when HDR10 is not available.")
+        self.ini_choice(page, "hdr_peak_nits", "Peak brightness",
+                        "The brightest highlights in nits; match it to your display's peak.",
+                        [("400", "400"), ("1000", "1000"), ("1500", "1500"), ("2000", "2000"),
+                         ("4000", "4000")], recommended="1000")
+        self.ini_choice(page, "hdr_game_brightness", "Game brightness",
+                        "Scene brightness relative to paper white (100% = authored). Changes the 3D "
+                        "scene only; HUD and menus stay at UI brightness. Also in the in-game Image tab.",
+                        [("50", "50%"), ("75", "75%"), ("100", "100%"), ("125", "125%"),
+                         ("150", "150%"), ("200", "200%")], recommended="100")
+        self.ini_choice(page, "hdr_game_nits", "Paper white",
+                        "Diffuse/reference white in nits: the game's 100% white and the reference for "
+                        "UI scaling. 203 = ITU-R BT.2408 HDR reference white (RenoDX ToneMapGameNits). "
+                        "Also adjustable in the in-game Image tab.",
+                        [("100", "100"), ("150", "150"), ("203", "203"), ("300", "300"),
+                         ("400", "400"), ("500", "500")], recommended="203")
+        self.ini_choice(page, "hdr_ui_nits", "UI brightness",
+                        "Reference white for the HUD, menus and the performance counter in nits "
+                        "(RenoDX UI Brightness). Also adjustable in the in-game Image tab.",
+                        [("100", "100"), ("150", "150"), ("203", "203"), ("300", "300"),
+                         ("400", "400"), ("500", "500")], recommended="203")
+        self.ini_choice(page, "hdr_tone_mapper", "Tone mapper",
+                        "Tone mapper for the HDR scene. RenoDX uses the RenoDRT tonemapper; ACES "
+                        "and Vanilla select the other RenoDX pipeline alternatives. Also in the in-game "
+                        "Image tab.",
+                        [("renodx", "RenoDX (RenoDRT)"), ("aces", "ACES"), ("vanilla", "Vanilla")],
+                        recommended="renodx")
+        self.ini_toggle(page, "hdr_movie_autohdr", "Movie AutoHDR",
+                        "RenoDX's BT.2446a inverse tone mapping for the prerendered SDR cutscene "
+                        "movies while HDR10 output is on: video white goes to Movie brightness, "
+                        "black stays black. Off keeps movies as flat SDR. Also in the in-game Image tab.")
+        self.ini_choice(page, "hdr_movie_nits", "Movie brightness",
+                        "SDR video white for Movie AutoHDR in nits (capped at Peak brightness); "
+                        "separate from Paper white and UI brightness. Also in the in-game Image tab.",
+                        [("200", "200"), ("300", "300"), ("500", "500"), ("700", "700"),
+                         ("1000", "1000")], recommended="500")
         self.ini_toggle(page, "show_fps", "Show performance counter",
                         "FPS, temperatures and memory in a corner of the screen. Insert, then the Overlay "
                         "tab, changes it in the game too.")
@@ -2557,7 +2582,7 @@ class Launcher:
     OVERLAY_ITEMS = (("overlay_fps", "FPS"), ("overlay_frametime", "Frame time"), ("overlay_gpu", "GPU"),
                      ("overlay_cpu", "CPU"), ("overlay_ram", "RAM"), ("overlay_vram", "VRAM"),
                      ("overlay_upscaler", "Upscaler"), ("overlay_frame_gen", "Frame gen"),
-                     ("overlay_latency", "Latency"))
+                     ("overlay_hdr", "HDR"), ("overlay_latency", "Latency"))
 
     def overlay_panel(self, page):
         """What the performance counter shows, where and how big (Display tab; probe-u*.ini's
@@ -2583,10 +2608,9 @@ class Launcher:
         self.row(page, "What it shows",
                  "The frame rate, the frame time in milliseconds, the graphics card and the processor "
                  "with their temperatures, memory, the upscaler (with its active preset and render "
-                 "and output sizes), frame generation (real and generated frames) and the active "
-                 "low-latency mode. Frame generation and latency only add a line while that "
-                 "feature is active. Pick any; with nothing picked the counter is just its box.",
-                 items)
+                 "and output sizes), frame generation (real and generated frames), HDR10 and the "
+                 "active low-latency mode. Frame generation, HDR and latency only add a line while "
+                 "that feature is active. Pick any; with nothing picked the counter is just its box.", items)
         self.ini_choice(page, "overlay_corner", "Counter corner", "Where the counter sits.",
                         [("0", "Top left"), ("1", "Top right"), ("2", "Bottom left"),
                          ("3", "Bottom right")])
@@ -2622,20 +2646,50 @@ class Launcher:
             self.change("rcas_strength", value)
             self.change("rcas", "1")
 
+    def change_movie_sharpening(self, value):
+        if value == "off":
+            self.change("movie_rcas", "0")
+        else:
+            self.ini["movie_rcas"] = "1"
+            self.change("movie_rcas_strength", value)
+            self.change("movie_rcas", "1")
+
+    def sync_movie_sharpening(self):
+        widget = getattr(self, "movie_sharpening_widget", None)
+        if widget:
+            widget.set(self.ini.get("movie_rcas_strength", "75")
+                       if self.ini.get("movie_rcas", "1") == "1" else "off")
+
     def dlss_version(self):
-        """Installed nvngx_dlss.dll version, cached until the file's mtime or size changes."""
+        """Installed nvngx_dlss.dll version, cached until the file's mtime or size changes.
+
+        The file is authoritative: the manager's cached status is only a fallback when no file
+        version is readable.
+        """
         path = display.installed_dlss_path(ROOT)
         try:
             info = path.stat()
+            key = (info.st_mtime_ns, info.st_size)
         except OSError:
+            key = None
+        if key is None:
             self._dlss_version_key = None
             self._dlss_version = None
-            return None
-        key = (info.st_mtime_ns, info.st_size)
-        if getattr(self, "_dlss_version_key", None) != key:
+        elif getattr(self, "_dlss_version_key", None) != key:
             self._dlss_version_key = key
             self._dlss_version = display.installed_dlss_version(ROOT)
-        return self._dlss_version
+        version = getattr(self, "_dlss_version", None)
+        if version:
+            return tuple(version)
+        if self.dlls is not None:
+            status = ((self.dll_results or {}).get("nvidia_dlss") or {}).get("status") or {}
+            info = (status.get("files") or {}).get("nvngx_dlss.dll") or {}
+            if info.get("exists") and info.get("version"):
+                try:
+                    return tuple(info["version"])
+                except (TypeError, ValueError):
+                    return None
+        return None
 
     def dlss_is_45(self):
         return display.is_dlss45(self.dlss_version())
@@ -2650,7 +2704,7 @@ class Launcher:
             return
         choice = upscaling_choice(self.ini)
         dlss45 = self.dlss45_active()
-        aa_active = choice in ("fsr3", "fsr4", "fsr411", "dlss")
+        aa_active = choice in ("fsr3", "fsr4", "fsr411", "dlss", "xess")
         stored_sharpen = self.ini.get("sharpen", "1") == "1"
         sharpen_on, sharpen_value = display.aa_sharpen_effective(
             stored_sharpen, self.ini.get("sharpness", "0.30"), choice, dlss45)
@@ -2663,8 +2717,8 @@ class Launcher:
         if hasattr(self.aa_sharpen_control, "hint_label") and self.aa_sharpen_control.hint_label is not None:
             self.aa_sharpen_control.hint_label.config(
                 text=("Disabled for DLSS 4.5: sharpness is 0%." if dlss45 else
-                      "Sharpens the anti-aliased image (FSR and DLSS; TAA has none)." if aa_active else
-                      "Available with FSR 3.1, FSR 4, FSR 4.1.1 and DLSS."))
+                      "Sharpens the anti-aliased image (FSR, DLAA and XeSS; TAA has none)." if aa_active else
+                      "Available with FSR 3.1, FSR 4, FSR 4.1.1, DLSS and XeSS."))
         if hasattr(self.aa_sharpness_control, "hint_label") and self.aa_sharpness_control.hint_label is not None:
             self.aa_sharpness_control.hint_label.config(
                 text=("Disabled for DLSS 4.5: sharpness is fixed at 0%." if dlss45 else
@@ -2683,17 +2737,14 @@ class Launcher:
             self.rcas_control.hint_label.config(
                 text=("Disabled for DLSS 4.5: not applied (off / 0%)." if dlss45 else
                       "Makes the final picture crisper (AMD FidelityFX RCAS)."))
-
-    def change_latency(self, value):
-        if self.latency_key:
-            self.change(self.latency_key, "1" if value else "0")
+        self.sync_movie_sharpening()
 
     def refresh_latency_row(self):
         """One latency row for the detected GPU vendor (NVIDIA Reflex / AMD Anti-Lag)."""
         if not hasattr(self, "latency_control"):
             return
         supported = [key for key in INI_DEFAULTS if key in ("reflex", "anti_lag")]
-        choice = latency_options.latency_choice(self.gpu_name, supported)
+        choice = display.latency_choice(self.gpu_name, supported)
         self.latency_key = choice["key"] if choice else None
         if choice is None:
             self.latency_control.title_label.config(text="Low latency")
@@ -2704,7 +2755,7 @@ class Launcher:
                 self.latency_toggle.pack_forget()
             return
         self.latency_control.title_label.config(text=choice["label"])
-        locked = choice["key"] == "reflex" and latency_options.reflex_locked(self.ini)
+        locked = choice["key"] == "reflex" and display.reflex_locked(self.ini)
         hint = choice["hint"]
         if locked:
             hint += " Forced on while Frame Generation is selected; turn Frame Generation off to change it."
@@ -2720,13 +2771,17 @@ class Launcher:
         widget = self.widgets.get("frame_gen_multiplier")
         if not isinstance(widget, Segmented):
             return
-        fsr3 = latency_options.frame_gen_is_fsr3(self.ini)
+        fsr3 = display.frame_gen_choice(self.ini) == "2"
         if fsr3:
             if self.ini.get("frame_gen_multiplier", "2") != "2":
                 self.ini["frame_gen_multiplier"] = "2"
                 self.save_ini({"frame_gen_multiplier": "2"})
             widget.set("2")
         widget.set_enabled(not fsr3)
+
+    def change_latency(self, value):
+        if self.latency_key:
+            self.change(self.latency_key, "1" if value else "0")
 
     def page_performance(self):
         page = self.page()
@@ -3642,24 +3697,24 @@ class Launcher:
             self.dll_warnings = []
             if self.dll_footer_frame.winfo_manager():
                 self.dll_footer_frame.pack_forget()
-            return
-        results = self.dll_results or {}
-        if getattr(self, "dll_check_label", None) is not None:
-            self.dll_check_label.config(text=self.dll_check_note or "")
-        warnings = self.dlls.warnings(results, upscaling_choice(self.ini),
-                                      self.ini.get("frame_gen", "0") == "1")
-        self.dll_warnings = warnings
-        if warnings:
-            text = warnings[0]["short"]
-            if len(warnings) > 1:
-                text += f" (+{len(warnings) - 1} more)"
-            self.dll_footer_label.config(text=text)
-            self.dll_footer_button.config(text="WORKING..." if self.dll_busy
-                                          else warnings[0]["button_text"])
-            if not self.dll_footer_frame.winfo_manager():
-                self.dll_footer_frame.pack(side="top", fill="x", pady=(self.px(5), 0))
-        elif self.dll_footer_frame.winfo_manager():
-            self.dll_footer_frame.pack_forget()
+        else:
+            results = self.dll_results or {}
+            if getattr(self, "dll_check_label", None) is not None:
+                self.dll_check_label.config(text=self.dll_check_note or "")
+            warnings = self.dlls.warnings(results, upscaling_choice(self.ini),
+                                          self.ini.get("frame_gen", "0"))
+            self.dll_warnings = warnings
+            if warnings:
+                text = warnings[0]["short"]
+                if len(warnings) > 1:
+                    text += f" (+{len(warnings) - 1} more)"
+                self.dll_footer_label.config(text=text)
+                self.dll_footer_button.config(text="WORKING..." if self.dll_busy
+                                              else warnings[0]["button_text"])
+                if not self.dll_footer_frame.winfo_manager():
+                    self.dll_footer_frame.pack(side="top", fill="x", pady=(self.px(5), 0))
+            elif self.dll_footer_frame.winfo_manager():
+                self.dll_footer_frame.pack_forget()
         self.sync_sharpening()
 
     def check_dll_updates(self, manual=False):
@@ -3681,13 +3736,13 @@ class Launcher:
             roles = set(DLL_ROLES)
         else:
             active = dlls.roles_for_selection(upscaling_choice(self.ini),
-                                              self.ini.get("frame_gen", "0") == "1")
+                                              self.ini.get("frame_gen", "0"))
             roles = active & set(DLL_ROLES)
         component_ids = self.dlls.component_ids_for_roles(roles)
         if not component_ids:
             if manual:
                 self.set_status("No updater-managed DLLs are needed by this build.",
-                                "Only NVIDIA DLSS/Frame Generation DLLs are managed here.")
+                                "Only NVIDIA DLSS/Frame Generation and Intel XeSS DLLs are managed here.")
             return
         self.dll_check_busy = True
         self.dll_check_result = None
@@ -3834,6 +3889,9 @@ class Launcher:
                     self.dll_results = self.dlls.local_results()
                 except Exception as error:
                     self.dll_check_note = f"Could not refresh the DLL status: {error}"
+            # Update the sharpening controls before the modal "installed" message: the new
+            # DLL is already on disk, so the launcher should reflect it immediately.
+            self.refresh_dll_ui()
             if result.get("warning"):
                 messagebox.showwarning(APP_TITLE, result["warning"])
             else:
@@ -3944,7 +4002,7 @@ class Launcher:
     # -- settings changes -------------------------------------------------------------------
 
     def change(self, key, value):
-        if key == "frame_gen_multiplier" and latency_options.frame_gen_is_fsr3(self.ini):
+        if key == "frame_gen_multiplier" and display.frame_gen_choice(self.ini) == "2":
             value = "2"  # AMD FSR 3 Frame Generation is 2x only.
         self.ini[key] = value
         self.save_ini({key: value})
@@ -3982,6 +4040,8 @@ class Launcher:
         write_config(self.config)
         self.refresh_render_size()
         self.sync_sharpening()
+        if hasattr(self, "refresh_dll_ui"):
+            self.refresh_dll_ui()
 
     def change_anti_aliasing(self, value):
         if display.anti_aliasing_locked(self.ini):
@@ -4071,8 +4131,6 @@ class Launcher:
         self.sync_sharpening()
         if hasattr(self, "refresh_dll_ui"):
             self.refresh_dll_ui()
-
-        self.sync_sharpening()
 
     def change_upscale(self, value):
         """The Quality preset picker: saved for the game and synced to the runtime `preset` ini
@@ -4184,7 +4242,8 @@ class Launcher:
             # With upscaling the game draws below the resolution chosen, upscaled to it
             # (tools/probe_uncharted.py).
             game_ini = read_ini(key)
-            render, output = game_launch_sizes(settings, upscaling_choice(game_ini))
+            render, output = game_launch_sizes(
+                settings, upscaling_choice(game_ini), game_ini.get("hdr", "0") == "1")
             env[f"UNCHARTED_RESOLUTION_{key.upper()}"] = render
             if output:
                 env[f"UNCHARTED_OUTPUT_RES_{key.upper()}"] = output

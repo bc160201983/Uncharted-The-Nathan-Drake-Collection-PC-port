@@ -14,13 +14,9 @@
 #include "videodec2.h"
 #include "videodec2_impl.h"
 #include "videodec_error.h"
+#include "gow3_movie.h"
 
 namespace Libraries::Videodec2 {
-
-// gow3: when a movie frame was last decoded (steady clock, ns). The Collection's cutscenes are
-// prerecorded movies; with the frame rate unlocked the present thread gives the game 60 Hz
-// vblanks while one plays (videoout/driver.cpp, after the reference Uncharted port).
-std::atomic<s64> last_movie_frame_ns{0};
 
 static constexpr u64 kMinimumMemorySize = 16_MB; ///> Fake minimum memory size for querying
 
@@ -215,8 +211,11 @@ s32 PS4_SYSV_ABI sceVideodec2Decode(OrbisVideodec2Decoder decoder,
         return ORBIS_VIDEODEC2_ERROR_STRUCT_SIZE;
     }
 
-    last_movie_frame_ns.store(std::chrono::steady_clock::now().time_since_epoch().count(),
-                              std::memory_order_relaxed);
+    // Shared movie-frame detection (Gow3Movie): the Collection's cutscenes are prerecorded
+    // movies; VideoOut pacing and the movie-only FSR 1 pass use this timestamp.
+    Gow3Movie::NoteDecodedFrame(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
     return decoder->Decode(*input_data, *frame_buffer, *output_info);
 }
 

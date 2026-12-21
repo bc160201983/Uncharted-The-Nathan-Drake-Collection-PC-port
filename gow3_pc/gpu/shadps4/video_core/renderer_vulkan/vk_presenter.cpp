@@ -16,10 +16,12 @@
 #include "gow3_perf_stats.h"
 #include "gow3_settings.h"
 #include "gow3_graphics.h"
+#include "gow3_movie.h"
 #include "gow3_thumbnail.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_fsr3_framegen.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#include "video_core/renderer_vulkan/hdr_session.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/amdgpu/liverpool.h" // gow3 21 Oct 2026: ServiceQueuedCommands
@@ -170,9 +172,22 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format,
                    vk::Format::eA2B10G10R10UnormPack32);
     Gow3Overlay::Init(instance, swapchain.GetSurfaceFormat().format, num_images);
-    Gow3Settings::Get().hdr_supported = swapchain.HasHDR();
+    {
+        auto& settings = Gow3Settings::Get();
+        settings.hdr_supported = swapchain.HasHDR();
+        if (HdrSession::DisableHdrWhenUnavailable(settings.hdr.load(),
+                                                  settings.hdr_supported.load())) {
+            settings.hdr = false;
+            Gow3Settings::Save();
+            std::printf("HDR: HDR10 is not available; HDR switched off\n");
+            std::fflush(stdout);
+        }
+    }
     // Before the pipeline warm-up below: SDR sessions build none of the HDR10 pipelines.
     Gow3Settings::Get().hdr_pipelines = Gow3Settings::Get().hdr && swapchain.HasHDR();
+    if (Gow3Settings::Get().hdr_pipelines) {
+        pp_pass.EnsureHdrPipelines();
+    }
 
     const bool binary_cache = EmulatorSettingsImpl::Flag("GOW3_PIPELINE_BINARIES", false) &&
                               EmulatorSettings.IsPipelineCacheEnabled();
@@ -415,6 +430,11 @@ bool Presenter::EnsureFrameGenImage(Frame* frame, u32 index, u32 width, u32 heig
 void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     frame->fg_count = 0;
     ++frame_gen_frame_id;
+    if (frame->movie) {
+        // Prerecorded movie frames have no scene depth/motion for generated frames.
+        frame_gen_reset = true;
+        return;
+    }
     const auto& settings = Gow3Settings::Get();
     const int provider = Gow3Settings::ActiveFrameGenProvider();
     if (provider < 0) {
@@ -447,7 +467,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         return;
     }
     last_frame_gen_serial = inputs.serial;
-    const vk::Format format = swapchain.GetSurfaceFormat().format;
+    const vk::Format format = swapchain.GetImageFormat();
     const bool reset = frame_gen_reset || inputs.reset;
 
     if (provider == Gow3Settings::FrameGenFsr3) {
@@ -483,7 +503,10 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         fsr_inputs.render_width = inputs.render_width;
         fsr_inputs.render_height = inputs.render_height;
         fsr_inputs.camera = inputs.camera;
+        fsr_inputs.hdr = frame->is_hdr;
         fsr_inputs.frame_ms = frame_ms;
+        fsr_inputs.max_luminance =
+            frame->is_hdr ? float(std::max(1, settings.hdr_peak_nits.load())) : 1.0f;
         // Retire this frame's bridge imports the next time the presentation frame is reused.
         frame->fg_fsr3_id = frame_gen_frame_id;
         const auto result = fsr3_frame_gen->Record(cmdbuf, fsr_inputs, out.image, out.view,
@@ -513,9 +536,9 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
             if (static bool noted = false; !noted) {
                 noted = true;
                 std::printf("Frame Generation: AMD FSR 3 generates %ux%u from %ux%u, 2x total "
-                            "(%s, SDR)\n",
+                            "(%s, %s)\n",
                             frame->width, frame->height, inputs.render_width, inputs.render_height,
-                            vk::to_string(format).c_str());
+                            vk::to_string(format).c_str(), frame->is_hdr ? "HDR10 PQ" : "SDR");
                 std::fflush(stdout);
             }
             return;
@@ -599,6 +622,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         frame_gen.output = {out.image, out.view, format, vk::ImageAspectFlagBits::eColor,
                             frame->width, frame->height};
         frame_gen.camera = inputs.camera;
+        frame_gen.camera.hdr = frame->is_hdr;
         frame_gen.camera.valid = true;
         frame_gen.reset = reset && i == 0; // MultiFrameIndex 1 is the reset frame
         frame_gen.frame_count = generated;
@@ -736,7 +760,7 @@ bool Presenter::PresentFrameGen(Frame* frame, u32 index) {
                            vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
     out.layout = vk::ImageLayout::eGeneral;
     if (overlay) {
-        Gow3Overlay::Render(cmdbuf, swapchain.ImageView(), extent);
+        RenderOverlay(cmdbuf, extent);
         const vk::ImageMemoryBarrier to_present{
             .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
             .dstAccessMask = vk::AccessFlagBits::eNone,
@@ -1003,6 +1027,23 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     }
 
     Frame* frame = GetRenderFrame();
+    // Shared per-frame movie flag (Gow3Movie display-buffer classification + decode activity):
+    // the optional movie-only FSR1 pass before pp_pass and Movie AutoHDR in the HDR10 post pass
+    // both read this one flag.
+    frame->movie = Gow3Movie::MovieFramePresented(cpu_address);
+    // The presentation frame image and the post-process mode must belong to the same HDR
+    // output mode: SetHDR (present thread) changes both under hdr_mutex. A frame prepared for
+    // the other mode is dropped by Present if the swapchain changes again before it is shown.
+    HostPasses::PostProcessingPass::Settings pp_settings_snapshot{};
+    {
+        std::scoped_lock lock{hdr_mutex};
+        if (frame->width != expected_frame_width || frame->height != expected_frame_height ||
+            frame->is_hdr != swapchain.GetHDR()) {
+            RecreateFrame(frame, expected_frame_width, expected_frame_height);
+        }
+        pp_settings_snapshot = pp_settings;
+    }
+    auto pp = pp_settings_snapshot;
 
     const auto frame_subresources = vk::ImageSubresourceRange{
         .aspectMask = vk::ImageAspectFlagBits::eColor,
@@ -1143,6 +1184,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 
     vk::ImageView image_view{};
     vk::Extent2D image_size{};
+    vk::Image source_image{};
+    vk::Format source_format{};
     // gow3: the HDR10 chain's display buffer is RGBA16F holding the game's stored values
     // (TemporalUpscaler::OnComposite): read as they are, like a 10-bit sRGB buffer.
     const bool stored_display = upscaled && display.format == vk::Format::eR16G16B16A16Sfloat;
@@ -1158,6 +1201,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         }));
         draw_scheduler.DeferOperation([device, image_view] { device.destroyImageView(image_view); });
         image_size = vk::Extent2D{display.width, display.height};
+        source_image = display.image;
+        source_format = stored_display ? display.format : view_info.format;
         if (frame_dump) {
             // gow3: the upscaled display buffer the presenter reads (HDR10 checks compare it
             // with the "output" dump).
@@ -1195,6 +1240,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         }
         image_view = *image.FindView(view_info).image_view;
         image_size = vk::Extent2D{image.info.size.width, image.info.size.height};
+        source_image = image.GetImage();
+        source_format = view_info.format;
         // gow3 1 Nov 2026 (GitHub #236 #278 #325, AMD at 1080p/1440p): the sharpening pass
         // (RCAS, fsr_pass) reads this image in a compute shader when it is as large as the
         // window. The barrier made the game's last draws visible to fragment shaders only, so
@@ -1219,28 +1266,124 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     Gow3Settings::Get().image_height = int(image_size.height);
     Gow3Settings::Get().window_width = int(frame->width);
     Gow3Settings::Get().window_height = int(frame->height);
+    // Movie-only FSR 1 (GPU): if the presented movie image is already at the window size (e.g.
+    // 2560x1600 with a 1080p movie), its movie picture is first reduced on the GPU to the native
+    // decoded movie resolution (effective source, e.g. 1920x1200 with the fitted picture at
+    // 1920x1080), then the existing FSR pass EASUs that source to the window. Chroma follows its
+    // existing bicubic path; the pass runs before pp_pass so HDR10 Movie AutoHDR still follows.
+    int movie_src_w = int(image_size.width), movie_src_h = int(image_size.height);
+    bool movie_downsample = false;
+    u32 native_w = 0, native_h = 0;
+    if (graphics.movie_fsr1.load() && frame->movie && Gow3Movie::NativeSize(native_w, native_h)) {
+        int effective_w = 0, effective_h = 0;
+        if (Gow3Graphics::MovieEffectiveSource(int(native_w), int(native_h), movie_src_w,
+                                               movie_src_h, Gow3Movie::StretchMovies(),
+                                               effective_w, effective_h)) {
+            movie_src_w = effective_w;
+            movie_src_h = effective_h;
+            movie_downsample = true;
+        }
+    }
+    const bool global_fsr_upscales = graphics.fsr1.load() &&
+                                     image_size.width < frame->width &&
+                                     image_size.height < frame->height;
+    const bool movie_fsr = Gow3Graphics::MovieFsrRuns(
+        graphics.movie_fsr1.load(), frame->movie, global_fsr_upscales, movie_src_w, movie_src_h,
+        int(frame->width), int(frame->height), graphics.movie_rcas.load());
+    const bool movie_fsr_applied = movie_fsr;
+    if (movie_fsr) {
+        fsr_settings.enable = true;
+        fsr_settings.use_rcas = graphics.movie_rcas.load();
+        fsr_settings.rcas_attenuation =
+            Gow3Graphics::RcasAttenuation(graphics.movie_rcas_strength.load());
+    } else if (frame->movie && graphics.movie_fsr1.load()) {
+        // Global FSR 1 (if it is upscaling this final frame) or no movie pass: movie RCAS, not
+        // gameplay RCAS, decides the movie frame's sharpening.
+        fsr_settings.use_rcas = graphics.movie_rcas.load();
+        fsr_settings.rcas_attenuation =
+            Gow3Graphics::RcasAttenuation(graphics.movie_rcas_strength.load());
+    }
+    Gow3Settings::Get().movie_fsr1_applied = movie_fsr_applied;
     Gow3Settings::Get().rcas_applied =
         fsr_settings.use_rcas &&
         Gow3Graphics::FsrPassRuns(fsr_settings.enable, true, int(image_size.width), int(image_size.height),
                                   int(frame->width), int(frame->height));
+    if (movie_fsr) {
+        static bool logged = false;
+        static u32 logged_in_w = 0, logged_in_h = 0, logged_out_w = 0, logged_out_h = 0;
+        static u32 logged_eff_w = 0, logged_eff_h = 0, logged_native_w = 0, logged_native_h = 0;
+        if (!logged || logged_in_w != image_size.width || logged_in_h != image_size.height ||
+            logged_out_w != frame->width || logged_out_h != frame->height ||
+            logged_eff_w != u32(movie_src_w) || logged_eff_h != u32(movie_src_h) ||
+            logged_native_w != native_w || logged_native_h != native_h) {
+            logged = true;
+            logged_in_w = image_size.width;
+            logged_in_h = image_size.height;
+            logged_out_w = frame->width;
+            logged_out_h = frame->height;
+            logged_eff_w = u32(movie_src_w);
+            logged_eff_h = u32(movie_src_h);
+            logged_native_w = native_w;
+            logged_native_h = native_h;
+            const bool upscales = movie_src_w < int(frame->width) && movie_src_h < int(frame->height);
+            if (movie_downsample) {
+                std::printf("Movie: FSR 1 %s the movie frame %ux%u -> %ux%u (presented %ux%u, "
+                            "effective source %ux%u, GPU, RCAS %s)\n",
+                            upscales ? "upscales" : "sharpens", native_w, native_h, frame->width,
+                            frame->height, image_size.width, image_size.height, u32(movie_src_w),
+                            u32(movie_src_h), fsr_settings.use_rcas ? "on" : "off");
+            } else {
+                std::printf("Movie: FSR 1 %s the movie frame %ux%u -> %ux%u (GPU, RCAS %s)\n",
+                            upscales ? "upscales" : "sharpens", u32(movie_src_w), u32(movie_src_h),
+                            frame->width, frame->height, fsr_settings.use_rcas ? "on" : "off");
+            }
+            std::fflush(stdout);
+        }
+    }
     // gow3: FSR's HDR sampling squares its output (for a guest PQ image); the HDR10 encode reads
     // the game's ordinary SDR image, so FSR 1 / RCAS stay in SDR mode for it.
-    const bool encode_hdr = pp_settings.hdr == HostPasses::PostProcessingPass::HdrEncode;
-    image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
-                                 fsr_settings, frame->is_hdr && !encode_hdr);
+    const bool encode_hdr = pp.hdr == HostPasses::PostProcessingPass::HdrEncode;
+    if (movie_fsr && movie_downsample) {
+        image_view = fsr_pass.RenderMovie(
+            cmdbuf, image_view, source_image, source_format, image_size,
+            {u32(movie_src_w), u32(movie_src_h)}, {frame->width, frame->height}, fsr_settings,
+            frame->is_hdr && !encode_hdr);
+    } else {
+        image_view = fsr_pass.Render(cmdbuf, image_view, image_size,
+                                     {frame->width, frame->height}, fsr_settings,
+                                     frame->is_hdr && !encode_hdr);
+    }
 
     // Vulkan has no sRGB variant of the 10-bit format, so an A2R10G10B10Srgb buffer reaches
     // the post process pass still sRGB encoded and has to be decoded there instead.
-    pp_settings.srgb_input =
+    pp.srgb_input =
         attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb ||
         stored_display;
-    // The float composition is expressed in UI-white units: the scene was rebased before
-    // HUD/menu blending, so its physical brightness stays independent of UI brightness.
-    pp_settings.game_nits = stored_display && display.white_nits > 0.0f
-                                ? display.white_nits : float(graphics.hdr_game_nits.load());
-    pp_settings.peak_nits = float(graphics.hdr_peak_nits.load());
-    pp_settings.ui_nits = float(graphics.hdr_ui_nits.load());
-    pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    if (pp.hdr != 0) {
+        // The float composition is expressed in UI-white units: the scene was rebased before
+        // HUD/menu blending, so its physical brightness stays independent of UI brightness.
+        pp.game_nits = stored_display && display.white_nits > 0.0f
+                           ? display.white_nits : float(graphics.hdr_game_nits.load());
+        pp.peak_nits = float(graphics.hdr_peak_nits.load());
+        pp.ui_nits = float(graphics.hdr_ui_nits.load());
+    }
+    // gow3: AutoHDR for prerecorded (SDR) movies under HDR10 output. frame->movie is the shared
+    // per-frame movie flag (Gow3Movie, set once above): U1/U2 movies drawn through the host
+    // float display and U3's movie compute shader through the guest display buffer both get
+    // RenoDX's BT.2446a inverse tone mapping (SDR white -> Movie brightness, 500 nits default,
+    // capped at Peak brightness) instead of the flat SDR expansion.
+    // In-game Image tab / launcher HDR page: Movie AutoHDR (hdr_movie_autohdr, default on) and
+    // Movie brightness (hdr_movie_nits, default 500).
+    HostPasses::PostProcessingPass::Settings render_settings = pp;
+    if (graphics.hdr_movie_autohdr.load() &&
+        HdrSession::MovieAutoHdrEnabled(
+            render_settings.hdr == HostPasses::PostProcessingPass::HdrEncode, frame->movie)) {
+        render_settings.movie = 1u;
+        render_settings.video_nits = float(graphics.hdr_movie_nits.load());
+    } else {
+        render_settings.movie = 0u;
+    }
+    pp_pass.Render(cmdbuf, image_view, image_size, *frame, render_settings);
     if (frame_dump) {
         // The presented image as the swapchain blit reads it (General after the pass).
         const vk::MemoryBarrier2 done{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
@@ -1258,11 +1401,14 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
             std::fprintf(f,
                          "output_format=%s\nguest_format=%u\nview_format=%s\nhdr_mode=%u\n"
                          "srgb_input=%u\ngame_nits=%.1f\npeak_nits=%.1f\nui_nits=%.1f\n"
+                         "movie=%d\nmovie_fsr1=%d\nvideo_nits=%.1f\n"
                          "rcas=%d\nfsr1=%d\ninput=%ux%u\noutput=%ux%u\nstored_display=%d\n",
                          vk::to_string(swapchain.GetImageFormat()).c_str(),
                          u32(attribute.attrib.pixel_format), vk::to_string(view_info.format).c_str(),
-                         pp_settings.hdr, pp_settings.srgb_input, pp_settings.game_nits,
-                         pp_settings.peak_nits, pp_settings.ui_nits, int(fsr_settings.use_rcas),
+                         render_settings.hdr, render_settings.srgb_input,
+                         render_settings.game_nits, render_settings.peak_nits,
+                         render_settings.ui_nits, int(frame->movie), int(movie_fsr_applied),
+                         render_settings.video_nits, int(fsr_settings.use_rcas),
                          int(fsr_settings.enable), image_size.width, image_size.height,
                          frame->width, frame->height, int(stored_display));
             std::fclose(f);
@@ -1402,6 +1548,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     // Request a free presentation frame.
     Frame* frame = GetRenderFrame();
+    frame->movie = false;
+    Gow3Settings::Get().movie_fsr1_applied = false;
     frame->fg_count = 0;
     frame_gen_reset = true;
 
@@ -1698,6 +1846,33 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     if (window.GetWidth() != swapchain.GetWidth() || window.GetHeight() != swapchain.GetHeight()) {
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
     }
+    if (swapchain.GetHDR()) {
+        swapchain.UpdateHdrMetadata(float(Gow3Settings::Get().hdr_peak_nits.load()));
+    }
+    // The swapchain's HDR mode changed after this frame was recorded (SetHDR): its image format
+    // and post-process output belong to the old mode. Skip it; the next prepared frame matches.
+    if (frame->is_hdr != swapchain.GetHDR()) {
+        static std::atomic<u32> skipped{0};
+        if (skipped.fetch_add(1, std::memory_order_relaxed) < 8) {
+            std::printf("HDR: frame prepared for %s skipped (output is now %s)\n",
+                        frame->is_hdr ? "HDR10" : "SDR", swapchain.GetHDR() ? "HDR10" : "SDR");
+            std::fflush(stdout);
+        }
+        frame->fg_count = 0;
+        frame_gen_reset = true;
+        // This frame is not presented, so its present_done fence stays signaled: wait for its
+        // recorded GPU work before the frame image is reused (bounded, like flip-after-GPU).
+        if (frame->ready_semaphore && frame->ready_tick) {
+            const vk::SemaphoreWaitInfo wait_info{
+                .semaphoreCount = 1,
+                .pSemaphores = &frame->ready_semaphore,
+                .pValues = &frame->ready_tick,
+            };
+            (void)instance.GetDevice().waitSemaphores(wait_info, 2'000'000'000ULL);
+        }
+        free_frame();
+        return;
+    }
 
     const auto now = std::chrono::steady_clock::now();
     if (have_last_real_present) {
@@ -1889,15 +2064,17 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     bool presented;
     {
         std::scoped_lock present_lock{PresentLock(instance)};
+        // Only a real game frame carries Anti-Lag's INPUT/PRESENT pair; re-presented/blank
+        // frames (is_reusing_frame / !is_game_frame) skip it.
         presented = swapchain.Present(is_game_frame && !is_reusing_frame);
+    }
+    if (presented) {
+        Gow3PerfStats::RecordPresentedFrame(false);
     }
     // Recreate waits for device idle under the submit lock. Release the present lock first
     // because the shared-queue path uses that same mutex.
     if (!presented && window.GetWidth() != 0 && window.GetHeight() != 0) {
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
-    }
-    if (presented) {
-        Gow3PerfStats::RecordPresentedFrame(false);
     }
 
     free_frame();
@@ -1964,9 +2141,12 @@ Frame* Presenter::GetRenderFrame() {
         long_frame_waits.fetch_add(1, std::memory_order_relaxed);
     }
 
-    if (frame->width != expected_frame_width || frame->height != expected_frame_height ||
-        frame->is_hdr != swapchain.GetHDR()) {
-        RecreateFrame(frame, expected_frame_width, expected_frame_height);
+    {
+        std::scoped_lock lock{hdr_mutex};
+        if (frame->width != expected_frame_width || frame->height != expected_frame_height ||
+            frame->is_hdr != swapchain.GetHDR()) {
+            RecreateFrame(frame, expected_frame_width, expected_frame_height);
+        }
     }
 
     return frame;

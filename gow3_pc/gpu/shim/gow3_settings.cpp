@@ -32,8 +32,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     const int i = std::atoi(value.c_str());
     static const char* const overlay_keys[] = {
         "overlay_fps",   "overlay_frametime", "overlay_upscaler", "overlay_gpu",     "overlay_cpu",
-        "overlay_ram",   "overlay_vram",      "overlay_frame_gen", "overlay_latency"};
-    for (unsigned item = 0; item < 9; ++item) {
+        "overlay_ram",   "overlay_vram",      "overlay_frame_gen", "overlay_hdr",   "overlay_latency"};
+    for (unsigned item = 0; item < 10; ++item) {
         if (key == overlay_keys[item]) {
             const unsigned bit = 1u << item;
             v.overlay_items = i ? (v.overlay_items | bit) : (v.overlay_items & ~bit);
@@ -182,6 +182,12 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.async_shaders = i != 0;
     } else if (key == "fsr1") {
         v.fsr1 = i != 0;
+    } else if (key == "movie_fsr1") {
+        v.movie_fsr1 = i != 0;
+    } else if (key == "movie_rcas") {
+        v.movie_rcas = i != 0;
+    } else if (key == "movie_rcas_strength") {
+        v.movie_rcas_strength = Gow3Graphics::ParseRcasStrength(value.empty() ? -1 : i);
     } else if (key == "rcas") {
         v.rcas = i != 0;
     } else if (key == "rcas_strength") {
@@ -191,12 +197,21 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "hdr") {
         v.hdr = i != 0;
     } else if (key == "hdr_peak_nits") {
-        v.hdr_peak_nits = std::clamp(i, 400, 10000);
-    } else if (key == "hdr_game_nits") {
-        v.hdr_game_nits = std::clamp(i, 80, 500);
+        v.hdr_peak_nits = std::clamp(i, 48, 4000);
+    } else if (key == "hdr_game_nits" || key == "hdr_paper_white_nits") {
+        v.hdr_game_nits = std::clamp(i, 48, 500);
+    } else if (key == "hdr_game_brightness") {
+        v.hdr_game_brightness = std::clamp(i, 50, 200);
     } else if (key == "hdr_ui_nits") {
-        v.hdr_ui_nits = std::clamp(i, 80, 500);
-
+        v.hdr_ui_nits = std::clamp(i, 48, 500);
+    } else if (key == "hdr_tone_mapper") {
+        v.hdr_tone_mapper = value == "vanilla" || value == "0" ? HdrToneMapperVanilla
+                            : value == "aces" || value == "2" ? HdrToneMapperAces
+                                                                : HdrToneMapperRenoDrt;
+    } else if (key == "hdr_movie_autohdr") {
+        v.hdr_movie_autohdr = i != 0;
+    } else if (key == "hdr_movie_nits") {
+        v.hdr_movie_nits = std::clamp(i, 100, 4000);
     } else if (key == "frame_gen") {
         // Provider enum. Old bool configs (0 off, 1 on) remain valid: 1 means DLSS.
         int provider = FrameGenOff;
@@ -207,7 +222,9 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         } else if (value == "off") {
             provider = FrameGenOff;
         } else {
-            provider = i == 1 ? FrameGenDlss : i == 2 ? FrameGenFsr3 : FrameGenOff;
+            provider = i == 1 ? FrameGenDlss
+                     : i == 2 ? FrameGenFsr3
+                              : FrameGenOff;
         }
         v.frame_gen = provider;
         if (provider == FrameGenFsr3) {
@@ -215,6 +232,12 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         }
     } else if (key == "frame_gen_multiplier") {
         v.frame_gen_multiplier = std::clamp(i, 2, 8);
+    } else if (key == "xess_dll") {
+        if (value.empty() || value == "default") {
+            v.xess_dll.clear();
+        } else if (IsXessDllName(value)) {
+            v.xess_dll = value;
+        }
     } else if (key == "render_resolution") {
         v.render_resolution = Gow3Graphics::ParseResolution(value);
     } else if (key == "engine_fps") {
@@ -243,12 +266,6 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.fsr4_auto_exposure = i != 0;
     } else if (key == "fsr4_invert_jitter") {
         v.fsr4_invert_jitter = i != 0;
-    } else if (key == "xess_dll") {
-        if (value.empty() || value == "default") {
-            v.xess_dll.clear();
-        } else if (IsXessDllName(value)) {
-            v.xess_dll = value;
-        }
     } else if (key == "live_resolution") {
         v.live_resolution = value == "auto" ? -1 : std::clamp(i, 0, 1);
     } else if (key == "output_res") {
@@ -299,6 +316,34 @@ bool FrameGenSelected() {
 
 bool ReflexActive() {
     return FrameGenSelected() || Get().reflex.load();
+}
+
+void ApplyUpscaling(bool fsr1, int upscaler) {
+    auto& v = Get();
+    if (upscaler != UpscalerOff && upscaler != UpscalerTaa &&
+        !UpscalerIncludesTemporalAA(upscaler)) {
+        upscaler = UpscalerOff;
+    }
+    v.upscaler = upscaler;
+    v.fsr1 = fsr1 && (upscaler == UpscalerOff || upscaler == UpscalerTaa);
+}
+
+const char* HdrToneMapperName(int mapper) {
+    switch (mapper) {
+    case HdrToneMapperRenoDrt: return "renodx";
+    case HdrToneMapperAces: return "aces";
+    case HdrToneMapperVanilla: return "vanilla";
+    default: return "renodx";
+    }
+}
+
+float HdrToneMapType(int mapper) {
+    switch (mapper) {
+    case HdrToneMapperVanilla: return 0.0f;
+    case HdrToneMapperAces: return 2.0f;
+    case HdrToneMapperRenoDrt:
+    default: return 3.0f;
+    }
 }
 
 namespace {
@@ -370,11 +415,17 @@ void Load() {
         {"GOW3_UPSCALE_PRESET", "preset"},            {"GOW3_OBJECT_MOTION", "object_motion"},
         {"GOW3_ASYNC_SHADERS", "async_shaders"},      {"GOW3_DEFERRED_READBACK", "deferred_readback"},
         {"GOW3_STALE_READBACK", "stale_readback"},     {"GOW3_FSR1", "fsr1"},
+        {"GOW3_MOVIE_FSR1", "movie_fsr1"},             {"GOW3_MOVIE_FSR", "movie_fsr1"},
+        {"GOW3_MOVIE_RCAS", "movie_rcas"},             {"GOW3_MOVIE_RCAS_STRENGTH", "movie_rcas_strength"},
         {"GOW3_RCAS", "rcas"},                        {"GOW3_FRAMES_AHEAD", "frames_queued"},
-        {"GOW3_HDR_OUTPUT", "hdr"},
+        {"GOW3_HDR_OUTPUT", "hdr"},                    {"GOW3_FRAME_GEN", "frame_gen"},
+        {"GOW3_FRAME_GEN_MULTIPLIER", "frame_gen_multiplier"},
+        {"GOW3_HDR_PEAK_NITS", "hdr_peak_nits"},       {"GOW3_HDR_GAME_NITS", "hdr_game_nits"},
+        {"GOW3_HDR_GAME_BRIGHTNESS", "hdr_game_brightness"},
+        {"GOW3_HDR_UI_NITS", "hdr_ui_nits"},           {"GOW3_HDR_TONE_MAPPER", "hdr_tone_mapper"},
+        {"GOW3_HDR_MOVIE_AUTOHDR", "hdr_movie_autohdr"}, {"GOW3_HDR_MOVIE_NITS", "hdr_movie_nits"},
+        {"GOW3_REFLEX", "reflex"},                      {"GOW3_ANTI_LAG", "anti_lag"},
         {"GOW3_XESS_DLL", "xess_dll"},
-        {"GOW3_FRAME_GEN", "frame_gen"},              {"GOW3_FRAME_GEN_MULTIPLIER", "frame_gen_multiplier"},
-        {"GOW3_REFLEX", "reflex"},                    {"GOW3_ANTI_LAG", "anti_lag"},
         {"GOW3_PAD_MAP", "pad_map"},                  {"GOW3_KEY_MAP", "key_map"},
         {"GOW3_MOUSE_MAP", "mouse_map"},              {"GOW3_MOUSE", "mouse"},
         {"GOW3_MOUSE_SENS", "mouse_sens"},            {"GOW3_MOUSE_INVERT", "mouse_invert"},
@@ -392,12 +443,8 @@ void Load() {
     }
     // Temporal upscalers include TAA-equivalent history and own AA: old configs that combined
     // them with FSR 1/TAA are normalized to the single Upscaling + Anti-aliasing model.
-    if (upscaler_configured && IsTemporalUpscaler(v.upscaler.load())) {
+    if (IsTemporalUpscaler(v.upscaler.load())) {
         v.fsr1 = false;
-    }
-    // AMD FSR 3 Frame Generation is 2x only, whatever order the file or environment set the keys.
-    if (v.frame_gen.load() == FrameGenFsr3) {
-        v.frame_gen_multiplier = 2;
     }
     v.startup_preset = v.preset;
     v.startup_upscaler = v.upscaler;
@@ -462,14 +509,17 @@ void ConfigureDlssSupport(bool available, const char* problem, bool dlss45) {
     }
 }
 
-void ApplyUpscaling(bool fsr1, int upscaler) {
+void ConfigureXessSupport(bool available, const char* problem) {
     auto& v = Get();
-    if (upscaler != UpscalerOff && upscaler != UpscalerTaa &&
-        !IsTemporalUpscaler(upscaler)) {
-        upscaler = UpscalerOff;
+    v.xess_supported = available;
+    static std::string kept;
+    kept = problem ? problem : "";
+    v.xess_problem = available || kept.empty() ? nullptr : kept.c_str();
+    if (v.upscaler == UpscalerXess && !available) {
+        std::printf("Upscaler: XeSS unavailable (%s); falling back to FSR 3.1\n",
+                    kept.empty() ? "libxess.dll missing or GPU/driver unsupported" : kept.c_str());
+        v.upscaler = UpscalerFsr3;
     }
-    v.upscaler = upscaler;
-    v.fsr1 = fsr1 && (upscaler == UpscalerOff || upscaler == UpscalerTaa);
 }
 
 bool Dlss45Active() {
@@ -479,10 +529,12 @@ bool Dlss45Active() {
 
 bool SharpenActive() {
     const auto& v = Get();
-    const int upscaler = v.upscaler.load();
-    // TAA, FSR 1 and Off have no AA sharpening (the menu/launcher disable it); the temporal
-    // upscalers do, except DLSS 4.5 whose model is already sharp.
-    return v.sharpen.load() && UpscalerSharpens(upscaler) && !Dlss45Active();
+    return v.sharpen.load() && UpscalerSharpens(v.upscaler.load()) && !Dlss45Active();
+}
+
+bool MovieDetectionActive() {
+    const auto& v = Get();
+    return v.movie_fsr1.load() || (v.hdr.load() && v.hdr_movie_autohdr.load());
 }
 
 float EffectiveSharpness() {
@@ -495,19 +547,6 @@ bool RcasActive() {
 
 int EffectiveRcasStrength() {
     return RcasActive() ? Get().rcas_strength.load() : 0;
-}
-
-void ConfigureXessSupport(bool available, const char* problem) {
-    auto& v = Get();
-    v.xess_supported = available;
-    static std::string kept;
-    kept = problem ? problem : "";
-    v.xess_problem = available || kept.empty() ? nullptr : kept.c_str();
-    if (v.upscaler == UpscalerXess && !available) {
-        std::printf("Upscaler: XeSS unavailable (%s); falling back to FSR 3.1\n",
-                    kept.empty() ? "libxess.dll missing or GPU/driver unsupported" : kept.c_str());
-        v.upscaler = UpscalerFsr3;
-    }
 }
 
 void ConfigureFrameGenSupport(bool available, const char* problem, int max_frames) {
@@ -547,7 +586,14 @@ void ConfigureFsr3FrameGenSupport(bool available, const char* problem) {
 
 bool FixedRenderSession() {
     const char* size = std::getenv("GOW3_RENDER_RES");
-    return size && size[0];
+    if (!size || !size[0]) {
+        return false;
+    }
+    // The HDR native-composite session keeps the guest at the output size and changes only
+    // host scene proxies at frame boundaries (GOW3_COMPOSITE_NATIVE=1), so its Quality preset
+    // is live like the SDR scene-proxy session.
+    const char* native = std::getenv("GOW3_COMPOSITE_NATIVE");
+    return !(native && native[0] == '1');
 }
 
 int RenderPreset() {
@@ -621,35 +667,41 @@ KeyValues Current() {
     Append(text,
                  "overlay_fps=%d\noverlay_frametime=%d\noverlay_upscaler=%d\noverlay_gpu=%d\n"
                  "overlay_cpu=%d\noverlay_ram=%d\noverlay_vram=%d\noverlay_frame_gen=%d\n"
-                 "overlay_latency=%d\noverlay_scale=%d\noverlay_corner=%d\n"
+                 "overlay_hdr=%d\noverlay_latency=%d\noverlay_scale=%d\noverlay_corner=%d\n"
                  "overlay_opacity=%d\noverlay_layout=%d\nmenu_tab=%d\n",
                  int(v.overlay_items >> 0 & 1), int(v.overlay_items >> 1 & 1), int(v.overlay_items >> 2 & 1),
                  int(v.overlay_items >> 3 & 1), int(v.overlay_items >> 4 & 1), int(v.overlay_items >> 5 & 1),
                  int(v.overlay_items >> 6 & 1), int(v.overlay_items >> 7 & 1), int(v.overlay_items >> 8 & 1),
-                 v.overlay_scale.load(), v.overlay_corner.load(),
+                 int(v.overlay_items >> 9 & 1), v.overlay_scale.load(), v.overlay_corner.load(),
                  v.overlay_opacity.load(), v.overlay_layout.load(), v.menu_tab.load());
     Append(text,
                  "display_mode=%s\nvsync=%d\nreflex=%d\nanti_lag=%d\nfps_limit=%d\nasync_shaders=%d\n"
-                 "fsr1=%d\nrcas=%d\nrcas_strength=%d\nframes_queued=%d\n"
+                 "fsr1=%d\nmovie_fsr1=%d\nrcas=%d\nrcas_strength=%d\n"
+                 "movie_rcas=%d\nmovie_rcas_strength=%d\nframes_queued=%d\n"
                  "deferred_readback=%d\nstale_readback=%d\n"
                  "restart_unconfirmed=%d\n",
                  Gow3Graphics::DisplayModeKeys[std::clamp(v.display_mode.load(), 0, 2)].data(),
                  int(v.vsync.load()), int(v.reflex.load()), int(v.anti_lag.load()),
                  v.fps_limit.load(), int(v.async_shaders.load()),
-                 int(v.fsr1.load()), int(v.rcas.load()), v.rcas_strength.load(), v.frames_queued.load(),
+                 int(v.fsr1.load()), int(v.movie_fsr1.load()), int(v.rcas.load()),
+                 v.rcas_strength.load(), int(v.movie_rcas.load()), v.movie_rcas_strength.load(),
+                 v.frames_queued.load(),
                  int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
-    Append(text, "hdr=%d\nhdr_peak_nits=%d\nhdr_game_nits=%d\nhdr_ui_nits=%d\n", int(v.hdr.load()),
-           v.hdr_peak_nits.load(), v.hdr_game_nits.load(), v.hdr_ui_nits.load());
-    Append(text, "frame_gen=%d\nframe_gen_multiplier=%d\n", int(v.frame_gen.load()),
-           v.frame_gen_multiplier.load());
+    Append(text, "hdr=%d\nhdr_peak_nits=%d\nhdr_game_nits=%d\nhdr_game_brightness=%d\n"
+                 "hdr_ui_nits=%d\nhdr_tone_mapper=%s\nhdr_movie_autohdr=%d\nhdr_movie_nits=%d\n",
+           int(v.hdr.load()), v.hdr_peak_nits.load(), v.hdr_game_nits.load(),
+           v.hdr_game_brightness.load(), v.hdr_ui_nits.load(),
+           HdrToneMapperName(v.hdr_tone_mapper.load()), int(v.hdr_movie_autohdr.load()),
+           v.hdr_movie_nits.load());
+    Append(text, "frame_gen=%d\nframe_gen_multiplier=%d\nxess_dll=%s\n", int(v.frame_gen.load()),
+           v.frame_gen_multiplier.load(), v.xess_dll.c_str());
     // Read by run.sh at start.
     Append(text, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");
     static const char* const shortcuts[] = {"lt_r3", "view_menu", "keyboard", "custom"};
     Append(text, "menu_shortcut=%s\n", shortcuts[std::clamp(v.menu_shortcut.load(), 0, 3)]);
     Append(text, "close_shortcut=%d\n", int(v.close_shortcut.load()));
-    Append(text, "xess_dll=%s\n", v.xess_dll.c_str());
     Append(text, "fade_distance=%d\nsun_shadow_distance=%d\nlight_shadow_distance=%d\n", v.fade_distance.load(),
            v.sun_shadow_distance.load(), v.light_shadow_distance.load());
     Append(text, "mouse=%d\nmouse_sens=%.2f\nmouse_invert=%d\nprompts=%s\nstick_speed=%.2f\n",
