@@ -26,6 +26,21 @@ How to play
    CONTROLS tab. Alt+Tab or Insert frees the mouse.
 
 Notes
+- Upscaler DLLs: the package ships the port's DLSS bridge (gow3_dlss.dll) but not NVIDIA's
+  vendor DLLs. When DLSS/DLAA is selected, the launcher checks the installed nvngx_dlss.dll
+  (and nvngx_dlssg.dll for DLSS Frame Generation where the runtime supports it); if they are
+  missing or out of date it shows a single warning in the footer with an Update/Download
+  button. The automatic startup check runs only for the DLL role(s) the selected upscaler
+  needs and checks only those components. Advanced -> Upscaler DLLs has one Check for DLL
+  updates button and one short status line; a manual check covers every DLL this launcher can
+  load (NVIDIA DLSS and Frame Generation), never the inactive XeSS entry. The DLLs come from
+  NVIDIA's official DLSS SDK files on GitHub, are size/SHA-256 verified when published, and
+  are replaced atomically with rollback. No download or online check is required to open the
+  launcher; it falls back to the built-in catalog, and failures are reported. Close the game
+  while updating. AMD FSR (FSR 1, FSR 3.1 and FSR 4) is compiled into the runtime and needs
+  no AMD DLLs. This build does not use NVIDIA Streamline (sl.*). The manifest also carries
+  Intel's official XeSS SDK libxess.dll entry for the separate XeSS runtime PR; this build's
+  launcher does not offer XeSS, so it never checks, downloads or warns about libxess.dll.
 - The first start of each game prepares files and compiles shaders: expect a slow first load
   and some stutter until the shader cache has filled.
 - Settings are kept per game. Saves and logs are kept in analysis\ next to the launcher.
@@ -64,8 +79,9 @@ Known issues
 Credits
 - Port, launcher and game fixes: BilalReloaded.
 - DLAA uses NVIDIA DLSS technology (DLSS SDK 310.9.16). NVIDIA, RTX and DLSS are trademarks
-  of NVIDIA Corporation.
-  NVIDIA's license for nvngx_dlss.dll: licenses\nvidia-dlss\LICENSE.txt.
+  of NVIDIA Corporation. nvngx_dlss.dll and nvngx_dlssg.dll are downloaded by the launcher
+  from NVIDIA's official DLSS SDK release, not bundled here; NVIDIA's license for them:
+  licenses\nvidia-dlss\LICENSE.txt.
 - AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4) by AMD; the FSR 4 model as built by
   Q2RTX from AMD's MIT-licensed source.
 - Uncharted's camera motion for anti-aliasing: after SuperMedo's Uncharted port.

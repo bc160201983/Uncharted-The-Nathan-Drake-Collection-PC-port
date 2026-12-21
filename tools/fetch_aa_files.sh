@@ -4,7 +4,9 @@
 #   - NVIDIA DLSS SDK v310.9.16 (github.com/NVIDIA/DLSS, NVIDIA's license: LICENSE.txt): headers,
 #     nvsdk_ngx_s.lib and nvngx_dlss.dll into downloads/dlss-sdk-<version>; with MSVC (Visual
 #     Studio 2022 or its Build Tools) builds gow3_pc/gpu/dlss_bridge -> gow3_dlss.dll and puts
-#     both DLLs in gow3_pc/out beside the runtime. About 63 MB.
+#     the bridge plus nvngx_dlss.dll in gow3_pc/out for local testing. The packaged launcher
+#     ships only gow3_dlss.dll: it downloads the vendor DLLs itself
+#     (launcher/vendor_dlls.json). About 63 MB.
 #   - FSR 4 v07 INT8 native model (AMD's MIT-licensed FidelityFX SDK source, built by Q2RTX:
 #     github.com/FireBurn/Q2RTX) into gow3_pc/fsr4_shaders, the 1080 and 2160 tiers. About 6 MB.
 # Usage: tools/fetch_aa_files.sh [dlss] [fsr4] (default both). Files already there are kept.
