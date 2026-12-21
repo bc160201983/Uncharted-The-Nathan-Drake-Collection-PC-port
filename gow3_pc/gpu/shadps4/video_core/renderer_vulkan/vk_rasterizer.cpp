@@ -150,6 +150,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
         hud_trace = env[0] == '1';
     }
     hud_wide = HudLayout::WideFromEnv();
+    hud_self_scale_vs = HudLayout::SelfScaleFromEnv();
     if (hud_aspect > 0.0f) {
         std::printf("HUD: drawn in the centred %.4f:1 area (over the frame after pixel shader "
                     "%08llx, after its copy %08llx)\n", hud_aspect,
@@ -2493,6 +2494,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     hud_anchor = HudLayout::Anchor::Centre;
     hud_vertical = HudLayout::Vertical::Full;
     hud_split = false;
+    hud_self = false;
+    hud_self_s = 1.0f;
     HudLayout::Extent hud_extent;
     bool hud_extent_valid = false;
     std::string hud_detail;
@@ -2510,16 +2513,50 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             upscaler->BlockFrameGenerationForUi3D();
         }
         HudLayout::Placement placement = HudLayout::Centred();
+        // Only the in-game HUD is split in wide mode; menus stay in the 16:9 area.
+        const bool splittable = !geometry && hud_wide && hud_tracker.last_over_frame;
+        std::vector<std::pair<float, float>> intervals;
+        const u32 vs_hash = u32(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash);
         if (!geometry) {
             hud_extent_valid = HudExtent(pipeline, is_indexed, index_offset, hud_extent,
-                                         hud_trace ? &hud_detail : nullptr);
+                                         hud_trace ? &hud_detail : nullptr,
+                                         splittable ? &intervals : nullptr);
             placement = HudLayout::Classify(hud_extent, false);
+            // A draw of GOW3_HUD_SELF_SCALE_VS is not placed: it scales itself about its
+            // centre, as the game widened it for the screen's aspect.
+            hud_self = hud_extent_valid &&
+                       std::find(hud_self_scale_vs.begin(), hud_self_scale_vs.end(), vs_hash) !=
+                           hud_self_scale_vs.end();
+            if (hud_self) {
+                placement.anchor = HudLayout::Anchor::Full;
+            }
         }
         hud_anchor = placement.anchor;
         hud_vertical = placement.vertical;
-        // Only the in-game HUD is split by thirds in wide mode; menus stay in the 16:9 area.
-        hud_split = !geometry && hud_wide && hud_tracker.last_over_frame &&
-                    hud_anchor != HudLayout::Anchor::Full;
+        // A reticle is several draws in a row; all of them scale about the centre of the run's
+        // whole extent in the previous frame (its own extent when there was no previous run).
+        if (hud_self) {
+            if (hud_tracker.frames != hud_runs_frame) {
+                hud_runs_frame = hud_tracker.frames;
+                hud_runs.BeginFrame();
+            }
+            float lo = hud_extent.min_x, hi = hud_extent.max_x;
+            HudLayout::ExtentToNdc(lo, hi);
+            hud_self_centre = hud_runs.Draw(lo, hi, &hud_self_run);
+        } else {
+            hud_runs.EndRun();
+        }
+        hud_split = splittable && hud_anchor != HudLayout::Anchor::Full;
+        hud_cut_left = -1.0f / 3.0f;
+        hud_cut_right = 1.0f / 3.0f;
+        if (hud_split) {
+            // Cut between the draw's elements, not at fixed thirds (text and prompts batched
+            // with other elements would be sliced).
+            HudLayout::NormaliseIntervals(intervals);
+            std::tie(hud_cut_left, hud_cut_right) = HudLayout::SplitPoints(std::move(intervals));
+        }
+    } else {
+        hud_runs.EndRun(); // any other draw ends a reticle's run
     }
     // gow3 21 Oct 2026 diagnostics (U3 museum red carpet), GOW3_MESH_DUMP=<index buffer hex>:
     // for draws of that mesh, the vertex shader's user data and the 16 dwords behind each
@@ -2714,6 +2751,11 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                         hud_extent_valid ? "" : "(unknown)", hud_extent.min_y, hud_extent.max_y,
                         kNames[u32(hud_anchor)], kVerticalNames[u32(hud_vertical)], hud_k, hud_k_y,
                         hud_split ? " (split)" : "");
+            if (hud_self) {
+                std::printf("HUD draw: vs %08x -> self scale x%.3f about %.3f (run %d)\n",
+                            u32(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash), hud_self_s,
+                            hud_self_centre, hud_self_run);
+            }
             const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
             const auto& fetch = pipeline->GetFetchShader();
             std::string text = fmt::format("HUD attribs: vs {:08x} ps {:08x}", u32(vs.pgm_hash),
@@ -2904,7 +2946,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     }
     auto base_push_data = push_data;
     const bool hud_clip = hud_draw && regs.IsClipDisabled() &&
-                          (hud_k < 1.0f || hud_k_y < 1.0f);
+                          (hud_k < 1.0f || hud_k_y < 1.0f || hud_self_s < 1.0f);
     if (hud_clip) {
         ApplyHudPushData(push_data, hud_split ? HudLayout::Anchor::Left : hud_anchor);
     }
@@ -3166,6 +3208,9 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         hud_anchor = HudLayout::Anchor::Full;
         hud_vertical = HudLayout::Vertical::Full;
         hud_split = false;
+        hud_self = false;
+        hud_self_s = 1.0f;
+        hud_runs.EndRun(); // an indirect draw is not a reticle piece
     }
     PrepareRenderState(pipeline);
     if (upscaler->Enabled() && std::popcount(pipeline->GetGraphicsKey().mrt_mask) == 1) {
@@ -6818,7 +6863,8 @@ void Rasterizer::NoteHudDraw(u64 ps_hash, bool indexed) {
 }
 
 bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset,
-                           HudLayout::Extent& extent, std::string* detail) const {
+                           HudLayout::Extent& extent, std::string* detail,
+                           std::vector<std::pair<float, float>>* intervals) const {
     using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
     const auto& regs = Regs();
     const auto& fetch = pipeline->GetFetchShader();
@@ -6925,10 +6971,16 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
             }
         }
     }
+    // The x of each vertex in draw order (NaN: unreadable or a primitive restart), for the
+    // primitives' intervals.
+    std::vector<float> xs;
     const auto take = [&](u64 vertex) {
         const VAddr address = buffer.base_address + vertex * stride;
         const u32 component = half ? sizeof(u16) : sizeof(float);
         if (!readable(address, 2 * component)) {
+            if (intervals) {
+                xs.push_back(std::nanf(""));
+            }
             return;
         }
         float x, y;
@@ -6941,6 +6993,9 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
         } else {
             std::memcpy(&x, reinterpret_cast<const void*>(address), sizeof(x));
             std::memcpy(&y, reinterpret_cast<const void*>(address + 4), sizeof(y));
+        }
+        if (intervals) {
+            xs.push_back(std::isfinite(x) && std::isfinite(y) ? x : std::nanf(""));
         }
         if (std::isfinite(x) && std::isfinite(y)) {
             extent.min_x = std::min(extent.min_x, x);
@@ -6969,11 +7024,25 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
             }
             if (index != restart) {
                 take(u64(index) + vertex_offset);
+            } else if (intervals) {
+                xs.push_back(std::nanf(""));
             }
         }
     } else {
         for (u32 i = 0; i < count; ++i) {
             take(u64(vertex_offset) + i);
+        }
+    }
+    if (intervals && any) {
+        using Primitive = AmdGpu::PrimitiveType;
+        // Only topologies whose primitives group as consecutive runs of 3 (triangle list, strip)
+        // or 4 (quad list) vertices are cut between elements; anything else uses the thirds.
+        if (regs.primitive_type == Primitive::TriangleList) {
+            *intervals = HudLayout::PrimitiveIntervals(xs, 3);
+        } else if (regs.primitive_type == Primitive::QuadList) {
+            *intervals = HudLayout::PrimitiveIntervals(xs, 4);
+        } else if (regs.primitive_type == Primitive::TriangleStrip) {
+            *intervals = HudLayout::PrimitiveIntervals(xs, 0);
         }
     }
     extent.valid = any;
@@ -6983,6 +7052,7 @@ bool Rasterizer::HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u3
 void Rasterizer::NoteHudTarget(const RenderState& state) {
     hud_k = 1.0f;
     hud_k_y = 1.0f;
+    hud_self_s = 1.0f;
     if (!hud_draw) {
         return;
     }
@@ -6991,6 +7061,14 @@ void Rasterizer::NoteHudTarget(const RenderState& state) {
                                         output[1], hud_anchor, hud_vertical);
     hud_k = factors.x;
     hud_k_y = factors.y;
+    if (hud_self) {
+        // The same squeeze regular HUD draws get (from the output aspect when upscaling),
+        // applied twice about the draw's own centre.
+        const auto target =
+            HudLayout::OutputAspectTarget(state.width, state.height, output[0], output[1]);
+        hud_self_s = HudLayout::SelfScale(
+            HudLayout::Factor(hud_aspect, target.width, target.height));
+    }
     hud_width = state.width;
     hud_height = state.height;
     // Wide mode's three passes only matter when the horizontal squeeze is active.
@@ -7010,6 +7088,13 @@ void Rasterizer::ApplyHudPushData(Shader::PushData& push_data, HudLayout::Anchor
         const float by = HudLayout::PlaceY(0.0f, float(hud_height), hud_k_y, hud_vertical);
         push_data.yscale = hud_k_y * push_data.yscale;
         push_data.yoffset = hud_k_y * push_data.yoffset + by;
+    }
+    if (hud_self_s < 1.0f) {
+        // The clip-disabled counterpart of SelfScaleViewport: window_x' = s * window_x +
+        // xc * (1 - s), where xc is the draw's centre in target pixels.
+        const float xc = float(hud_width) * (hud_self_centre + 1.0f) * 0.5f;
+        push_data.xscale = hud_self_s * push_data.xscale;
+        push_data.xoffset = hud_self_s * push_data.xoffset + xc * (1.0f - hud_self_s);
     }
 }
 
@@ -8117,6 +8202,12 @@ void Rasterizer::UpdateViewportScissorState() const {
                 viewport.y = y0;
                 viewport.height = y1 - y0;
             }
+            if (hud_self_s < 1.0f) {
+                const auto span = HudLayout::SelfScaleViewport(viewport.x, viewport.width,
+                                                               hud_self_centre, hud_self_s);
+                viewport.x = span.x;
+                viewport.width = span.width;
+            }
         }
 
         // gow3 diagnostic ("clear far" in GOW3_DMA_TRIGGER): Uncharted's shadow map clear quad
@@ -8158,7 +8249,8 @@ void Rasterizer::UpdateViewportScissorState() const {
             const s32 game_x0 = s.offset.x, game_x1 = s.offset.x + s32(s.extent.width);
             const auto columns =
                 hud_split ? HudLayout::PassColumns(hud_anchor, game_x0, game_x1, hud_width,
-                                                   hud_height, hud_k, hud_wide_aspect)
+                                                   hud_height, hud_k, hud_wide_aspect,
+                                                   hud_cut_left, hud_cut_right)
                           : HudLayout::Scissor(game_x0, game_x1, hud_width, hud_height, hud_k,
                                                hud_anchor, hud_wide_aspect);
             s.offset.x = columns.x0;

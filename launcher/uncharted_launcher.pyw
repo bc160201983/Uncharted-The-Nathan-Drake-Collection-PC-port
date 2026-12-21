@@ -299,7 +299,8 @@ GAME_SETTING_DEFAULTS = {"preset": "medium", "resolution": "1920x1080", "aspect"
                          "mouse_invert": False, "prompts": "auto", "mouse_aim_sens": "1.0",
                          "mouse_vertical": "1.0", "mouse_invert_x": False, "vibration": True,
                          "gyro": False, "gyro_sens": "1.0", "gyro_vertical": "1.0", "gyro_invert": False,
-                         "gyro_deadzone": "0.035", "gyro_smoothing": "0.2"}
+                         "gyro_deadzone": "0.035", "gyro_smoothing": "0.2",
+                         "hud": "16:9", "hud_wide_aspect": "screen"}
 
 # Keyboard and mouse controls (runtime_pad.c): action -> up to two bindings, "key:<SDL key name>"
 # or "mouse:<left|middle|right|x1|x2|wheel_up|wheel_down>". Stick directions take keys only.
@@ -870,10 +871,13 @@ RESOLUTIONS = [("960x540", "540p"), ("1280x720", "720p"), ("1600x900", "900p"), 
 # show more at the top and bottom.
 ASPECTS = [("16:10", "16:10"), ("16:9", "16:9"), ("21:9", "21:9"), ("32:9", "32:9")]
 # 16:10 (tools/probe_uncharted.py hud_layout): all three games fit their HUD and menus into the
-# centred 16:9 area. Uncharted 2 at 21:9 / 32:9: the centred 16:9 area, with the side elements at
-# the screen edges (Wide), or the game's own stretch.
+# centred 16:9 area (Wide is the same as 16:9 there; Stretched keeps the game's own stretch).
+# Uncharted 2 and 3 at 21:9 / 32:9: the centred 16:9 area, with the side elements at the screen
+# edges (Wide), or the game's own stretch.
 HUD_WIDE_AREAS = [("screen", "Screen edges"), ("21:9", "21:9"), ("32:9", "32:9")]
 HUD_MODES = [("16:9", "16:9"), ("wide", "Wide"), ("stretch", "Stretched")]
+# The games with HUD options, per game (all three at 16:10; Uncharted 2 and 3 also ultrawide).
+HUD_LAYOUT_GAMES = {"u1": "Drake's Fortune", "u2": "Uncharted 2", "u3": "Uncharted 3"}
 ASPECT_WIDTHS = {"16:10": 16 / 10, "16:9": 16 / 9, "21:9": 64 / 27, "32:9": 32 / 9}
 # Upscaling: the resolution chosen is the output; the game draws at it divided by the quality's
 # scale and the upscaler brings each frame up to it before the HUD is drawn. The Upscaling picker
@@ -942,6 +946,15 @@ def game_launch_sizes(settings, upscaling, hdr_on=False):
     if hdr_on:
         return render, upscaled
     return render, upscaled or output
+
+
+def hud_launch_settings(config, key):
+    """The game's HUD placement (UNCHARTED_HUD, UNCHARTED_HUD_WIDE_ASPECT). Before games had
+    their own, a single value for every game (the old global config keys, still read by
+    tools/probe_uncharted.py): it starts each game that has no value of its own."""
+    settings = config.get("games", {}).get(key, {})
+    return (str(settings.get("hud", config.get("hud", "16:9"))),
+            str(settings.get("hud_wide_aspect", config.get("hud_wide_aspect", "screen"))))
 
 
 def aspect_resolution(resolution, aspect):
@@ -1306,6 +1319,10 @@ def read_config():
             entry["resolution"] = "1920x1080"
         if entry.get("aspect") not in ASPECT_WIDTHS:
             entry["aspect"] = "16:9"
+        if entry.get("hud") not in {value for value, _ in HUD_MODES}:
+            entry["hud"] = "16:9"
+        if entry.get("hud_wide_aspect") not in {value for value, _ in HUD_WIDE_AREAS}:
+            entry["hud_wide_aspect"] = "screen"
     # Version 4: the presets draw at 720p / 1080p / 1440p / 4K (all were 1080p before).
     if config.get("version", 1) < 4:
         for game, entry in games.items():
@@ -1968,6 +1985,7 @@ class Launcher:
             self.refresh_pad_slots()
         if hasattr(self, "binding_slots"):
             self.refresh_bindings()
+        self.refresh_hud_rows()
         self.sync_sharpening()
         if hasattr(self, "refresh_latency_row"):
             self.refresh_latency_row()
@@ -2301,26 +2319,28 @@ class Launcher:
             "1280x800) fills the screen and shows more at the top and bottom.", aspect)
 
         def hud(parent):
-            return Segmented(parent, HUD_MODES, self.config.get("hud", "16:9"),
-                             lambda value: self.change_config("hud", value), self.f_small)
+            return Segmented(parent, HUD_MODES, self.hud_setting("hud"),
+                             lambda value: self.change_game_setting("hud", value), self.f_small)
         self.widgets["hud"] = self.row(
-            page, "HUD (16:10 all games, Uncharted 2 ultrawide)",
+            page, "HUD",
             "At 16:10 all three games fit their 16:9 HUD, menus and title screens into the centred "
-            "16:9 area automatically (Wide and Stretched have no effect there). Uncharted 2 at 21:9 "
-            "and 32:9: 16:9 keeps the HUD and menus in the middle 16:9 of the screen; Wide moves the "
-            "corner elements (ammo, prompts at the sides) out to the screen edges, the rest stays in "
-            "the middle (experimental); Stretched is the game's own, stretched to the sides.",
+            "16:9 area automatically; Wide does the same there, while Stretched keeps the game's own "
+            "vertical stretch. Uncharted 2 and 3 at 21:9 and 32:9: 16:9 keeps the HUD and menus in "
+            "the middle 16:9 of the screen; Wide moves the corner elements (ammo, prompts at the "
+            "sides) out to the screen edges, the rest stays in the middle (experimental); Stretched "
+            "is the game's own, stretched to the sides.",
             hud)
 
         def hud_wide(parent):
-            return Segmented(parent, HUD_WIDE_AREAS, self.config.get("hud_wide_aspect", "screen"),
-                             lambda value: self.change_config("hud_wide_aspect", value),
+            return Segmented(parent, HUD_WIDE_AREAS, self.hud_setting("hud_wide_aspect"),
+                             lambda value: self.change_game_setting("hud_wide_aspect", value),
                              self.f_small)
         self.widgets["hud_wide_aspect"] = self.row(
             page, "Wide HUD edges",
             "With HUD Wide: where the side elements go \u2014 the screen's edges, or the edges of a "
             "21:9 area (closer in on a 32:9 screen).",
             hud_wide)
+        self.refresh_hud_rows()
 
         def resolution(parent):
             return Segmented(parent, resolution_options(self.game_settings().get("aspect", "16:9")),
@@ -4084,6 +4104,25 @@ class Launcher:
         self.save_ini({"preset": preset})
         self.refresh_render_size()
 
+    def hud_setting(self, key):
+        """The selected game's HUD option; before it had its own, the one setting for every game."""
+        default = {"hud": "16:9", "hud_wide_aspect": "screen"}[key]
+        return self.game_settings().get(key, self.config.get(key, default))
+
+    def refresh_hud_rows(self):
+        """The HUD rows show the selected game's settings."""
+        hud, wide = self.widgets.get("hud"), self.widgets.get("hud_wide_aspect")
+        if not isinstance(hud, Segmented) or not isinstance(wide, Segmented):
+            return
+        name = HUD_LAYOUT_GAMES.get(self.config.get("game"))
+        if name:
+            hud.title_label.config(text=f"HUD ({name})")
+            hud.set(self.hud_setting("hud"))
+            wide.set(self.hud_setting("hud_wide_aspect"))
+        else:
+            hud.master.pack_forget()
+            wide.master.pack_forget()
+
     def change_game_setting(self, key, value):
         self.game_settings()[key] = value
         if key in ("mouse", "mouse_sens", "mouse_invert", "prompts", "mouse_aim_sens", "mouse_vertical",
@@ -4178,8 +4217,11 @@ class Launcher:
         env["GOW3_MOVIE_STRETCH"] = "1" if self.config.get("movie_stretch", False) else "0"
         env["UNCHARTED_UNLOCK"] = "1" if self.config.get("unlock", False) else "0"
         env["UNCHARTED_UNLOCK_REWARDS"] = "1" if self.config.get("unlock_rewards", False) else "0"
-        env["UNCHARTED_HUD"] = str(self.config.get("hud", "16:9"))
-        env["UNCHARTED_HUD_WIDE_ASPECT"] = str(self.config.get("hud_wide_aspect", "screen"))
+        # The launching game's HUD placement; the per-game values below keep each game's own
+        # setting when the Collection menu switches games.
+        hud, wide_area = hud_launch_settings(self.config, game["key"])
+        env["UNCHARTED_HUD"] = hud
+        env["UNCHARTED_HUD_WIDE_ASPECT"] = wide_area
         if self.chosen_update():
             env["UNCHARTED_UPDATE"] = str(self.chosen_update())  # tools/probe_uncharted.py find_update
         env["UNCHARTED_CHEATS"] = ",".join(name for name, *_ in CHEATS if self.config.get("cheat_" + name, False))
@@ -4205,6 +4247,9 @@ class Launcher:
                 env.pop(f"UNCHARTED_OUTPUT_RES_{key.upper()}", None)
             env[f"UNCHARTED_MULTITHREADED_{key.upper()}"] = "1" if settings["multithreaded"] else "0"
             env[f"UNCHARTED_SAVE_PROFILE_{key.upper()}"] = str(settings.get("save_profile", "1"))
+            hud, wide_area = hud_launch_settings(self.config, key)
+            env[f"UNCHARTED_HUD_{key.upper()}"] = hud
+            env[f"UNCHARTED_HUD_WIDE_ASPECT_{key.upper()}"] = wide_area
             # Controls: in each game's settings file (save_controls), where its menu changes them.
         python = Path(sys.executable)
         if python.name.lower() == "pythonw.exe" and python.with_name("python.exe").exists():

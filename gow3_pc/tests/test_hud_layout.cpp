@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include "gpu/shadps4/video_core/renderer_vulkan/hud_layout.h"
 #include "test_environment.h"
 
@@ -155,6 +156,13 @@ int main() {
     assert(x_anchor(unit, Anchor::Full) && y_mode(unit, Vertical::Full));
     const auto half = Classify(E(true, -1, 1, 0, 1), false);
     assert(x_anchor(half, Anchor::Full) && y_mode(half, Vertical::Min));
+    // A unit-space [0, 1] x span with a partial y extent (a fade) keeps the full width too. The
+    // same normalized x range in UI space (x 640..1280) is the right half of the layout, not a
+    // unit-space quad.
+    const auto unit_fade = Classify(E(true, 0, 1, 0, 0.5f), false);
+    assert(x_anchor(unit_fade, Anchor::Full));
+    const auto ui_right_half = Classify(E(true, 640, 1280, 100, 200), true);
+    assert(x_anchor(ui_right_half, Anchor::Right));
     // Unknown/invalid extent keeps the whole target (so a full-screen draw never uncovers edges).
     for (const auto& p : {Classify(E(false, 0, 0, 0, 0), true),
                           Classify(E(true, 1, -1, 0, 0), false),
@@ -244,6 +252,132 @@ int main() {
         assert(u[0].columns.x0 == 0 && u[2].columns.x1 == 3440);
         assert(u[0].columns.x1 <= u[1].columns.x0 + 1 && u[1].columns.x1 <= u[2].columns.x0 + 1);
         assert(near(float(u[1].columns.x0 + u[1].columns.x1), 3440.0f, 2.0f)); // centred
+    }
+    // Primitive x intervals for cutting wide mode between elements. Triangle lists and quad lists
+    // group consecutive vertices; a triangle strip advances one vertex per triangle; an unreadable
+    // position or a primitive restart ends the run and is never grouped with its neighbours.
+    {
+        const auto list = PrimitiveIntervals({0, 2, 4, 10, 12, 14}, 3);
+        assert(list.size() == 2 && near(list[0].first, 0) && near(list[0].second, 4) &&
+               near(list[1].first, 10) && near(list[1].second, 14));
+        const auto quad = PrimitiveIntervals({10, 11, 12, 13, 0, 1, 2, 3}, 4);
+        assert(quad.size() == 2 && near(quad[0].first, 10) && near(quad[0].second, 13) &&
+               near(quad[1].first, 0) && near(quad[1].second, 3));
+        const auto strip = PrimitiveIntervals({0, 2, 4, 6}, 0);
+        assert(strip.size() == 2 && near(strip[0].first, 0) && near(strip[0].second, 4) &&
+               near(strip[1].first, 2) && near(strip[1].second, 6));
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const auto restarted = PrimitiveIntervals({0, 2, 4, nan, 10, 12, 14}, 3);
+        assert(restarted.size() == 2 && near(restarted[0].first, 0) &&
+               near(restarted[0].second, 4) && near(restarted[1].first, 10) &&
+               near(restarted[1].second, 14));
+        const auto restarted_strip = PrimitiveIntervals({0, 2, 4, 6, nan, 20, 22, 24}, 0);
+        assert(restarted_strip.size() == 3 && near(restarted_strip[2].first, 20) &&
+               near(restarted_strip[2].second, 24));
+        assert(PrimitiveIntervals({0, 1}, 3).empty());
+        assert(PrimitiveIntervals({nan, nan}, 3).empty());
+    }
+    // Intervals in UI space (x 0..1280) are mapped to NDC, as Classify does for its extent.
+    {
+        std::vector<std::pair<float, float>> ui{{0, 640}, {960, 1280}};
+        NormaliseIntervals(ui);
+        assert(near(ui[0].first, -1) && near(ui[0].second, 0) && near(ui[1].first, 0.5f) &&
+               near(ui[1].second, 1));
+        std::vector<std::pair<float, float>> ndc{{-0.9f, -0.7f}};
+        NormaliseIntervals(ndc);
+        assert(near(ndc[0].first, -0.9f) && near(ndc[0].second, -0.7f));
+    }
+    // Wide-mode cuts fall in the gaps between a draw's elements; only elements on one side move
+    // the whole draw to that side (the other passes become empty).
+    {
+        const auto thirds = SplitPoints({});
+        assert(near(thirds.first, -1.0f / 3.0f) && near(thirds.second, 1.0f / 3.0f));
+        const auto all_three = SplitPoints({{-0.9f, -0.7f}, {-0.1f, 0.1f}, {0.7f, 0.9f}});
+        assert(near(all_three.first, -0.4f) && near(all_three.second, 0.4f));
+        const auto sides = SplitPoints({{0.6f, 0.9f}, {-0.9f, -0.7f}});
+        assert(near(sides.first, -0.05f) && near(sides.second, -0.05f)); // nothing in the middle
+        const auto left_only = SplitPoints({{-0.9f, -0.7f}});
+        assert(near(left_only.first, 1.0f) && near(left_only.second, 1.0f));
+        const auto right_only = SplitPoints({{0.7f, 0.9f}});
+        assert(near(right_only.first, -1.0f) && near(right_only.second, -1.0f));
+        const auto centre_only = SplitPoints({{-0.1f, 0.1f}});
+        assert(near(centre_only.first, -1.0f) && near(centre_only.second, 1.0f));
+        const auto left_centre = SplitPoints({{-0.9f, -0.7f}, {-0.2f, 0.2f}});
+        assert(near(left_centre.first, -0.45f) && near(left_centre.second, 1.0f));
+        // Gaps under 0.04 are letters/words of one element and do not become a cut.
+        const auto word = SplitPoints({{-0.9f, -0.88f}, {-0.86f, -0.84f}, {-0.82f, -0.80f}});
+        assert(near(word.first, 1.0f) && near(word.second, 1.0f));
+        // The cuts are passed to the passes as layout x: at 32:9 with cuts -0.4 and +0.4 the left
+        // pass ends at 0.3 * 5120 * 0.5 = 768, the middle spans 2048..3072 and the right starts at
+        // 5120 - 768 = 4352.
+        const auto p = Split(0, 5120, 5120, 1440, 0.5f, 0.0f, -0.4f, 0.4f);
+        assert(p[0].columns.x0 == 0 && near(float(p[0].columns.x1), 768.0f, 1.0f));
+        assert(near(float(p[1].columns.x0), 2048.0f, 1.0f) &&
+               near(float(p[1].columns.x1), 3072.0f, 1.0f));
+        assert(near(float(p[2].columns.x0), 4352.0f, 1.0f) && p[2].columns.x1 == 5120);
+        // A draw whose elements are all on the left is placed once, at the left edge.
+        const auto left = Split(0, 5120, 5120, 1440, 0.5f, 0.0f, 1.0f, 1.0f);
+        assert(left[0].columns.x0 == 0 && near(float(left[0].columns.x1), 2560.0f, 1.0f));
+        assert(left[1].columns.x1 == left[1].columns.x0 &&
+               left[2].columns.x1 == left[2].columns.x0);
+    }
+    // Self-scaling HUD draws (Uncharted 3's aiming reticle and pickup rings): the squeeze k is
+    // applied twice about the draw's own centre, which stays where it was on screen.
+    {
+        assert(SelfScale(1.0f) == 1.0f && SelfScale(1.2f) == 1.0f);
+        assert(near(SelfScale(0.75f), 0.5625f) && near(SelfScale(0.5f), 0.25f));
+        // The squeeze comes from the output aspect when upscaling, as for regular HUD draws:
+        // 1280x720 rendered and upscaled to 2560x1080 is a 21:9 output (0.75, squared 0.5625).
+        const auto self_out = OutputAspectTarget(1280, 720, 2560, 1080);
+        assert(near(SelfScale(Factor(hud, self_out.width, self_out.height)), 0.5625f));
+        // 16:10 does not squeeze horizontally (no self-scale); the vertical HUD fit still
+        // applies to the draw, as for any other HUD element.
+        assert(SelfScale(Factor(hud, 1280, 800)) == 1.0f);
+        const auto self_1610 = Fit(hud, 1280, 720, 1280, 800, Anchor::Full, Vertical::Centre);
+        assert(self_1610.x == 1.0f && near(self_1610.y, 0.9f));
+        assert(near(ExtentCentre(-0.2f, 0.2f), 0.0f));
+        assert(near(ExtentCentre(0.2f, 0.6f), 0.4f));
+        assert(near(ExtentCentre(60, 380), (60.0f / 640.0f - 1.0f + 380.0f / 640.0f - 1.0f) / 2));
+        const auto span = SelfScaleViewport(0.0f, 5120.0f, 0.5f, 0.25f);
+        assert(near(span.width, 1280.0f) && near(span.x, 2880.0f));
+        // The centre in NDC stays at the same target x.
+        assert(near(span.x + span.width * (0.5f + 1.0f) * 0.5f,
+                    0.0f + 5120.0f * (0.5f + 1.0f) * 0.5f));
+        SetTestEnv("GOW3_HUD_SELF_SCALE_VS", "ce096b7c");
+        const auto self = SelfScaleFromEnv();
+        assert(self.size() == 1 && self[0] == 0xce096b7cu);
+        SetTestEnv("GOW3_HUD_SELF_SCALE_VS", "ce096b7c,1234abcd");
+        const auto listed = SelfScaleFromEnv();
+        assert(listed.size() == 2 && listed[0] == 0xce096b7cu && listed[1] == 0x1234abcdu);
+        SetTestEnv("GOW3_HUD_SELF_SCALE_VS", nullptr);
+        assert(SelfScaleFromEnv().empty());
+    }
+    // Reticle pieces drawn in a row form a run and all scale about the run's whole extent in the
+    // previous frame; a gap or another multi-piece shape starts the next run, and in the first
+    // frame (no previous extent) every piece uses its own centre.
+    {
+        SelfScaleRuns runs;
+        int run = -1;
+        assert(near(runs.Draw(-0.9f, -0.7f, &run), -0.8f) && run == 0);
+        assert(near(runs.Draw(0.7f, 0.9f, &run), 0.8f) && run == 0);
+        runs.EndRun();
+        assert(near(runs.Draw(-0.2f, -0.1f, &run), -0.15f) && run == 1);
+        runs.EndRun();
+        runs.BeginFrame();
+        assert(near(runs.Draw(-0.9f, -0.7f, &run), 0.0f) && run == 0);
+        assert(near(runs.Draw(0.7f, 0.9f, &run), 0.0f) && run == 0);
+        runs.EndRun();
+        assert(near(runs.Draw(-0.2f, -0.1f, &run), -0.15f) && run == 1);
+        runs.EndRun();
+        runs.BeginFrame();
+        // A run still uses the previous frame's whole extent even as its pieces change.
+        assert(near(runs.Draw(-0.9f, -0.5f, &run), 0.0f) && run == 0);
+        runs.EndRun();
+        runs.BeginFrame();
+        assert(near(runs.Draw(-0.9f, -0.5f, &run), -0.7f) && run == 0);
+        runs.EndRun();
+        runs.BeginFrame();
+        assert(near(runs.Draw(-0.9f, -0.5f, &run), -0.7f) && run == 0);
     }
     std::puts("HUD layout: PASS (factor, viewport, scissor, settings, HUD draws, anchors, vertical, output aspect)");
 }

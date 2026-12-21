@@ -831,8 +831,8 @@ def hor_plus_patches(executable):
             if not any(text in patch[0] for text in skip)]
 
 
-# HUD layout (all three games at 16:10; Uncharted 2 also ultrawide; launcher -> Display -> HUD;
-# UNCHARTED_HUD = 16:9 | wide | stretch). The HUD and menus are laid out in a 1280x720 UI space
+# HUD layout (all three games at 16:10; Uncharted 2 and 3 also ultrawide; launcher -> Display ->
+# HUD; UNCHARTED_HUD = 16:9 | wide | stretch). The HUD and menus are laid out in a 1280x720 UI space
 # that the game maps to the whole screen, so past 16:9 they were stretched to the sides and below
 # 16:9 vertically. The runtime places each UI draw by its own horizontal and vertical extent
 # (gpu/.../hud_layout.h; GOW3_HUD_ASPECT, GOW3_HUD_MODE): across the whole width it keeps the full
@@ -842,30 +842,58 @@ def hor_plus_patches(executable):
 # wholly in that third. In game the HUD, subtitles and prompts are drawn over the finished frame
 # (after the tonemap draw 484cdbf5, indexed draws into its target); menus into the display buffer
 # after the frame copy (749bbec9). No game code is patched for it.
-def hud_mode():
+def hud_env_value(name, executable=None, default=""):
+    """The started game's UNCHARTED_<name>_U1/U2/U3 value when the launcher set one, else the
+    plain UNCHARTED_<name> (a probe run directly, or an older launcher)."""
+    if executable in GAME_KEYS:
+        value = os.environ.get(f"{name}_{GAME_KEYS[executable].upper()}")
+        if value is not None:
+            return value
+    return os.environ.get(name, default)
+
+
+def hud_mode(executable=None):
     """UNCHARTED_HUD: 16:9 (the default), wide or stretch (the game's own, stretched)."""
-    mode = os.environ.get("UNCHARTED_HUD", "16:9").strip().lower()
+    mode = hud_env_value("UNCHARTED_HUD", executable, "16:9").strip().lower()
     return mode if mode in ("16:9", "wide", "stretch") else "16:9"
 
 
-def hud_wide_aspect():
+def hud_wide_aspect(executable=None):
     """UNCHARTED_HUD_WIDE_ASPECT: screen (the default), 21:9 or 32:9: the area the side elements of
     the wide HUD fill."""
-    value = os.environ.get("UNCHARTED_HUD_WIDE_ASPECT", "screen").strip().lower()
+    value = hud_env_value("UNCHARTED_HUD_WIDE_ASPECT", executable, "screen").strip().lower()
     return value if value in ("21:9", "32:9") else None
 
 
+# The shaders the HUD placement keys on, per game: the tonemap pixel shader finishing the frame
+# (the in-game HUD is drawn after it) and the frame-copy pixel shader. All three games share them
+# (the upscaling and HDR paths already use the same hashes for Uncharted 3).
+HUD_LAYOUT_SHADERS = {
+    "eboot.bin": ("484cdbf5", "749bbec9"),
+    "big2-ps4_Shipping.elf": ("484cdbf5", "749bbec9"),
+    "big3-ps4_Shipping.elf": ("484cdbf5", "749bbec9"),
+}
+# Games whose HUD and menus the port places past 16:9 (Drake's Fortune: the 16:10 fitting only).
+HUD_ULTRAWIDE_GAMES = {"big2-ps4_Shipping.elf", "big3-ps4_Shipping.elf"}
+# Vertex shaders of HUD-pass draws that are not placed but scaled about their own centre
+# (GOW3_HUD_SELF_SCALE_VS): Uncharted 3's aiming reticle and pickup rings (ce096b7c) hold final
+# NDC positions that the game widens by the screen's aspect itself, on top of the HUD layer's
+# stretch.
+HUD_SELF_SCALE_VS = {"big3-ps4_Shipping.elf": "ce096b7c"}
+
+
 def hud_layout(executable, width, height):
-    """The UI mode the runtime applies at this render size, or None (16:9, stretch, or ultrawide
-    outside Uncharted 2, which the launcher HUD setting covers). At 16:10 all three games fit
-    their 16:9 UI into the centred 16:9 area instead of stretching it vertically; wide has no
-    horizontal squeeze to split there, so it becomes 16:9."""
-    mode = hud_mode()
+    """The HUD mode the runtime applies at this render size, or None (16:9 or narrower, stretch,
+    or ultrawide outside Uncharted 2 and 3, which the launcher HUD setting covers). At 16:10 all
+    three games fit their 16:9 UI into the centred 16:9 area instead of stretching it vertically;
+    wide has no horizontal squeeze to split there, so it becomes 16:9, while stretch keeps the
+    game's own stretch."""
+    mode = hud_mode(executable)
     aspect = width / height
     if mode == "stretch" or abs(aspect - 16 / 9) <= 0.01:
         return None
     if aspect > 16 / 9:
-        return mode if executable == "big2-ps4_Shipping.elf" else None
+        return mode if executable in HUD_ULTRAWIDE_GAMES else None
     return "16:9" if mode == "wide" else mode
 
 
@@ -1945,11 +1973,14 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     if hud := hud_layout(executable, width, height):
         env["GOW3_HUD_ASPECT"] = f"{16 / 9:.7f}"
         env["GOW3_HUD_MODE"] = hud
-        if hud == "wide" and (wide_area := hud_wide_aspect()):
+        if hud == "wide" and (wide_area := hud_wide_aspect(executable)):
             env["GOW3_HUD_WIDE_ASPECT"] = wide_area
-        env.setdefault("GOW3_HUD_COMPOSITE_PS", "749bbec9")
-        env.setdefault("GOW3_UI_TONEMAP_PS", "484cdbf5")  # the in-game HUD is drawn over its frame
+        tonemap_ps, composite_ps = HUD_LAYOUT_SHADERS[executable]
+        env.setdefault("GOW3_HUD_COMPOSITE_PS", composite_ps)
+        env.setdefault("GOW3_UI_TONEMAP_PS", tonemap_ps)  # the in-game HUD is drawn over its frame
         env.setdefault("GOW3_HUD_TRACE", "1")  # HUD draw counts and shaders in the log
+        if self_scale := HUD_SELF_SCALE_VS.get(executable):
+            env.setdefault("GOW3_HUD_SELF_SCALE_VS", self_scale)
         print(f"HUD: {hud} (the UI in the 16:9 area of {width}x{height})")
     # Output resolution above the render resolution (UNCHARTED_OUTPUT_RES[_U1/_U2/_U3]=WxH): the
     # game draws at the render size and its finished frame is upscaled to the output size where
