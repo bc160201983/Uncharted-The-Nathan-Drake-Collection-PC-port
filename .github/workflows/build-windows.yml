@@ -71,13 +71,15 @@ jobs:
           export MSYS2_ROOT=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
           gow3_pc/build.sh
 
-      # NVIDIA DLAA (DLSS SDK files, the bridge built with the runner's MSVC) and the FSR 4 native
-      # model; without them the package simply offers TAA and FSR 3.1.
-      - name: Anti-aliasing files (DLAA, FSR 4)
+      # AMD FSR 4 native model files only. The workflow does not fetch or bundle NVIDIA DLSS:
+      # players install the NVIDIA vendor DLLs themselves (the launcher's vendor DLL manager can
+      # fetch official nvngx_dlss.dll/nvngx_dlssg.dll into their own install when a compatible
+      # gow3_dlss.dll bridge is present).
+      - name: FSR 4 model files
         continue-on-error: true
         run: |
           export MSYS2_ROOT=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
-          tools/fetch_aa_files.sh
+          tools/fetch_aa_files.sh fsr4
 
       - name: Package
         run: |
