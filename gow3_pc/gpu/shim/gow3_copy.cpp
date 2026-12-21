@@ -417,11 +417,15 @@ void AfterCopies(std::function<void()> callback) {
 void WaitAsync() {
     // The caller's own batch runs here: handing it over only to wait for it costs a wakeup.
     // gow3 17 Oct: GOW3_COPY_SPLIT_KB=n splits batches of n KiB or more with the copy threads.
-    // Off by default: Uncharted 3 at 4K measured no gain (62.6 vs 63.9 FPS); the copies there
-    // were mesh data copied on every bind (BufferCache::UseArenaForStatic removed them).
+    // 24 Nov 2026 (local, #1): 256 KiB by default. The old note ("no gain on Uncharted 3 at 4K",
+    // 62.6 vs 63.9 FPS) measured average FPS; what this is for is the worst frame: entering a new
+    // area spent 48 ms of host copies inside one 135 ms frame. GOW3_COPY_SPLIT_KB=0 turns it off.
     static const unsigned long long split_bytes = [] {
         const char* env = std::getenv("GOW3_COPY_SPLIT_KB");
-        return env ? std::strtoull(env, nullptr, 10) * 1024 : 0ull;
+        if (!env || !env[0]) {
+            return 256ull * 1024;
+        }
+        return std::strtoull(env, nullptr, 10) * 1024;
     }();
     if (!batch.items.empty()) {
         if (split_bytes && batch.bytes >= split_bytes && batch.items.size() >= 4 && Enabled()) {
