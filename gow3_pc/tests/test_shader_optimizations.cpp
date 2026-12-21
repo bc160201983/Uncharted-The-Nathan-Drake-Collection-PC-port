@@ -13,6 +13,8 @@
 
 namespace {
 
+using Shader::IR::IREmitter;
+
 // SPIR-V 1.6 unified1 enumerant values (sirit's spirv.hpp11).
 constexpr u32 OpExecutionMode = 16;
 constexpr u32 OpVariable = 59;
