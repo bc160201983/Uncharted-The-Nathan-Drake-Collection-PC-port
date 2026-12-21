@@ -68,7 +68,9 @@ public:
 
 private:
     std::vector<L1Page*> first_level_map{};
-    Common::ObjectPool<L1Page> page_alloc;
+    // gow3 (SpartanPort 4763068, Devran Cosmo Uenal): grow the pool by eight page tables
+    // instead of reserving its default 1024 up front.
+    Common::ObjectPool<L1Page> page_alloc{8};
 };
 
 } // namespace VideoCore

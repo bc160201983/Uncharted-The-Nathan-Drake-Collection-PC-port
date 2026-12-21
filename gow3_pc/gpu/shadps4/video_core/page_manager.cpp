@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -337,7 +339,39 @@ struct PageManager::Impl {
         release_pending();
     }
 
-    std::array<PageState, NUM_ADDRESS_PAGES> cached_pages{};
+    // gow3 (SpartanPort 4763068, Devran Cosmo Uenal): allocate watcher state per lock region on
+    // first use instead of committing the whole guest address space (~600 MiB) at startup.
+    // The region locks serialize access to each chunk; chunks are published atomically because
+    // IsReadWatched can look up a page before the region lock is taken.
+    class PageStates {
+    public:
+        ~PageStates() {
+            for (auto& slot : chunks) {
+                delete[] slot.load(std::memory_order_relaxed);
+            }
+        }
+        PageState& operator[](size_t page) {
+            std::atomic<PageState*>& slot = chunks[page / PAGES_PER_LOCK];
+            PageState* chunk = slot.load(std::memory_order_acquire);
+            if (!chunk) [[unlikely]] {
+                chunk = Allocate(slot);
+            }
+            return chunk[page % PAGES_PER_LOCK];
+        }
+
+    private:
+        static PageState* Allocate(std::atomic<PageState*>& slot) {
+            PageState* fresh = new PageState[PAGES_PER_LOCK]{};
+            PageState* existing = nullptr;
+            if (slot.compare_exchange_strong(existing, fresh, std::memory_order_acq_rel)) {
+                return fresh;
+            }
+            delete[] fresh;
+            return existing;
+        }
+        std::array<std::atomic<PageState*>, NUM_ADDRESS_LOCKS> chunks{};
+    };
+    PageStates cached_pages;
 #ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
     using LockType = Common::AdaptiveMutex;
 #else
