@@ -23,6 +23,7 @@
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
+#include "video_core/renderer_vulkan/vk_xess.h"
 
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -296,6 +297,10 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     // gow3: DLSS (optional bridge DLL) needs its own instance extensions.
     if (Dlss* dlss = Dlss::Get()) {
         dlss->AppendInstanceExtensions(extensions);
+    }
+    // gow3: Intel XeSS Super Resolution (optional libxess.dll) needs its instance extensions too.
+    if (Xess* xess = Xess::Get()) {
+        xess->AppendInstanceExtensions(extensions);
     }
 
     const vk::ApplicationInfo application_info = {

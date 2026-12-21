@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 
 
-TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr411", "dlss")
+TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr411", "dlss", "xess")
 
 UPSCALING_LABELS = (
     ("off", "Off"),
@@ -30,6 +30,7 @@ UPSCALING_LABELS = (
     ("fsr4", "FSR 4"),
     ("fsr411", "FSR 4.1.1"),
     ("dlss", "DLSS"),
+    ("xess", "XeSS"),
 )
 ANTI_ALIASING_LABELS = (("off", "Off"), ("taa", "TAA"))
 UPSCALING_ACTIVE = ("fsr1",) + TEMPORAL_UPSCALERS
@@ -148,6 +149,9 @@ def upscaling_options(root):
         options.append(("fsr411", "FSR 4.1.1"))
     if _dlss_bridge(root):
         options.append(("dlss", "DLSS"))
+    # XeSS is offered before the optional runtime is installed: without libxess.dll (or the
+    # selected libxess-<version>.dll) the runtime reports why and falls back to FSR 3.1.
+    options.append(("xess", "XeSS"))
     return options
 
 

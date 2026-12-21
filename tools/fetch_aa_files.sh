@@ -9,7 +9,14 @@
 #     (launcher/vendor_dlls.json). About 63 MB.
 #   - FSR 4 v07 INT8 native model (AMD's MIT-licensed FidelityFX SDK source, built by Q2RTX:
 #     github.com/FireBurn/Q2RTX) into gow3_pc/fsr4_shaders, the 1080 and 2160 tiers. About 6 MB.
-# Usage: tools/fetch_aa_files.sh [dlss] [fsr4] (default both). Files already there are kept.
+#   - Intel XeSS Super Resolution runtime (github.com/intel/xess releases, Intel's XeSS SDK; the
+#     port bundles no Intel runtime or model): picks one official SDK version (XESS_VERSION,
+#     default 3.0.2; 2.0.1/2.1.0/2.1.1/3.0.0/3.0.1/3.0.2 known, SHA-256 verified) and installs its
+#     libxess.dll as gow3_pc/out/libxess-<version>.dll, selectable in the XeSS version picker.
+#     If no default gow3_pc/out/libxess.dll exists it is installed as the default too.
+# Usage: tools/fetch_aa_files.sh [dlss] [fsr4] [xess] (default dlss fsr4).
+#        XESS_VERSION=2.1.1 tools/fetch_aa_files.sh xess
+# Files already there are kept.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 want=${*:-dlss fsr4}
@@ -91,4 +98,45 @@ if [[ $want == *fsr4* ]]; then
         fetch "$base/$file" "$dest/$file"
     done
     echo "FSR 4: ${#files[@]} files in $dest"
+fi
+
+if [[ $want == *xess* ]]; then
+    version=${XESS_VERSION:-3.0.2}
+    case $version in
+        2.0.1)
+            # No digest was published for this older tag in our checks.
+            [[ ${XESS_ALLOW_UNVERIFIED:-0} == 1 ]] || {
+                echo "XeSS: no pinned SHA-256 for SDK 2.0.1 (set XESS_ALLOW_UNVERIFIED=1 to accept the official archive)" >&2
+                exit 1
+            }
+            want_sha= ;;
+        2.1.0) want_sha=dbcd513934c8b9b4aa7ae6897c57ce16110ca4dcb229fe6f45a9b6d4dac18253 ;;
+        2.1.1) want_sha=afbcd939160cbd7c5c6db4c4c6f79cab482492be23582b938f280d94561c9d40 ;;
+        3.0.0) want_sha=0bc190710c64281c9d0a780e46c55da6f6237166eb165f24aa5bf00f90f98b42 ;;
+        3.0.1) want_sha=b1a833677884b644a605276194c64706591dc2c41d66a2ff46808fedfab02df9 ;;
+        3.0.2) want_sha=88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990 ;;
+        *) echo "XeSS: no pinned SHA-256 for SDK $version (known: 2.0.1 2.1.0 2.1.1 3.0.0 3.0.1 3.0.2)" >&2
+           exit 1 ;;
+    esac
+    url=https://github.com/intel/xess/releases/download/v$version/XeSS_SDK_$version.zip
+    zip=downloads/xess-sdk-$version.zip
+    if [[ ! -s $zip ]]; then
+        mkdir -p downloads
+        curl -fL --retry 3 -o "$zip.part" "$url"
+        mv "$zip.part" "$zip"
+    fi
+    if [[ -n $want_sha ]]; then
+        echo "$want_sha  $zip" | sha256sum -c - > /dev/null
+    else
+        echo "XeSS: SDK $version has no published digest to verify; using the downloaded archive" >&2
+    fi
+    member=$(unzip -Z1 "$zip" | grep -E '(^|/)libxess\.dll$' | head -n 1)
+    [[ -n $member ]] || { echo "XeSS: libxess.dll is not in $zip" >&2; exit 1; }
+    mkdir -p gow3_pc/out
+    unzip -p "$zip" "$member" > "gow3_pc/out/libxess-$version.dll.part"
+    mv "gow3_pc/out/libxess-$version.dll.part" "gow3_pc/out/libxess-$version.dll"
+    if [[ ! -s gow3_pc/out/libxess.dll ]]; then
+        cp "gow3_pc/out/libxess-$version.dll" gow3_pc/out/libxess.dll
+    fi
+    echo "XeSS: gow3_pc/out/libxess-$version.dll (SDK $version; select it in the XeSS version picker)"
 fi

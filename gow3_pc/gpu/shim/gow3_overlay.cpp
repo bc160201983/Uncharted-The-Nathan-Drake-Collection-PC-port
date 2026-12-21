@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+﻿// SPDX-License-Identifier: GPL-2.0-or-later
 #include "gow3_overlay.h"
 
 #include <algorithm>
@@ -37,6 +37,7 @@ extern "C" void runtime_pad_effective_maps(const char* pad_spec, const char* key
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include "video_core/renderer_vulkan/vk_xess.h"
 
 // DejaVu Sans (Cyrillic), embedded (third_party/fonts, Bitstream Vera license).
 #ifdef _WIN32
@@ -376,6 +377,8 @@ std::string UpscalerLabel(const Gow3Settings::Values& s) {
     case Gow3Settings::UpscalerFsr411: return "FSR 4.1.1";
     case Gow3Settings::UpscalerTaa: label = "TAA"; break;
     case Gow3Settings::UpscalerDlss: return "DLSS";
+    case Gow3Settings::UpscalerDlss: return "DLSS";
+    case Gow3Settings::UpscalerXess: return "XeSS";
     default: break;
     }
     if (s.fsr1.load() && !Gow3Settings::IsTemporalUpscaler(upscaler)) {
@@ -388,8 +391,8 @@ std::string UpscalerLabel(const Gow3Settings::Values& s) {
 // separate Anti-aliasing picker below.
 void UpscalingPickerRow(const char* help) {
     auto& s = Gow3Settings::Get();
-    const char* labels[8];
-    int values[8];
+    const char* labels[9];
+    int values[9];
     int count = 0;
     const auto add = [&](const char* text, int upscaler, bool fsr1) {
         labels[count] = text;
@@ -401,6 +404,7 @@ void UpscalingPickerRow(const char* help) {
     if (s.fsr4_supported) add("FSR 4", Gow3Settings::UpscalerFsr4, false);
     if (s.fsr411_supported) add("FSR 4.1.1", Gow3Settings::UpscalerFsr411, false);
     if (s.dlss_supported) add("DLSS", Gow3Settings::UpscalerDlss, false);
+    if (s.xess_supported) add("XeSS", Gow3Settings::UpscalerXess, false);
     const int current_upscaler = s.upscaler.load();
     const int shown_upscaler =
         current_upscaler == Gow3Settings::UpscalerTaa ? Gow3Settings::UpscalerOff : current_upscaler;
@@ -544,21 +548,68 @@ void ImageTab() {
         ImGui::SeparatorText("Upscaling");
         if (BeginRows("##upscaling")) {
             UpscalingPickerRow("Off, FSR 1 or a temporal upscaler (FSR 3.1, FSR 4, FSR 4.1.1, "
-                               "DLSS). Temporal upscalers include TAA/anti-aliasing and draw the "
-                               "scene below the output size by the live Quality preset.");
+                               "DLSS, XeSS). Temporal upscalers include TAA/anti-aliasing and draw "
+                               "the scene below the output size by the live Quality preset.");
             QualityPresetRow();
             AntiAliasingPickerRow();
             if (const char* problem = s.fsr4_problem.load()) {
                 InfoRow("FSR", problem);
+            }
+            // XeSS runtime/model version: each official SDK version ships its own XeSS model.
+            if (upscaler == Gow3Settings::UpscalerXess) {
+                // InstalledDlls scans the executable directory: cache it and its UI labels once.
+                struct XessVersions {
+                    std::vector<Vulkan::Xess::DllChoice> choices;
+                    std::vector<std::string> labels;
+                    std::vector<const char*> label_ptrs;
+                };
+                static const XessVersions xess_versions = [] {
+                    XessVersions list;
+                    list.choices = Vulkan::Xess::InstalledDlls();
+                    list.labels.reserve(list.choices.size());
+                    for (const auto& choice : list.choices) {
+                        list.labels.push_back(choice.label);
+                    }
+                    list.label_ptrs.reserve(list.labels.size());
+                    for (const auto& label : list.labels) {
+                        list.label_ptrs.push_back(label.c_str());
+                    }
+                    return list;
+                }();
+                const auto& installed = xess_versions.choices;
+                int current = 0;
+                bool found = false;
+                for (int i = 0; i < int(installed.size()); ++i) {
+                    if (installed[i].file == s.xess_dll) {
+                        current = i;
+                        found = true;
+                    }
+                }
+                Row("XeSS version");
+                if (ImGui::BeginCombo("##value", xess_versions.label_ptrs[current])) {
+                    for (int i = 0; i < int(installed.size()); ++i) {
+                        if (ImGui::Selectable(xess_versions.label_ptrs[i], i == current)) {
+                            s.xess_dll = installed[i].file;
+                            dirty = true;
+                        }
+                        if (i == current) ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+                Help("Official XeSS SDK runtime used on the next restart: Default uses libxess.dll; "
+                     "other installed versions are libxess-<version>.dll beside gow3-probe.exe. "
+                     "Each version carries its own XeSS model.");
+                ImGui::PopID();
+                if (!found && !s.xess_dll.empty()) {
+                    InfoRow("XeSS version", "the selected file is not installed; Default will be used");
+                }
             }
             ImGui::EndTable();
         }
     }
     ImGui::SeparatorText("Sharpening");
     if (BeginRows("##sharpening")) {
-        const bool aa_sharpens = upscaler == Gow3Settings::UpscalerFsr3 ||
-                                 Gow3Settings::IsFsr4(upscaler) ||
-                                 upscaler == Gow3Settings::UpscalerDlss;
+        const bool aa_sharpens = Gow3Settings::UpscalerSharpens(upscaler);
         Row("Anti-aliasing sharpening");
         bool aa_sharpen = Gow3Settings::SharpenActive();
         ImGui::BeginDisabled(!aa_sharpens || dlss45);
@@ -567,8 +618,8 @@ void ImageTab() {
         }
         ImGui::EndDisabled();
         Help(dlss45 ? "Off for DLSS 4.5: sharpness is fixed at 0%."
-                    : aa_sharpens ? "Sharpens the anti-aliased image (FSR and DLSS; TAA has none)."
-                                  : "Available with FSR 3.1/4/4.1.1 and DLSS.");
+                    : aa_sharpens ? "Sharpens the anti-aliased image (FSR, DLAA and XeSS; TAA has none)."
+                                  : "Available with FSR 3.1/4/4.1.1, DLSS and XeSS.");
         ImGui::PopID();
         Row("Anti-aliasing sharpness");
         int sharpness = int(std::lround(Gow3Settings::EffectiveSharpness() * 100.0f));
@@ -1369,7 +1420,8 @@ void ControlsTab() {
 // Startup options changed since this launch (applied by "Apply and restart").
 int RestartChanges() {
     const auto& s = Gow3Settings::Get();
-    return (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback);
+    return (s.deferred_readback != s.startup_deferred_readback) +
+           (s.stale_readback != s.startup_stale_readback) + (s.xess_dll != s.startup_xess_dll);
 }
 
 // The running game's trophies: earned pictures bright, the others dimmed.

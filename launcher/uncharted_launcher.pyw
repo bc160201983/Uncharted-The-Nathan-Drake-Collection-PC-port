@@ -149,7 +149,9 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 APP_TITLE = "Uncharted: The Nathan Drake Collection"
 # Credits shown on the Advanced page: the anti-aliasing technologies.
 CREDITS = ("Credits: DLSS and DLAA use NVIDIA DLSS technology. NVIDIA, RTX and DLSS are trademarks of "
-           "NVIDIA Corporation. AMD FidelityFX Super Resolution (FSR 3.1, FSR 4) by AMD. Uncharted camera "
+           "NVIDIA Corporation. AMD FidelityFX Super Resolution (FSR 3.1, FSR 4) by AMD. Intel XeSS Super "
+           "Resolution uses Intel XeSS technology; Intel, Intel Arc and XeSS are trademarks of Intel "
+           "Corporation. Uncharted camera "
            "motion for anti-aliasing after SuperMedo's Uncharted port.")
 # The author's links in the launcher header: label, address, color, hover color.
 LINKS = (("Patreon", "https://www.patreon.com/c/bilalreloaded", "#f96854", "#ff7f6e"),
@@ -234,7 +236,7 @@ FPS_LIMITS = [(30, "30"), (40, "40"), (45, "45"), (50, "50"), (55, "55"), (60, "
 INI_DEFAULTS = {
     "display_mode": "windowed", "vsync": "1", "fps_limit": "60", "frames_queued": "1",
     "async_shaders": "1", "fsr1": "0", "rcas": "1", "rcas_strength": "75", "show_fps": "1",
-    "upscaler": "off", "sharpen": "1", "sharpness": "0.30",
+    "upscaler": "off", "sharpen": "1", "sharpness": "0.30", "xess_dll": "",
     # The performance counter (Display tab): the items on its line, its corner, layout, text size
     # and background opacity. The runtime's defaults; the in-game Overlay tab writes them too.
     # Items as the runtime starts (DefaultItems: FPS, frame time, upscaler) until the game has
@@ -880,19 +882,19 @@ HUD_WIDE_AREAS = [("screen", "Screen edges"), ("21:9", "21:9"), ("32:9", "32:9")
 HUD_MODES = [("16:9", "16:9"), ("wide", "Wide"), ("stretch", "Stretched")]
 ASPECT_WIDTHS = {"16:10": 16 / 10, "16:9": 16 / 9, "21:9": 64 / 27, "32:9": 32 / 9}
 # Upscaling: the resolution chosen is the output; the game draws at it divided by the quality's
+# Upscaling: the resolution chosen is the output; the game draws at it divided by the quality's
 # scale and the upscaler brings each frame up to it before the HUD is drawn. The Upscaling picker
-# lists Off, FSR 1 (spatial) and the temporal upscalers FSR 3.1/4/4.1.1/DLSS (the runtime's
+# lists Off, FSR 1 (spatial) and the temporal upscalers FSR 3.1/4/4.1.1/DLSS/XeSS (the runtime's
 # "upscaler" setting; DLSS at Native AA quality is DLAA). Anti-aliasing is a separate Off/TAA
 # picker, enabled only with Off/FSR 1: temporal upscalers include TAA/anti-aliasing themselves.
 UPSCALE_PRESETS = [("off", "Native AA"), ("quality", "Quality"), ("balanced", "Balanced"),
                    ("performance", "Performance"), ("ultra", "Ultra Performance")]
 UPSCALE_SCALES = {"quality": 1.5, "balanced": 1.7, "performance": 2.0, "ultra": 3.0}
-TEMPORAL_UPSCALERS = display.TEMPORAL_UPSCALERS
-# Upscaler DLL roles this launcher can offer. The XeSS runtime PR adds "xess"; until then the
-# manifest's XeSS entry is carried for that PR and is never checked, downloaded or warned about
-# by this launcher.
-DLL_ROLES = ("dlss", "frame_gen")
-TEMPORAL_UPSCALERS = display.TEMPORAL_UPSCALERS
+TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr411", "dlss", "xess")
+# Upscaler DLL roles this launcher can offer. The automatic startup check only checks the
+# roles needed by the selected upscaler/frame-generation setting; the manual check covers
+# every role listed here.
+DLL_ROLES = ("dlss", "frame_gen", "xess")
 AA_SHARPNESS_CHOICES = [("0.00", "0%"), ("0.10", "10%"), ("0.25", "25%"), ("0.30", "30%"),
                         ("0.50", "50%"), ("0.75", "75%"), ("1.00", "100%"), ("1.25", "125%"),
                         ("1.50", "150%"), ("1.75", "175%"), ("2.00", "200%")]
@@ -1022,6 +1024,46 @@ def upscaling_options():
     """Off, FSR 1 and FSR 3.1 always; FSR 4/4.1.1 when their model/assets are installed, DLSS
     when its files are beside Uncharted.exe."""
     return display.upscaling_options(ROOT)
+
+
+def xess_version_key(name):
+    """Sort key for libxess-<version>.dll names: dotted numbers, not filenames (2.9 < 2.10)."""
+    stem = name[len("libxess-"):-len(".dll")]
+    try:
+        return (tuple(int(part) for part in stem.split(".")), name)
+    except ValueError:
+        return ((), name)
+
+
+def xess_dll_files():
+    """Installed Intel XeSS runtimes beside the game: Default libxess.dll and side-by-side
+    libxess-<version>.dll copies of official XeSS SDK releases (2.x/3.x)."""
+    out = ROOT / "gow3_pc/out"
+    files = []
+    try:
+        if (out / "libxess.dll").is_file():
+            files.append("libxess.dll")
+        versioned = []
+        for path in out.glob("libxess-*.dll"):
+            if path.is_file() and path.name.lower().endswith(".dll"):
+                versioned.append(path.name)
+        files.extend(sorted(versioned, key=xess_version_key, reverse=True))
+    except OSError:
+        pass
+    return files
+
+
+def xess_version_options():
+    """The XeSS runtime/model picker: a clear Default (libxess.dll) plus every installed
+    libxess-<version>.dll. Each official XeSS SDK version carries its own XeSS model; the public
+    SDK has no separate network/model-preset API."""
+    options = [("", "Default (libxess.dll)")]
+    for name in xess_dll_files():
+        if name == "libxess.dll":
+            continue
+        stem = name[len("libxess-"):-len(".dll")]
+        options.append((name, f"XeSS {stem}"))
+    return options
 
 
 def preset_values(name):
@@ -1918,6 +1960,8 @@ class Launcher:
                 widget.set(self.ini.get(key, INI_DEFAULTS[key]) == "1")
             elif isinstance(widget, Segmented):
                 widget.set(self.ini.get(key, INI_DEFAULTS[key]))
+            elif isinstance(widget, Dropdown):
+                widget.set(self.ini.get(key, INI_DEFAULTS[key]))
         # The performance counter's items are Chip pills (overlay_panel): the loop above skips them.
         for key, widget in getattr(self, "overlay_chips", {}).items():
             if isinstance(widget, Chip):
@@ -2308,11 +2352,10 @@ class Launcher:
             page, "Upscaling",
             "More FPS: the game draws below the resolution and each frame is upscaled to it; the HUD and "
             "menus stay sharp at the resolution. FSR 1 is the lightest and works on any card; FSR 3.1, "
-            "FSR 4 and DLSS (NVIDIA RTX cards) also use the previous frames: more detail, and they smooth "
-            "edges themselves. DLSS's NVIDIA DLLs are downloaded/updated by the launcher when needed. "
-            "Also in the in-game menu.", upscaling)
-            "FSR 4, FSR 4.1.1 and DLSS (NVIDIA RTX cards) use the previous frames: more detail, and they "
-            "include TAA/anti-aliasing themselves. Also in the in-game menu.", upscaling)
+            "FSR 4, FSR 4.1.1, DLSS (NVIDIA RTX cards) and XeSS (Intel XeSS runtime) use the "
+            "previous frames: more detail, and they include TAA/anti-aliasing themselves. DLSS's "
+            "NVIDIA DLLs are downloaded/updated by the launcher when needed. Also in the in-game menu.",
+            upscaling)
 
         # Directly below Upscaling, shown with an upscaler only (refresh_upscale).
         def upscale(parent):
@@ -2327,18 +2370,33 @@ class Launcher:
         self.upscale_control = self.row(
             page, "Quality preset",
             "How much below the resolution the game draws: Quality 1/1.5, Balanced 1/1.7, Performance 1/2, "
-            "Ultra Performance 1/3 of its width and height. Native AA (DLAA with DLSS) draws at the "
-            "resolution and only smooths edges. Applies when the game starts: the render resolution is "
-            "fixed at launch.", upscale)
+            "Ultra Performance 1/3 of its width and height. Native AA (DLAA with DLSS, Native AA with "
+            "XeSS) draws at the resolution and only smooths edges. Applies when the game starts: the "
+            "render resolution is fixed at launch.", upscale)
         self.upscale_row = self.upscale_control.master
+
+        # XeSS runtime/model version (shown when Upscaling is XeSS; applied after a restart).
+        def xess_version(parent):
+            options = xess_version_options()
+            current = self.ini.get("xess_dll", "")
+            if current and all(value != current for value, _ in options):
+                options.append((current, f"{current} (not installed)"))
+            widget = Dropdown(parent, options, current, lambda v: self.change("xess_dll", v), self.f_small)
+            self.widgets["xess_dll"] = widget
+            return widget
+        self.xess_version_row = self.row(
+            page, "XeSS version",
+            "Official Intel XeSS runtime used on the next restart: Default uses libxess.dll; installed "
+            "libxess-<version>.dll copies select other official XeSS SDK versions (2.x/3.x), each carrying "
+            "its own XeSS model.", xess_version).master
 
         def anti_aliasing(parent):
             return Segmented(parent, display.ANTI_ALIASING_LABELS,
                              anti_aliasing_choice(self.ini), self.change_anti_aliasing, self.f_small)
         self.aa_control = self.row(
             page, "Anti-aliasing",
-            "Off or TAA. TAA works with Off and FSR 1; temporal upscalers include their own "
-            "anti-aliasing.", anti_aliasing)
+            "Off or TAA. TAA works with Off and FSR 1; FSR 3.1, FSR 4, FSR 4.1.1, DLSS and XeSS "
+            "include their own anti-aliasing.", anti_aliasing)
         self.refresh_render_size()
         self.ini_choice(page, "display_mode", "Display mode",
                         "A normal window, a borderless window (quick Alt+Tab) or fullscreen.",
@@ -3762,6 +3820,13 @@ class Launcher:
                                       after=self.widgets["upscaling"].master)
         elif self.upscale_row.winfo_manager():
             self.upscale_row.pack_forget()
+        if hasattr(self, "xess_version_row"):
+            if upscaling == "xess":
+                if not self.xess_version_row.winfo_manager():
+                    self.xess_version_row.pack(side="top", fill="x", pady=(0, self.px(10)),
+                                               after=self.upscale_row)
+            elif self.xess_version_row.winfo_manager():
+                self.xess_version_row.pack_forget()
         quality = self.widgets["upscale"]
         presets = [option for option, _ in UPSCALE_PRESETS]
         quality.show(presets[1:] if upscaling == "fsr1" else presets)

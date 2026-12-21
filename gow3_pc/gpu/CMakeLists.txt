@@ -169,7 +169,7 @@ target_compile_definitions(gow3gpu PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES
     GOW3_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf")
 set_source_files_properties(shim/gow3_overlay.cpp PROPERTIES
     OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf)
-target_include_directories(gow3gpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include)
+target_include_directories(gow3gpu PRIVATE shim shadps4 ${SHADER_INCLUDE} third_party/gcn/include third_party/half/include third_party/xess/inc)
 target_compile_definitions(gow3gpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(gow3gpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
 # Runtime symbols (runtime_memory_*, runtime_process_*) resolve against gow3-probe.
@@ -396,6 +396,17 @@ add_executable(upscaler-support-test EXCLUDE_FROM_ALL ../tests/test_upscaler_sup
     shim/gow3_settings.cpp)
 target_include_directories(upscaler-support-test PRIVATE shim)
 target_compile_options(upscaler-support-test PRIVATE -UNDEBUG)
+add_library(xess-fake-runtime SHARED EXCLUDE_FROM_ALL ../tests/fake_xess_runtime.cpp)
+target_include_directories(xess-fake-runtime PRIVATE third_party/xess/inc)
+target_link_libraries(xess-fake-runtime PRIVATE Vulkan::Vulkan)
+target_compile_options(xess-fake-runtime PRIVATE -Wno-dll-attribute-on-redeclaration)
+set_target_properties(xess-fake-runtime PROPERTIES PREFIX "" OUTPUT_NAME "libxess-3.9.9")
+add_executable(xess-loader-test EXCLUDE_FROM_ALL ../tests/test_xess_loader.cpp
+    shim/gow3_settings.cpp shadps4/video_core/renderer_vulkan/vk_xess.cpp)
+add_dependencies(xess-loader-test xess-fake-runtime)
+target_include_directories(xess-loader-test PRIVATE shim shadps4 third_party/xess/inc)
+target_link_libraries(xess-loader-test PRIVATE Vulkan::Vulkan)
+target_compile_options(xess-loader-test PRIVATE -UNDEBUG)
 add_executable(orb-multiplier-test EXCLUDE_FROM_ALL ../tests/test_orb_multiplier.cpp
     shim/gow3_orbs.cpp shim/gow3_settings.cpp)
 target_include_directories(orb-multiplier-test PRIVATE shim)
