@@ -2820,17 +2820,17 @@ class Launcher:
                  "many cores. Auto picks Spin in Uncharted 1 on CPUs with 8 or more threads (it smooths "
                  "the camera there) and Sleep in Uncharted 2 and 3.", job_threads)
 
-        # 1 Nov 2026 (0.8.0): experimental, so off unless the player picks it (not yet tried on a
-        # real 2 GB card).
+        # 24 Nov 2026 (local): auto by default. It was off unless the player found the option, so a
+        # 4 GB laptop ran with the reserves written for 8 GB cards.
         def video_memory(parent):
-            value = str(self.config.get("low_vram", "off"))
-            return Segmented(parent, (("off", "Off"), ("on", "On"), ("auto", "Auto")),
-                             value if value in ("auto", "on", "off") else "off",
-                             lambda v: self.change_config("low_vram", v), self.f_small)
-        self.row(page, "Save video memory (experimental)",
-                 "For graphics cards with 2-4 GB: smaller memory reserves, about 0.5 GB less video "
-                 "memory (Uncharted 2 at 720p: 2.1 -> 1.5 GB). New and not yet tried on a real 2 GB "
-                 "card. Auto turns it on for cards with 4 GB or less.", video_memory)
+            value = str(self.config.get("low_vram", "auto"))
+            return Segmented(parent, (("auto", "Auto"), ("off", "Off"), ("on", "On")),
+                             value if value in ("auto", "on", "off") else "auto",
+                             lambda v: self.change_config("low_vram", v), self.f_small, recommended="auto")
+        self.row(page, "Save video memory (2-4 GB cards)",
+                 "Smaller memory reserves: about 0.5 GB less video memory (Uncharted 2 at 720p: "
+                 "2.1 -> 1.5 GB). Auto, the default, turns it on for graphics cards with 4 GB or less.",
+                 video_memory)
 
         self.fps_note = tk.Label(page, text="", font=self.f_small, bg=BG, fg=GOLD, anchor="w")
         self.fps_note.pack(side="top", fill="x")
@@ -4220,7 +4220,7 @@ class Launcher:
         env["UNCHARTED_TORCH_FORWARD"] = "1" if self.config.get("torch_forward", True) else "0"
         env["UNCHARTED_JOB_SLEEP"] = {"off": "0", "on": "1"}.get(str(self.config.get("job_sleep", "auto")), "auto")
         # renderer_vulkan/vk_instance.cpp: 1 on, auto (cards of 4.5 GiB or less), anything else off
-        env["GOW3_LOW_VRAM"] = {"on": "1", "auto": "auto"}.get(str(self.config.get("low_vram", "off")), "0")
+        env["GOW3_LOW_VRAM"] = {"on": "1", "auto": "auto"}.get(str(self.config.get("low_vram", "auto")), "0")
         env["UNCHARTED_LANGUAGE"] = str(self.config.get("language", "1"))
         env["UNCHARTED_SPEAKERS"] = str(self.config.get("speakers", "auto"))
         env["UNCHARTED_U3_EXPOSURE"] = str(self.config.get("u3_exposure", "0"))

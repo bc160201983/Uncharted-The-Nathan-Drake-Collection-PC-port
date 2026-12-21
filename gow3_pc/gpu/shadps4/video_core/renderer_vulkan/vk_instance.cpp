@@ -1112,16 +1112,18 @@ void Instance::CreateAllocator() {
                 largest_local = std::max<u64>(largest_local, memory_properties.memoryHeaps[i].size);
             }
         }
-        // 1 Nov 2026 (0.8.0, experimental): only when asked for. GOW3_LOW_VRAM=1: on,
-        // =auto: on discrete cards of 4.5 GiB or less; unset or anything else: off.
+        // 1 Nov 2026 (0.8.0, experimental): GOW3_LOW_VRAM=1: on, =0: off. Unset or =auto: on a
+        // discrete card of 4.5 GiB or less. 24 Nov 2026 (local): that was the default only when the
+        // question was asked, so a 4 GB laptop kept the reserves written for 8 GB cards; now the
+        // small card gets it without being told.
         const char* env = std::getenv("GOW3_LOW_VRAM");
+        const bool small_discrete = !IsIntegrated() && largest_local <= (u64{4608} << 20);
         low_video_memory = (env && env[0] == '1') ||
-                           (env && std::string_view{env} == "auto" && !IsIntegrated() &&
-                            largest_local <= (u64{4608} << 20));
+                           ((!env || !env[0] || std::string_view{env} == "auto") && small_discrete);
         g_low_video_memory = low_video_memory;
         if (low_video_memory) {
-            std::printf("GPU: low video memory mode on (%llu MiB card, experimental): smaller "
-                        "memory reserves (GOW3_LOW_VRAM)\n",
+            std::printf("GPU: low video memory mode on (%llu MiB card): smaller memory reserves "
+                        "(GOW3_LOW_VRAM=0 turns it off)\n",
                         static_cast<unsigned long long>(largest_local >> 20));
         }
     }
