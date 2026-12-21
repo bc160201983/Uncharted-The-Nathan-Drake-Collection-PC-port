@@ -141,6 +141,11 @@ class LauncherCrashReasonTests(unittest.TestCase):
         self.assertNotIn("not written", reason)
         self.assertNotIn("and crash dump", reason)
 
+    def test_failed_report_line_is_not_treated_as_a_path(self):
+        reason = self.reason_for("Crash report: could not create a report file\nSTOP: something failed\n")
+        self.assertNotIn("A crash report was saved", reason or "")
+        self.assertIn("STOP: something failed", reason or "")
+
     def test_hang_report_keeps_priority(self):
         reason = self.reason_for(
             "Crash report: C:\\tmp\\crash-3.txt\n"

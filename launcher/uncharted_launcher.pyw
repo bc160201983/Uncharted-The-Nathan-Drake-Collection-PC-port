@@ -4424,7 +4424,9 @@ class Launcher:
         report = dump = None
         for line in reversed(tail):
             if report is None and line.startswith("Crash report: "):
-                report = line.split(": ", 1)[1].strip()
+                value = line.split(": ", 1)[1].strip()
+                if value and not value.startswith("could not "):
+                    report = value
             elif report is None and line.startswith("Crash reporter: report "):
                 report = line[len("Crash reporter: report "):].strip()
             elif dump is None and line.startswith("Crash dump: "):
