@@ -60,6 +60,10 @@ public:
     /// matching GPU submission fence has signaled.
     void RetireFrame(u64 completed_frame_id);
 
+    /// Release the FSR 3 context and its persistent conversion images once Frame Generation is
+    /// switched off or to another provider. Waits for work already submitted to the GPU.
+    void Release();
+
     /// Last failure description (empty when none).
     [[nodiscard]] const std::string& LastError() const;
 

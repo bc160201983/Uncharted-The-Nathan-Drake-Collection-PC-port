@@ -249,6 +249,60 @@ int main() {
         assert(!FrameGenSelected() && !ReflexActive());
         s.reflex = true;
         assert(ReflexActive());
+
+        // ActiveFrameGenProvider follows the selected upscaler and the support flags:
+        // DLSS Frame Generation needs the DLSS upscaler, FSR 3 works with every temporal
+        // upscaler (including TAA and XeSS) and never with Off.
+        ConfigureFrameGenSupport(true, nullptr, 3);
+        ConfigureFsr3FrameGenSupport(true, nullptr);
+        s.frame_gen = FrameGenDlss;
+        s.upscaler = UpscalerDlss;
+        assert(ActiveFrameGenProvider() == FrameGenDlss && FrameGenActive());
+        s.upscaler = UpscalerFsr4;
+        assert(ActiveFrameGenProvider() == -1 && FrameGenSelected() && !FrameGenActive());
+        s.frame_gen = FrameGenFsr3;
+        for (int temporal : {int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr411),
+                             int(UpscalerTaa), int(UpscalerDlss), int(UpscalerXess)}) {
+            s.upscaler = temporal;
+            assert(ActiveFrameGenProvider() == FrameGenFsr3 && FrameGenActive());
+        }
+        s.upscaler = UpscalerOff;
+        assert(ActiveFrameGenProvider() == -1 && FrameGenSelected() && !FrameGenActive());
+        // FSR 3 is 2x only: enabling support clamps a larger multiplier.
+        s.frame_gen_multiplier = 6;
+        ConfigureFsr3FrameGenSupport(true, nullptr);
+        assert(s.frame_gen == FrameGenFsr3 && s.frame_gen_multiplier == 2);
+        // Unsupported FSR 3 switches the provider off and exposes the reason; supported keeps
+        // the selection and clears the problem.
+        ConfigureFsr3FrameGenSupport(false, "no compute derivatives");
+        assert(s.frame_gen == FrameGenOff && !FrameGenSelected() && !s.fsr3_frame_gen_supported);
+        assert(s.fsr3_frame_gen_problem.load() &&
+               std::strcmp(s.fsr3_frame_gen_problem.load(), "no compute derivatives") == 0);
+        s.frame_gen = FrameGenFsr3;
+        s.frame_gen_multiplier = 8;
+        ConfigureFsr3FrameGenSupport(true, nullptr);
+        assert(s.frame_gen == FrameGenFsr3 && s.frame_gen_multiplier == 2 &&
+               !s.fsr3_frame_gen_problem.load());
+        // Environment overrides map to the same settings; FSR3 support setup clamps to 2x and
+        // Frame Generation forces Reflex on even when the stored Reflex toggle is off.
+        SetTestEnv("GOW3_FRAME_GEN", "fsr3");
+        SetTestEnv("GOW3_FRAME_GEN_MULTIPLIER", "7");
+        SetTestEnv("GOW3_REFLEX", "0");
+        SetTestEnv("GOW3_ANTI_LAG", "1");
+        Load();
+        assert(s.frame_gen == FrameGenFsr3 && s.frame_gen_multiplier == 7);
+        ConfigureFsr3FrameGenSupport(true, nullptr);
+        assert(s.frame_gen == FrameGenFsr3 && s.frame_gen_multiplier == 2);
+        assert(!s.reflex && s.anti_lag && ReflexActive());
+        s.frame_gen_multiplier = 2;
+        SetTestEnv("GOW3_FRAME_GEN", nullptr);
+        SetTestEnv("GOW3_FRAME_GEN_MULTIPLIER", nullptr);
+        SetTestEnv("GOW3_REFLEX", nullptr);
+        SetTestEnv("GOW3_ANTI_LAG", nullptr);
+        s.frame_gen = FrameGenOff;
+        s.upscaler = UpscalerFsr3;
+        s.reflex = true;
+        s.anti_lag = false;
     }
     std::remove(path);
     std::puts("Upscaler support: saved choices and FSR 3.1 fallback PASS");

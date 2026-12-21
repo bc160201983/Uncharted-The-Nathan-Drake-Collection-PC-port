@@ -277,6 +277,13 @@ class StatusAndWarningTests(unittest.TestCase):
         self.assertEqual(dlls.roles_for_selection("dlss", False), {"dlss"})
         self.assertEqual(dlls.roles_for_selection("dlss", True), {"dlss", "frame_gen"})
         self.assertEqual(dlls.roles_for_selection("dlss", "1"), {"dlss", "frame_gen"})
+        self.assertEqual(dlls.roles_for_selection("dlss", "dlss"), {"dlss", "frame_gen"})
+        # FSR 3 Frame Generation is built into the runtime; only DLSS Frame Generation needs
+        # nvngx_dlssg.dll. A DLSS selection with FSR 3 FG must not ask for the frame_gen role.
+        self.assertEqual(dlls.roles_for_selection("dlss", "2"), {"dlss"})
+        self.assertEqual(dlls.roles_for_selection("dlss", "fsr3"), {"dlss"})
+        self.assertEqual(dlls.roles_for_selection("fsr3", "2"), set())
+        self.assertEqual(dlls.roles_for_selection("taa", "2"), set())
         self.assertEqual(dlls.roles_for_selection("xess", False), {"xess"})
         self.assertEqual(dlls.roles_for_selection("fsr4", True), set())
         self.assertEqual(dlls.roles_for_selection("off", False), set())

@@ -505,11 +505,19 @@ bool TemporalUpscaler::OnFrameStart() {
     if (applied_upscaler != upscaler) {
         // A failed provider keeps a fatal flag internally; a user retry gets a fresh context.
         scheduler.Finish();
+        // The previous provider's feature is no longer used this frame: release it while the
+        // GPU is idle instead of keeping its model/workspace allocations until the next switch.
+        if (applied_upscaler == Gow3Settings::UpscalerDlss) {
+            if (Dlss* dlss = Dlss::Get()) {
+                dlss->ReleaseFeature();
+            }
+        }
         fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
         if (Gow3Settings::IsFsr4(upscaler)) Gow3Settings::Get().fsr4_problem = nullptr;
     }
     if (applied_upscaler != upscaler) {
         fsr4_failed = false; // retry after a menu change
+        dlss_failed = false; // and DLSS gets a fresh feature/retry as well
         xess_failed = false;
     }
     // Dynamic scene resolution scaling (live preset switching) works on all GPUs and for
@@ -1350,7 +1358,7 @@ void TemporalUpscaler::Run() {
     } else {
         camera_motion.RecordMotion(cmdbuf, input_depth_view, *motion_view, w, h);
     }
-    if (Gow3Settings::FrameGenSelected()) {
+    if (Gow3Settings::FrameGenActive()) {
         CaptureFrameGen(w, h, input_depth, input_depth_view, depth_format);
     }
     own_barrier(vk::Image(motion_image), vk::ImageLayout::eGeneral,
@@ -1986,7 +1994,7 @@ void TemporalUpscaler::RunScaled() {
     } else {
         camera_motion.RecordMotion(cmdbuf, depth_view, *motion_view, w, h);
     }
-    if (Gow3Settings::FrameGenSelected()) {
+    if (Gow3Settings::FrameGenActive()) {
         CaptureFrameGen(w, h, depth_image, depth_view, depth_format);
     }
     barrier(vk::Image(motion_image), vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
@@ -3537,10 +3545,14 @@ void TemporalUpscaler::BlockFrameGenerationForUi3D() {
 
 void TemporalUpscaler::CaptureFrameGen(u32 w, u32 h, vk::Image depth_image,
                                        vk::ImageView depth_view, vk::Format depth_format) {
+    FrameGenInputs snapshot;
     if (!w || !h || !depth_image || !depth_view || !motion_view || !motion_view.get()) {
+        // A frame without usable inputs must not leave the previous frame's captured depth and
+        // motion behind for the presenter to mistake for this frame's snapshot.
+        std::scoped_lock lock{frame_gen_mutex};
+        frame_gen_inputs = {};
         return;
     }
-    FrameGenInputs snapshot;
     snapshot.depth_image = depth_image;
     snapshot.depth_view = depth_view;
     snapshot.motion_image = vk::Image(motion_image);
@@ -3551,6 +3563,8 @@ void TemporalUpscaler::CaptureFrameGen(u32 w, u32 h, vk::Image depth_image,
     snapshot.camera = camera_motion.FrameGenCameraState(w, h, false);
     snapshot.reset = reset;
     if (!snapshot.camera.valid) {
+        std::scoped_lock lock{frame_gen_mutex};
+        frame_gen_inputs = {};
         return;
     }
     snapshot.valid = true;

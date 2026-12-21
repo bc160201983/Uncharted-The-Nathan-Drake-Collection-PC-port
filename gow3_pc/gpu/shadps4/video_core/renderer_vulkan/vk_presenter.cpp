@@ -240,6 +240,11 @@ Presenter::~Presenter() {
     // GPU work is idle here: release the FSR 3 context and conversion images before the
     // frames and device are torn down.
     fsr3_frame_gen.reset();
+    // Release NGX while its Vulkan device is still alive. Waiting for the atexit hook would
+    // call NGX shutdown after the device has already been destroyed.
+    if (Dlss* dlss = Dlss::Get()) {
+        dlss->Shutdown();
+    }
 
     const vk::Device device = instance.GetDevice();
     if (thumbnail.image) {
@@ -427,50 +432,90 @@ bool Presenter::EnsureFrameGenImage(Frame* frame, u32 index, u32 width, u32 heig
     return true;
 }
 
+void Presenter::TrimFrameGenOutputs(Frame* frame, u32 keep) {
+    const vk::Device device = instance.GetDevice();
+    for (u32 i = keep; i < frame->fg_outputs.size(); ++i) {
+        auto& out = frame->fg_outputs[i];
+        if (out.view) {
+            device.destroyImageView(out.view);
+        }
+        if (out.image) {
+            vmaDestroyImage(instance.GetAllocator(), out.image, out.allocation);
+        }
+        out = {};
+    }
+}
+
 void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     frame->fg_count = 0;
     ++frame_gen_frame_id;
+    // Consume the upscaler's capture for this presentation frame up front. Early returns below
+    // (movies, a disabled/unavailable provider, missing inputs) must not leave a previous
+    // frame's snapshot behind for a later frame that did not upscale at all.
+    TemporalUpscaler::FrameGenInputs inputs;
+    const bool inputs_allowed = rasterizer->GetUpscaler().GetFrameGenInputs(inputs);
+    const bool fresh = inputs_allowed && inputs.valid && inputs.render_width &&
+                       inputs.render_height && inputs.serial > last_frame_gen_serial;
+    if (fresh) {
+        last_frame_gen_serial = inputs.serial;
+    }
+    const auto& settings = Gow3Settings::Get();
+    const int provider = Gow3Settings::ActiveFrameGenProvider();
+    if (provider != Gow3Settings::FrameGenDlss &&
+        last_frame_gen_provider == Gow3Settings::FrameGenDlss) {
+        // DLSS Frame Generation is no longer active: release its feature only after the GPU is
+        // done with the frames that used it.
+        if (Dlss* old_dlss = Dlss::Get()) {
+            draw_scheduler.WaitSubmitted();
+            old_dlss->ReleaseFrameGen();
+        }
+    }
+    if (provider != Gow3Settings::FrameGenFsr3 &&
+        last_frame_gen_provider == Gow3Settings::FrameGenFsr3 && fsr3_frame_gen) {
+        // Same for the FSR 3 context and its persistent conversion images.
+        fsr3_frame_gen->Release();
+    }
+    if (provider != last_frame_gen_provider) {
+        frame_gen_reset = true;
+        last_frame_gen_provider = provider;
+    }
     if (frame->movie) {
         // Prerecorded movie frames have no scene depth/motion for generated frames.
         frame_gen_reset = true;
         return;
     }
-    const auto& settings = Gow3Settings::Get();
-    const int provider = Gow3Settings::ActiveFrameGenProvider();
     if (provider < 0) {
         frame_gen_reset = true;
-        last_frame_gen_provider = -1;
+        TrimFrameGenOutputs(frame, 0);
         return;
-    }
-    if (provider != last_frame_gen_provider) {
-        frame_gen_reset = true;
-        last_frame_gen_provider = provider;
     }
     Dlss* dlss = nullptr;
     if (provider == Gow3Settings::FrameGenDlss) {
         dlss = Dlss::Get();
         if (!dlss || !dlss->FrameGenAvailable()) {
             frame_gen_reset = true;
+            TrimFrameGenOutputs(frame, 0);
             return;
         }
     } else if (!fsr3_frame_gen) {
         frame_gen_reset = true;
+        TrimFrameGenOutputs(frame, 0);
         return;
     }
-    TemporalUpscaler::FrameGenInputs inputs;
-    if (!rasterizer->GetUpscaler().GetFrameGenInputs(inputs) || !inputs.valid ||
-        !inputs.render_width || !inputs.render_height ||
-        inputs.serial <= last_frame_gen_serial) {
+    if (!fresh) {
         // The upscaler did not capture inputs for this presentation frame (menus, loading,
         // movies, or a disabled/unsupported path). Never evaluate from a stale snapshot.
         frame_gen_reset = true;
         return;
     }
-    last_frame_gen_serial = inputs.serial;
-    const vk::Format format = swapchain.GetImageFormat();
-    const bool reset = frame_gen_reset || inputs.reset;
+    // The frame image was created with the format of frame->is_hdr (RecreateFrame, under
+    // hdr_mutex). Do not re-read the live swapchain HDR state here: a concurrent HDR toggle
+    // would pair this frame's colour image with the other mode's format.
+    const vk::Format format = swapchain.GetImageFormatFor(frame->is_hdr);
+    const bool reset = frame_gen_reset.load() || inputs.reset;
 
     if (provider == Gow3Settings::FrameGenFsr3) {
+        TrimFrameGenOutputs(frame, 1);
         static std::chrono::steady_clock::time_point last_fsr3_frame{};
         static bool have_last_fsr3_frame = false;
         const auto now = std::chrono::steady_clock::now();
@@ -549,6 +594,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     const u32 max_generated = u32(std::clamp(dlss->FrameGenMaxFrames(), 1, 7));
     const u32 requested_multiplier = u32(std::clamp(settings.frame_gen_multiplier.load(), 2, 8));
     const u32 generated = std::min(max_generated, requested_multiplier - 1);
+    TrimFrameGenOutputs(frame, generated);
     const Dlss::FrameGenDesc desc{frame->width, frame->height, inputs.render_width,
                                   inputs.render_height, format, generated};
     if (!dlss->HasFrameGen(desc)) {
@@ -791,7 +837,8 @@ bool Presenter::PresentFrameGen(Frame* frame, u32 index) {
     {
         std::scoped_lock present_lock{PresentLock(instance)};
         // Generated frames are extra output, not a new input frame: no Anti-Lag PRESENT stage.
-        presented = swapchain.Present(false);
+        // Reflex attributes them to the real frame with OUT_OF_BAND_PRESENT markers.
+        presented = swapchain.Present(false, true);
     }
     if (presented) {
         Gow3PerfStats::RecordPresentedFrame(true);

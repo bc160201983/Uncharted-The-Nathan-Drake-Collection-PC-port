@@ -315,7 +315,7 @@ bool Swapchain::AcquireNextImage() {
     return !needs_recreation;
 }
 
-bool Swapchain::Present(bool latency_frame) {
+bool Swapchain::Present(bool latency_frame, bool generated) {
     if (headless) {
         image_index = (image_index + 1) % image_count;
         frame_index = image_index;
@@ -329,20 +329,27 @@ bool Swapchain::Present(bool latency_frame) {
         .pImageIndices = &image_index,
     };
 
-    const uint64_t present_id = ++latency_present_id;
+    // Generated frames belong to the real frame that follows them: same latency frame id,
+    // OUT_OF_BAND_PRESENT markers, and no advance of the id until the real present.
+    const auto plan = LatencyMarkers::PlanPresent(
+        latency_present_id, generated ? LatencyMarkers::PresentKind::Generated
+                                      : LatencyMarkers::PresentKind::Real);
+    latency_present_id = plan.last_frame_id;
+    const uint64_t present_id = plan.frame_id;
     if (set_latency_marker && latency_mode_enabled.load(std::memory_order_relaxed)) {
         const VkSetLatencyMarkerInfoNV marker{
             .sType = VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV,
             .pNext = nullptr,
             .presentID = present_id,
-            .marker = VK_LATENCY_MARKER_PRESENT_START_NV,
+            .marker = plan.out_of_band ? VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_START_NV
+                                       : VK_LATENCY_MARKER_PRESENT_START_NV,
         };
         set_latency_marker(static_cast<VkDevice>(instance.GetDevice()),
                            static_cast<VkSwapchainKHR>(swapchain), &marker);
     }
     // gow3: AMD Anti-Lag PRESENT stage, immediately before vkQueuePresentKHR, with the same
     // frameIndex the input hook sent before the game sampled input for this frame.
-    if (latency_frame) {
+    if (latency_frame && !generated) {
         AntiLagPresentStage();
     }
     vk::Result result;
@@ -355,7 +362,8 @@ bool Swapchain::Present(bool latency_frame) {
             .sType = VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV,
             .pNext = nullptr,
             .presentID = present_id,
-            .marker = VK_LATENCY_MARKER_PRESENT_END_NV,
+            .marker = plan.out_of_band ? VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_END_NV
+                                       : VK_LATENCY_MARKER_PRESENT_END_NV,
         };
         set_latency_marker(static_cast<VkDevice>(instance.GetDevice()),
                            static_cast<VkSwapchainKHR>(swapchain), &marker);

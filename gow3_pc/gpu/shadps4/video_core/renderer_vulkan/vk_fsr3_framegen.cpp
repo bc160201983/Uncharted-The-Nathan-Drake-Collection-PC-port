@@ -488,6 +488,26 @@ void Fsr3FrameGen::RetireFrame(u64 completed_frame_id) {
     }
 }
 
+void Fsr3FrameGen::Release() {
+    auto& m = *impl;
+    std::scoped_lock lock{m.mutex};
+    if (!m.context && !m.color_input && !m.depth_input && !m.fsr_output) {
+        return;
+    }
+    // Submitted commands may still reference the context, its bridge allocations or the
+    // imported conversion images. Keep the scheduler's current command buffer open while
+    // waiting, then tear the provider state down.
+    m.scheduler.WaitSubmitted();
+    m.DestroyContext();
+    m.DestroyImages();
+    m.pending_error_frame = 0;
+    m.hdr = false;
+    m.color_format = {};
+    m.display_width = m.display_height = 0;
+    m.render_width = m.render_height = 0;
+    m.error.clear();
+}
+
 Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs& inputs,
                                           vk::Image output_image, vk::ImageView output_view,
                                           vk::Format output_format, vk::ImageLayout& output_layout,

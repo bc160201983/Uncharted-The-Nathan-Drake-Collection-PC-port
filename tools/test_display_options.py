@@ -21,6 +21,7 @@ class UnifiedPickerTests(unittest.TestCase):
             ({"upscaler": "fsr4", "fsr1": "0"}, "fsr4"),
             ({"upscaler": "fsr411", "fsr1": "0"}, "fsr411"),
             ({"upscaler": "dlss", "fsr1": "0"}, "dlss"),
+            ({"upscaler": "xess", "fsr1": "0"}, "xess"),
         ]
         for ini, expected in cases:
             with self.subTest(ini=ini):
@@ -29,7 +30,7 @@ class UnifiedPickerTests(unittest.TestCase):
     def test_anti_aliasing_is_off_taa_and_locked_with_temporal(self):
         self.assertEqual(display.anti_aliasing_choice({"upscaler": "taa", "fsr1": "0"}), "taa")
         self.assertEqual(display.anti_aliasing_choice({"upscaler": "taa", "fsr1": "1"}), "taa")
-        for temporal in ("fsr3", "fsr4", "fsr411", "dlss"):
+        for temporal in ("fsr3", "fsr4", "fsr411", "dlss", "xess"):
             ini = {"upscaler": temporal, "fsr1": "0"}
             self.assertEqual(display.anti_aliasing_choice(ini), "off")
             self.assertTrue(display.anti_aliasing_locked(ini))
@@ -44,7 +45,7 @@ class UnifiedPickerTests(unittest.TestCase):
         self.assertEqual(display.choice_updates("off", taa=True),
                          {"upscaler": "taa", "fsr1": "0"})
         # Temporal upscalers force TAA and FSR 1 off even if TAA was selected.
-        for temporal in ("fsr3", "fsr4", "fsr411", "dlss"):
+        for temporal in ("fsr3", "fsr4", "fsr411", "dlss", "xess"):
             self.assertEqual(display.choice_updates(temporal, taa=True),
                              {"upscaler": temporal, "fsr1": "0"})
         # Switching back from a temporal upscaler to Off/FSR 1 does not resurrect TAA.
@@ -62,13 +63,14 @@ class UnifiedPickerTests(unittest.TestCase):
     def test_legacy_temporal_fsr1_is_normalized(self):
         self.assertEqual(display.normalize_upscaling({"upscaler": "fsr3", "fsr1": "1"}), {"fsr1": "0"})
         self.assertEqual(display.normalize_upscaling({"upscaler": "dlss", "fsr1": "1"}), {"fsr1": "0"})
+        self.assertEqual(display.normalize_upscaling({"upscaler": "xess", "fsr1": "1"}), {"fsr1": "0"})
         self.assertEqual(display.normalize_upscaling({"upscaler": "taa", "fsr1": "1"}), {})
         self.assertEqual(display.normalize_upscaling({"upscaler": "off", "fsr1": "1"}), {})
 
     def test_upscaling_activity(self):
         for choice in ("off",):
             self.assertFalse(display.upscaling_active(choice))
-        for choice in ("fsr1", "fsr3", "fsr4", "fsr411", "dlss"):
+        for choice in ("fsr1", "fsr3", "fsr4", "fsr411", "dlss", "xess"):
             self.assertTrue(display.upscaling_active(choice))
 
     def test_quality_preset_maps_to_runtime_preset(self):

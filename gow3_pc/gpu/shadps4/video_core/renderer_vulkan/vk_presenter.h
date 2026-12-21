@@ -208,6 +208,9 @@ private:
     void RenderOverlay(vk::CommandBuffer cmdbuf, vk::Extent2D extent);
     bool EnsureFrameGenImage(Frame* frame, u32 index, u32 width, u32 height, vk::Format format,
                              bool storage);
+    /// Destroys this frame's generated output images from index `keep` on. The frame must not be
+    /// in use by the presenter (the GPU thread owns it after GetRenderFrame).
+    void TrimFrameGenOutputs(Frame* frame, u32 keep);
     void RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf);
     bool PresentFrameGen(Frame* frame, u32 index);
 
@@ -240,7 +243,9 @@ private:
     std::vector<Frame> present_frames;
     std::queue<Frame*> free_queue;
     Frame* last_submit_frame;
-    bool frame_gen_reset{true};
+    /// Written by the GPU thread while recording a frame and set by the presenter thread when
+    /// frames are skipped, so the reset request is shared across both threads.
+    std::atomic<bool> frame_gen_reset{true};
     std::atomic<bool> reflex_sleep_pending{false};
     u64 last_frame_gen_serial{};
     u64 frame_gen_frame_id{};

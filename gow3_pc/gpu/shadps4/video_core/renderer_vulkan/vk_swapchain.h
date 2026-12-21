@@ -10,6 +10,7 @@
 #include <vulkan/vulkan.h>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/latency_markers.h"
 #include <vk_mem_alloc.h>
 
 namespace Frontend {
@@ -37,7 +38,9 @@ public:
 
     /// Presents the current image and move to the next one. `latency_frame` marks a real game
     /// frame for AMD Anti-Lag's PRESENT stage; generated/loading/blank frames leave it false.
-    bool Present(bool latency_frame = false);
+    /// `generated` marks a Frame Generation intermediate frame: it is attributed to the real
+    /// frame that follows it with VK_NV_low_latency2's OUT_OF_BAND_PRESENT markers.
+    bool Present(bool latency_frame = false, bool generated = false);
 
     bool IsHeadless() const { return headless; }
     vk::ImageLayout FinalLayout() const {
@@ -131,9 +134,11 @@ public:
     }
 
     /// gow3: the swapchain images' format now: HDR10 (A2B10G10R10, Rec. 2020 PQ) while HDR is on.
+    vk::Format GetImageFormatFor(bool hdr) const {
+        return hdr ? vk::Format::eA2B10G10R10UnormPack32 : surface_format.format;
+    }
     vk::Format GetImageFormat() const {
-        return needs_hdr.load(std::memory_order_acquire) ? vk::Format::eA2B10G10R10UnormPack32
-                                                         : surface_format.format;
+        return GetImageFormatFor(needs_hdr.load(std::memory_order_acquire));
     }
 
 private:
