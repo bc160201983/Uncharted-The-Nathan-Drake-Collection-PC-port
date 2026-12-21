@@ -1,0 +1,56 @@
+﻿From 0d10361f303df475186bfc93b7370945ab3a9f2a Mon Sep 17 00:00:00 2001
+From: ijdf <33270137+ijdf@users.noreply.github.com>
+Date: Tue, 10 Nov 2026 19:07:45 +1100
+Subject: [PATCH] Allow host-visible device-local fallback on UMA
+
+AI-assisted correctness fix. Preserve the invisible device-local heap preference on discrete GPUs, but accept a compatible host-visible device-local type when no preferred type exists. This fixes FSR context creation on Apple unified-memory Vulkan devices. The exact selection function passes 14 memory-layout cases in release and ASan/UBSan; the original fails four UMA cases. No game assets or private logs are included.
+---
+ .../ffx-1.1.4/sdk/src/backends/vk/ffx_vk.cpp    | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/upstream/ffx-1.1.4/sdk/src/backends/vk/ffx_vk.cpp b/upstream/ffx-1.1.4/sdk/src/backends/vk/ffx_vk.cpp
+index b2439b6..26fa1e8 100644
+--- a/upstream/ffx-1.1.4/sdk/src/backends/vk/ffx_vk.cpp
++++ b/upstream/ffx-1.1.4/sdk/src/backends/vk/ffx_vk.cpp
+@@ -425,6 +425,8 @@ uint32_t findMemoryTypeIndex(
+     vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProperties);
+ 
+     uint32_t bestCandidate = UINT32_MAX;
++    uint32_t visibleDeviceLocalFallback = UINT32_MAX;
++    VkMemoryPropertyFlags visibleDeviceLocalProperties = 0;
+ 
+     for (uint32_t i = 0; i < memProperties.memoryTypeCount; i++) {
+         const VkMemoryPropertyFlags memoryProperties = memProperties.memoryTypes[i].propertyFlags;
+@@ -439,9 +441,16 @@ uint32_t findMemoryTypeIndex(
+         if ((memRequirements.memoryTypeBits & (1u << i)) &&
+             (memoryProperties & requestedProperties) == requestedProperties) {
+ 
+-            // if just device-local memory is requested, make sure this is the invisible heap to prevent over-subscribing the local heap
+-            if (requestedProperties == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT && (memoryProperties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
++            // Prefer an invisible local heap on discrete GPUs, but UMA devices may
++            // expose only device-local types that are also host-visible. Such a
++            // type still satisfies the request and is a valid last-resort choice.
++            if (requestedProperties == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT && (memoryProperties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
++                if (visibleDeviceLocalFallback == UINT32_MAX) {
++                    visibleDeviceLocalFallback = i;
++                    visibleDeviceLocalProperties = memoryProperties;
++                }
+                 continue;
++            }
+ 
+             bestCandidate = i;
+             outProperties = memoryProperties;
+@@ -452,6 +461,10 @@ uint32_t findMemoryTypeIndex(
+         }
+     }
+ 
++    if (bestCandidate == UINT32_MAX && visibleDeviceLocalFallback != UINT32_MAX) {
++        outProperties = visibleDeviceLocalProperties;
++        return visibleDeviceLocalFallback;
++    }
+     return bestCandidate;
+ }
+ 
+-- 
+2.56.1.windows.2
+
