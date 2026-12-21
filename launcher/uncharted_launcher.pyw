@@ -277,20 +277,26 @@ CHEATS = (("invincible", "Invincible", "Nate takes no damage. All three games.")
 # diagnostic switches (GOW3_RWLOCK_FRONT, GOW3_SEMA_FRONT, GOW3_THREAD_FRONT, cache versions,
 # pipeline-binary size limits) and PGO build inputs (workflow dispatch only).
 HARDENING_TOGGLES = {
-    "shader_early_fragment_tests": ("GOW3_EARLY_FRAGMENT_TESTS", True),
     "shader_flatbuf_ubo": ("GOW3_FLATBUF_UBO", False),
     "shader_const_ubo": ("GOW3_CONST_UBO", False),
     "shader_fs_contract": ("GOW3_FS_CONTRACT", False),
     "shader_relaxed_float": ("GOW3_RELAXED_FLOAT", False),
-    "shader_nan_guard": ("GOW3_NAN_GUARD", True),
-    "shader_movrel_window": ("GOW3_MOVREL_WINDOW", True),
-    "shader_ao_center_texel": ("GOW3_AO_CENTER_TEXEL", True),
-    "jitter_viewport_pad": ("GOW3_JITTER_VIEWPORT_PAD", True),
-    "copy_family": ("GOW3_COPY_FAMILY", True),
-    "water_ripple_dt": ("UNCHARTED_WATER_RIPPLE_DT", True),
     "crash_reports": ("GOW3_CRASH_REPORT", True),
     "crash_minidumps": ("GOW3_CRASH_DUMP", False),
     "pipeline_binaries": ("GOW3_PIPELINE_BINARIES", False),
+}
+# Safe performance and visual fixes have no launcher switch: they are always requested. They
+# remain experimental environment overrides for developers running probe_uncharted.py directly,
+# but the launcher forces the fixed behaviour so an inherited variable or an old launcher.json
+# cannot silently turn a fix off.
+FIXED_ON_ENV = {
+    "GOW3_EARLY_FRAGMENT_TESTS": "1",
+    "GOW3_NAN_GUARD": "1",
+    "GOW3_MOVREL_WINDOW": "1",
+    "GOW3_AO_CENTER_TEXEL": "1",
+    "GOW3_JITTER_VIEWPORT_PAD": "1",
+    "GOW3_COPY_FAMILY": "1",
+    "UNCHARTED_WATER_RIPPLE_DT": "1",
 }
 LAUNCHER_DEFAULTS = {"game": "u1", "diagnostics": True, "game_dir": "", "check_updates": True, "language": "1",
                      "unlock": False, "parallel_warmup": "off",
@@ -328,17 +334,19 @@ def toggle_enabled(config, key, default=False):
 
 
 def hardening_env(config):
-    """Environment for the global HARDENING_TOGGLES rows and the parallel warm-up choice.
+    """Environment for the optional hardening rows, fixed-on fixes and parallel warm-up.
 
     Called for every launch (tools/probe_uncharted.py copies os.environ into the runtime's env).
     Every variable is written, so a value inherited from an older launch cannot keep a feature on
     that the launcher has switched off. GOW3_CONST_UBO is forced off without GOW3_FLATBUF_UBO=1:
-    constant-only uniform buffers are a specialization of the flat uniform-block path.
+    constant-only uniform buffers are a specialization of the flat uniform-block path. Safe
+    fixes are always on.
     Per-game live settings (trophy_names) travel in probe-u*.ini (GOW3_CONFIG) instead, so one
     game's environment cannot override another game's choice in the Collection menu."""
     env = {}
     for key, (variable, default) in HARDENING_TOGGLES.items():
         env[variable] = "1" if toggle_enabled(config, key, default) else "0"
+    env.update(FIXED_ON_ENV)
     if env["GOW3_FLATBUF_UBO"] != "1":
         env["GOW3_CONST_UBO"] = "0"
     # "off"/unset/0 keep the serial warm-up (vk_warmup_inbox.h: ParallelWarmupThreads); "auto" or
@@ -2382,16 +2390,19 @@ class Launcher:
         return self.widgets[key]
 
     def refresh_shader_opt_controls(self):
-        """Constant-only uniform buffers need the flat uniform-block path: grey the child toggle
-        out while that parent is off (the runtime ignores it then too)."""
+        """The constant-only uniform block needs the flat uniform-block parent.
+
+        Its whole row uses regular description text while available, and is dimmed (including
+        the title and description) when unavailable so it never looks like an active white row."""
         widget = self.widgets.get("shader_const_ubo")
         if not isinstance(widget, Toggle):
             return
         enabled = toggle_enabled(self.config, "shader_flatbuf_ubo", False)
         widget.set_enabled(enabled)
-        hint = getattr(widget, "hint_label", None)
-        if hint is not None:
-            hint.config(fg=TEXT if enabled else MUTED)
+        colour = MUTED if enabled else DIM
+        for label in (getattr(widget, "title_label", None), getattr(widget, "hint_label", None)):
+            if label is not None:
+                label.config(fg=colour)
 
     def page_setup(self):
         page = self.page()
@@ -2723,14 +2734,14 @@ class Launcher:
                         "separate from Paper white and UI brightness. Also in the in-game Image tab.",
                         [("200", "200"), ("300", "300"), ("500", "500"), ("700", "700"),
                          ("1000", "1000")], recommended="500")
-        self.ini_toggle(page, "show_fps", "Show performance counter",
-                        "FPS, temperatures and memory in a corner of the screen. Insert, then the Overlay "
-                        "tab, changes it in the game too.")
         self.ini_toggle(page, "trophy_names", "Show trophy names and descriptions",
                         "In the Trophies tab of the in-game menu and on trophy-earned popups: trophy "
                         "names and descriptions read from your own copy of the game. Off shows trophy "
                         "pictures only. Live: the in-game Trophies tab has the same checkbox, and the "
                         "choice is saved per game in its settings file (probe-u*.ini).")
+        self.ini_toggle(page, "show_fps", "Show performance counter",
+                        "FPS, temperatures and memory in a corner of the screen. Insert, then the Overlay "
+                        "tab, changes it in the game too.")
         self.overlay_panel(page)
         self.refresh_frame_gen_multiplier()
         self.sync_sharpening()
@@ -2973,13 +2984,6 @@ class Launcher:
             "(at most 6). 2-6: that many workers. Turn it off if a game hangs while preparing.",
             parallel_warmup)
 
-        self.config_toggle(
-            page, "water_ripple_dt", "Water ripples follow frame time above 60 FPS (all games, next launch)",
-            "Fixes rain and water ripples running too fast above 60 FPS: each simulation step now "
-            "follows frame time, capped at 1/60 s as it is at 60 FPS. Applied to the game executable "
-            "when the game starts (all three games; needs update 1.02), so it is not live: relaunch "
-            "the game to apply a change. Off restores the original fixed 1/60 s step.")
-
         def multithreaded(parent):
             return Toggle(parent, self.s, self.game_settings()["multithreaded"],
                           lambda v: self.change_game_setting("multithreaded", v))
@@ -3027,13 +3031,6 @@ class Launcher:
                  wraplength=self.width - 2 * self.px(40) - self.px(30), justify="left").pack(
             side="top", fill="x", pady=(0, self.px(8)))
         self.config_toggle(
-            page, "shader_early_fragment_tests", "Early fragment tests (recommended on)",
-            "On by default: when the game asks for its depth/stencil test before the pixel shader, "
-            "the shader now requests it on the GPU, so hidden pixels are rejected before shading. "
-            "Off restores late tests for A/B testing. Shaders that write depth or a stencil reference "
-            "always keep late tests. Takes effect on the next launch; changing it gives the affected "
-            "pipelines a separate cache key, so they compile once after a change.")
-        self.config_toggle(
             page, "shader_flatbuf_ubo", "Uniform-buffer shader constants (experimental)",
             "Experimental opt-in. Passes each shader's flat constant data as a 64 KiB uniform buffer "
             "instead of a storage buffer: can lower draw cost on some cards. Needs "
@@ -3043,11 +3040,12 @@ class Launcher:
             "changed shaders compile once under their own cache names.")
         self.config_toggle(
             page, "shader_const_ubo", "Constant-only buffers in uniform blocks (experimental)",
-            "Only works with 'Uniform-buffer shader constants' above turned on; disabled while that "
-            "is off. Also passes guest buffers read only by scalar constant loads as uniform blocks: "
-            "a small draw-cost saving in testing, no measured route gain, and reads past the 64 KiB "
-            "block return zeros. Same AMD Windows particle-artefact risk as above. Next launch; "
+            "Only works with 'Uniform-buffer shader constants' above turned on; greyed out while "
+            "that is off. Also passes guest buffers read only by scalar constant loads as uniform "
+            "blocks: a small draw-cost saving in testing, no measured route gain, and reads past "
+            "the 64 KiB block return zeros. Shares the experimental risk note above. Next launch; "
             "changed shaders compile once under their own cache names.")
+        self.refresh_shader_opt_controls()
         self.config_toggle(
             page, "shader_fs_contract", "Fragment FMA contraction (experimental)",
             "Opt-in. Lets the driver fuse multiply-adds in pixel shaders into FMA instructions: can "
@@ -3063,41 +3061,6 @@ class Launcher:
             "vertex and compute shaders keep the exact modes. Next launch; changed shaders compile "
             "once under their own cache names.")
         self.config_toggle(
-            page, "shader_nan_guard", "Guard float colour outputs from NaN (recommended on)",
-            "On by default: NaN written to a floating-point colour target becomes 0, so one bad "
-            "pixel cannot grow into a black 16x16 block through the games' tiled post-processing "
-            "(seen in Uncharted 2 on Steam Deck / RADV). Infinity is left unchanged. Off restores "
-            "the raw game outputs for A/B testing. Shaders compile once under their own cache name.")
-        self.config_toggle(
-            page, "shader_movrel_window", "Bound Uncharted 2 tiled-lighting selects (recommended on)",
-            "On by default for one Uncharted 2 lighting shader: its register-indexed select only "
-            "reaches the four-register light mask instead of selecting among all allocated "
-            "registers on every light-loop iteration. The upstream port measured 47 -> 55 FPS in "
-            "a dense scene with the image unchanged. Off restores the full select range. Next "
-            "launch; the shader compiles once under its own cache name.")
-        self.config_toggle(
-            page, "shader_ao_center_texel", "Ambient-occlusion centers on texel centers (RTX stripes fix, recommended on)",
-            "On by default: the games' ambient-occlusion compute shaders read center depth and "
-            "normals on a boundary between full-size texels. On some NVIDIA RTX cards the sampler "
-            "picks one neighbor in a repeating pattern, making vertical stripes fixed to the "
-            "screen. The fix reads the center of the exact texel instead, keeping the AO kernel "
-            "and blur unchanged. Off uses the game's original coordinates for A/B testing. Next "
-            "launch; affected shaders compile once under their own cache name.")
-        self.config_toggle(
-            page, "jitter_viewport_pad", "Pad jittered viewports by 1 pixel (edge flicker fix, recommended on)",
-            "On by default: negative temporal jitter can put the viewport's bottom/right edge a "
-            "fraction inside the target, leaving a flickering bright line with FSR 3, TAA, XeSS or "
-            "FSR 4. The jittered viewport is padded by one pixel (half on each side); the picture "
-            "center, jitter and scale are unchanged. Off restores the unpadded viewport for A/B "
-            "testing. Next launch.")
-        self.config_toggle(
-            page, "copy_family", "Use a spare GPU queue for uploads (single-queue GPUs, recommended on)",
-            "On by default where the graphics card offers only one graphics queue (some Intel Arc "
-            "and AMD Windows/RADV systems): upload copies take an urgent queue from another queue "
-            "family when available, with buffers shared between them. This can remove long "
-            "level-load stalls. Off keeps the old single-queue path; restart required. If a driver "
-            "misbehaves with it, turn it off and report.")
-        self.config_toggle(
             page, "pipeline_binaries", "Cache Vulkan pipeline binaries (experimental, next launch)",
             "Experimental, off by default; restart required. Saves compiled Vulkan pipelines to a "
             "bounded on-disk store: at most 256 KiB per pipeline and 256 MiB in total (fixed "
@@ -3106,8 +3069,6 @@ class Launcher:
             "faster; larger binaries such as NVIDIA's (~2 MB) are skipped and the driver's own "
             "cache is used. Restored binaries may stay in RAM in the driver, so watch memory use. "
             "Off removes old cached pipeline binaries on the next launch.")
-        self.refresh_shader_opt_controls()
-
         self.fps_note = tk.Label(page, text="", font=self.f_small, bg=BG, fg=GOLD, anchor="w")
         self.fps_note.pack(side="top", fill="x")
         self.update_fps_note()

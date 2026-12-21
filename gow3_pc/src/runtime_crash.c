@@ -639,15 +639,22 @@ static DWORD WINAPI crash_writer_thread(LPVOID unused) {
         }
     }
     if (job->dump_wanted && job->dmp_handle != INVALID_HANDLE_VALUE && g_minidump_write) {
-        /* IndirectlyReferencedMemory | UnloadedModules | ProcessThreadData | ThreadInfo: every
-         * thread's stack/registers and the memory they point at, not the gigabytes of guest maps. */
-        const unsigned flags = 0x40u | 0x20u | 0x100u | 0x1000u;
+        /* MiniDumpNormal | MiniDumpWithThreadInfo: modules, every thread's registers and stack.
+         * Do not add IndirectlyReferencedMemory or ProcessThreadData here: dbghelp walks every
+         * pointer found on every thread's stack (including guest addresses into multi-GB mappings
+         * and driver stacks stopped in a lost device) and can spin past the timeout, leaving a
+         * 0-byte .dmp and freezing the game on exit. This dump is deliberately small and is
+         * written by a helper thread that the parent stops after GOW3_CRASH_DUMP_TIMEOUT_MS. */
+        const unsigned flags = 0x1000u; /* MiniDumpNormal (0) | MiniDumpWithThreadInfo */
         CrashMinidumpExceptionInfo exception = {job->thread_id, (EXCEPTION_POINTERS *)job->native_context, FALSE};
         BOOL ok = g_minidump_write(GetCurrentProcess(), GetCurrentProcessId(), job->dmp_handle, (int)flags,
                                    &exception, NULL, NULL);
         if (ok) {
             FlushFileBuffers(job->dmp_handle);
-            __atomic_store_n(&job->dump_ok, 1, __ATOMIC_RELEASE);
+            LARGE_INTEGER size = {0};
+            if (GetFileSizeEx(job->dmp_handle, &size) && size.QuadPart > 0) {
+                __atomic_store_n(&job->dump_ok, 1, __ATOMIC_RELEASE);
+            }
         }
     }
     return 0;
@@ -1025,12 +1032,29 @@ int gow3_crash_report(int kind, const void *native_context, const char *reason) 
             __atomic_store_n(&job->txt_ok, 1, __ATOMIC_RELEASE);
         }
     }
+    if (timed_out && writer) {
+        /* The writer is stuck inside dbghelp on a lost device. Stop it, close what it held and
+         * remove the incomplete .dmp rather than leave a misleading 0-byte file behind. */
+        TerminateThread(writer, 1);
+        WaitForSingleObject(writer, 1000);
+        CloseHandle(writer);
+        if (job->txt_handle != INVALID_HANDLE_VALUE) CloseHandle(job->txt_handle);
+        if (job->dmp_handle != INVALID_HANDLE_VALUE) CloseHandle(job->dmp_handle);
+        job->txt_handle = INVALID_HANDLE_VALUE;
+        job->dmp_handle = INVALID_HANDLE_VALUE;
+        DeleteFileW(job->dmp_path_w);
+    }
     int txt_ok = __atomic_load_n(&job->txt_ok, __ATOMIC_ACQUIRE);
     int dump_ok = __atomic_load_n(&job->dump_ok, __ATOMIC_ACQUIRE);
     crash_print_paths(job->txt_path, job->dmp_path, txt_ok, job->dump_wanted != 0, dump_ok, timed_out);
     if (!timed_out) {
         if (job->txt_handle != INVALID_HANDLE_VALUE) CloseHandle(job->txt_handle);
         if (job->dmp_handle != INVALID_HANDLE_VALUE) CloseHandle(job->dmp_handle);
+        if (job->dump_wanted && !dump_ok && job->dmp_path[0]) {
+            /* A failed or empty dump is not useful to a debugger: remove it; the text report
+             * and the "Crash dump: not written" line still explain what happened. */
+            DeleteFileW(job->dmp_path_w);
+        }
     }
 #else
     CrashRegs regs;

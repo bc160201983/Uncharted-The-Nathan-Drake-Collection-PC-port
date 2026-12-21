@@ -32,38 +32,37 @@ launcher = importlib.util.module_from_spec(_spec)
 _loader.exec_module(launcher)
 
 TOGGLE_DEFAULTS = {
-    "shader_early_fragment_tests": True,
     "shader_flatbuf_ubo": False,
     "shader_const_ubo": False,
     "shader_fs_contract": False,
     "shader_relaxed_float": False,
-    "shader_nan_guard": True,
-    "shader_movrel_window": True,
-    "shader_ao_center_texel": True,
-    "jitter_viewport_pad": True,
-    "copy_family": True,
-    "water_ripple_dt": True,
     "crash_reports": True,
     "crash_minidumps": False,
     "pipeline_binaries": False,
 }
-# The environment variables each new launcher toggle owns (GOW3_CONST_UBO depends on FLATBUF).
+# The environment variables each optional launcher toggle owns.
 TOGGLE_ENV = {
-    "shader_early_fragment_tests": "GOW3_EARLY_FRAGMENT_TESTS",
     "shader_flatbuf_ubo": "GOW3_FLATBUF_UBO",
     "shader_const_ubo": "GOW3_CONST_UBO",
     "shader_fs_contract": "GOW3_FS_CONTRACT",
     "shader_relaxed_float": "GOW3_RELAXED_FLOAT",
-    "shader_nan_guard": "GOW3_NAN_GUARD",
-    "shader_movrel_window": "GOW3_MOVREL_WINDOW",
-    "shader_ao_center_texel": "GOW3_AO_CENTER_TEXEL",
-    "jitter_viewport_pad": "GOW3_JITTER_VIEWPORT_PAD",
-    "copy_family": "GOW3_COPY_FAMILY",
-    "water_ripple_dt": "UNCHARTED_WATER_RIPPLE_DT",
     "crash_reports": "GOW3_CRASH_REPORT",
     "crash_minidumps": "GOW3_CRASH_DUMP",
     "pipeline_binaries": "GOW3_PIPELINE_BINARIES",
 }
+# Safe performance/visual fixes have no launcher option and are always forced on.
+FIXED_ON = {
+    "GOW3_EARLY_FRAGMENT_TESTS": "1",
+    "GOW3_NAN_GUARD": "1",
+    "GOW3_MOVREL_WINDOW": "1",
+    "GOW3_AO_CENTER_TEXEL": "1",
+    "GOW3_JITTER_VIEWPORT_PAD": "1",
+    "GOW3_COPY_FAMILY": "1",
+    "UNCHARTED_WATER_RIPPLE_DT": "1",
+}
+REMOVED_OPTIONS = ("shader_early_fragment_tests", "shader_nan_guard",
+                   "shader_movrel_window", "shader_ao_center_texel", "jitter_viewport_pad",
+                   "copy_family", "water_ripple_dt")
 EXECUTABLES = ("eboot.bin", "big2-ps4_Shipping.elf", "big3-ps4_Shipping.elf")
 
 
@@ -81,21 +80,15 @@ class ToggleDefaultsAndMappingTests(unittest.TestCase):
     def test_hardening_env_defaults(self):
         env = launcher.hardening_env({})
         self.assertEqual(env, {
-            "GOW3_EARLY_FRAGMENT_TESTS": "1",
             "GOW3_FLATBUF_UBO": "0",
             "GOW3_CONST_UBO": "0",
             "GOW3_FS_CONTRACT": "0",
             "GOW3_RELAXED_FLOAT": "0",
-            "GOW3_NAN_GUARD": "1",
-            "GOW3_MOVREL_WINDOW": "1",
-            "GOW3_AO_CENTER_TEXEL": "1",
-            "GOW3_JITTER_VIEWPORT_PAD": "1",
-            "GOW3_COPY_FAMILY": "1",
-            "UNCHARTED_WATER_RIPPLE_DT": "1",
             "GOW3_CRASH_REPORT": "1",
             "GOW3_CRASH_DUMP": "0",
             "GOW3_PIPELINE_BINARIES": "0",
             "GOW3_PARALLEL_WARMUP": "0",
+            **FIXED_ON,
         })
         # The live per-game setting travels in probe-u*.ini via GOW3_CONFIG, not as a global env.
         self.assertNotIn("GOW3_TROPHY_NAMES_SHOW", env)
@@ -104,33 +97,36 @@ class ToggleDefaultsAndMappingTests(unittest.TestCase):
     def test_each_toggle_flips_only_its_environment_variable(self):
         for key, default in TOGGLE_DEFAULTS.items():
             if key == "shader_const_ubo":
-                continue  # dependent, covered separately
+                continue  # dependent on the parent, covered separately
             variable = TOGGLE_ENV[key]
             with self.subTest(key=key):
                 env = launcher.hardening_env({key: not default})
                 self.assertEqual(env[variable], "0" if default else "1")
-                self.assertEqual(env[TOGGLE_ENV["shader_const_ubo"]], "0")
+                self.assertEqual(env["GOW3_CONST_UBO"], "0")
+                for fixed, value in FIXED_ON.items():
+                    self.assertEqual(env[fixed], value, fixed)
                 # Every other independent toggle keeps its default mapping.
                 for other, other_default in TOGGLE_DEFAULTS.items():
-                    if other in (key, "shader_const_ubo"):
+                    if other == key:
                         continue
                     self.assertEqual(env[TOGGLE_ENV[other]], "1" if other_default else "0", other)
 
     def test_const_ubo_depends_on_flatbuf_ubo(self):
-        # Enabling the child without the parent is ignored on purpose.
         env = launcher.hardening_env({"shader_const_ubo": True})
-        self.assertEqual(env["GOW3_FLATBUF_UBO"], "0")
-        self.assertEqual(env["GOW3_CONST_UBO"], "0")
+        self.assertEqual((env["GOW3_FLATBUF_UBO"], env["GOW3_CONST_UBO"]), ("0", "0"))
         env = launcher.hardening_env({"shader_flatbuf_ubo": False, "shader_const_ubo": True})
-        self.assertEqual(env["GOW3_FLATBUF_UBO"], "0")
-        self.assertEqual(env["GOW3_CONST_UBO"], "0")
-        # With the parent on, the child follows its own value.
+        self.assertEqual((env["GOW3_FLATBUF_UBO"], env["GOW3_CONST_UBO"]), ("0", "0"))
         env = launcher.hardening_env({"shader_flatbuf_ubo": True, "shader_const_ubo": True})
-        self.assertEqual(env["GOW3_FLATBUF_UBO"], "1")
-        self.assertEqual(env["GOW3_CONST_UBO"], "1")
+        self.assertEqual((env["GOW3_FLATBUF_UBO"], env["GOW3_CONST_UBO"]), ("1", "1"))
         env = launcher.hardening_env({"shader_flatbuf_ubo": True, "shader_const_ubo": False})
-        self.assertEqual(env["GOW3_FLATBUF_UBO"], "1")
-        self.assertEqual(env["GOW3_CONST_UBO"], "0")
+        self.assertEqual((env["GOW3_FLATBUF_UBO"], env["GOW3_CONST_UBO"]), ("1", "0"))
+
+    def test_safe_fixes_are_always_on_and_old_switches_are_ignored(self):
+        # Old configs cannot disable safe fixes that no longer have a launcher switch.
+        config = {key: False for key in REMOVED_OPTIONS}
+        env = launcher.hardening_env(config)
+        for variable, value in FIXED_ON.items():
+            self.assertEqual(env[variable], value, variable)
 
     def test_string_and_number_toggle_values(self):
         self.assertTrue(launcher.toggle_enabled({"x": "1"}, "x"))
@@ -139,8 +135,8 @@ class ToggleDefaultsAndMappingTests(unittest.TestCase):
         self.assertFalse(launcher.toggle_enabled({"x": "off"}, "x"))
         self.assertTrue(launcher.toggle_enabled({}, "x", True))
         self.assertFalse(launcher.toggle_enabled({}, "x", False))
-        # An explicitly stored false/true always wins over the default.
-        self.assertEqual(launcher.hardening_env({"shader_early_fragment_tests": "0"})["GOW3_EARLY_FRAGMENT_TESTS"], "0")
+        # Optional values still follow stored strings; old fixed-fix keys are ignored.
+        self.assertEqual(launcher.hardening_env({"shader_early_fragment_tests": "0"})["GOW3_EARLY_FRAGMENT_TESTS"], "1")
         self.assertEqual(launcher.hardening_env({"pipeline_binaries": "true"})["GOW3_PIPELINE_BINARIES"], "1")
 
     def test_play_passes_hardening_env_and_keeps_trophy_names_per_game(self):
@@ -180,12 +176,13 @@ class WaterRippleMappingTests(unittest.TestCase):
                 self.assertEqual(probe.water_ripple_dt_patches(executable),
                                  probe.WATER_RIPPLE_DT_PATCHES[executable])
 
-    def test_probe_skips_the_patch_when_the_launcher_toggle_is_off(self):
+    def test_old_water_ripple_off_setting_is_ignored_by_the_launcher(self):
         env = launcher.hardening_env({"water_ripple_dt": False})
-        self.assertEqual(env["UNCHARTED_WATER_RIPPLE_DT"], "0")
+        self.assertEqual(env["UNCHARTED_WATER_RIPPLE_DT"], "1")
         with mock.patch.dict(os.environ, {"UNCHARTED_WATER_RIPPLE_DT": env["UNCHARTED_WATER_RIPPLE_DT"]}, clear=True):
             for executable in EXECUTABLES:
-                self.assertEqual(probe.water_ripple_dt_patches(executable), [])
+                self.assertEqual(probe.water_ripple_dt_patches(executable),
+                                 probe.WATER_RIPPLE_DT_PATCHES[executable])
 
     def test_explicit_on_is_not_overwritten(self):
         with mock.patch.dict(os.environ, {"UNCHARTED_WATER_RIPPLE_DT": "1"}, clear=True):
@@ -313,25 +310,24 @@ class SettingsPersistenceTests(unittest.TestCase):
         for key, default in TOGGLE_DEFAULTS.items():
             config[key] = not default
         config["shader_flatbuf_ubo"] = True
-        config["shader_const_ubo"] = True
         config["parallel_warmup"] = "5"
         launcher.write_config(config)
         again = launcher.read_config()
         for key, default in TOGGLE_DEFAULTS.items():
-            self.assertIs(again[key], not default if key != "shader_const_ubo" else True, key)
+            self.assertIs(again[key], not default, key)
         self.assertEqual(again["parallel_warmup"], "5")
-        # The env follows what was persisted (and CONST_UBO follows its parent).
+        # The env follows what was persisted; safe fixes stay on and constant-only buffers off.
         env = launcher.hardening_env(again)
-        self.assertEqual(env["GOW3_EARLY_FRAGMENT_TESTS"], "0")
         self.assertEqual(env["GOW3_FLATBUF_UBO"], "1")
         self.assertEqual(env["GOW3_CONST_UBO"], "1")
         self.assertEqual(env["GOW3_FS_CONTRACT"], "1")
         self.assertEqual(env["GOW3_RELAXED_FLOAT"], "1")
-        self.assertEqual(env["UNCHARTED_WATER_RIPPLE_DT"], "0")
         self.assertEqual(env["GOW3_CRASH_REPORT"], "0")
         self.assertEqual(env["GOW3_CRASH_DUMP"], "1")
         self.assertEqual(env["GOW3_PIPELINE_BINARIES"], "1")
         self.assertEqual(env["GOW3_PARALLEL_WARMUP"], "5")
+        for variable, value in FIXED_ON.items():
+            self.assertEqual(env[variable], value, variable)
 
     def test_trophy_names_is_per_game_runtime_ini_setting(self):
         # Missing key: on (the runtime's default and the launcher's INI_DEFAULTS).
@@ -445,51 +441,52 @@ class LauncherUiWiringTests(unittest.TestCase):
         self.assertIsInstance(app.widgets["parallel_warmup"], launcher.Segmented)
         self.assertIsInstance(app.widgets["trophy_names"], launcher.Toggle)
 
-        self.assertTrue(app.widgets["shader_early_fragment_tests"].value)
+        for key in REMOVED_OPTIONS:
+            self.assertNotIn(key, app.widgets, key)
+            self.assertNotIn(key, launcher.HARDENING_TOGGLES, key)
         self.assertFalse(app.widgets["shader_flatbuf_ubo"].value)
-        self.assertFalse(app.widgets["shader_const_ubo"].value)
-        self.assertFalse(app.widgets["shader_const_ubo"].enabled)  # parent is off by default
+        const = app.widgets["shader_const_ubo"]
+        self.assertFalse(const.value)
+        self.assertFalse(const.enabled)
+        self.assertEqual(str(const.title_label.cget("fg")), launcher.DIM)
+        self.assertEqual(str(const.hint_label.cget("fg")), launcher.DIM)
         self.assertFalse(app.widgets["shader_fs_contract"].value)
         self.assertFalse(app.widgets["shader_relaxed_float"].value)
-        self.assertTrue(app.widgets["shader_nan_guard"].value)
-        self.assertTrue(app.widgets["shader_movrel_window"].value)
-        self.assertTrue(app.widgets["shader_ao_center_texel"].value)
-        self.assertTrue(app.widgets["jitter_viewport_pad"].value)
-        self.assertTrue(app.widgets["copy_family"].value)
-        self.assertTrue(app.widgets["water_ripple_dt"].value)
         self.assertTrue(app.widgets["crash_reports"].value)
         self.assertFalse(app.widgets["crash_minidumps"].value)
         self.assertFalse(app.widgets["pipeline_binaries"].value)
         self.assertEqual(app.widgets["parallel_warmup"].value, "off")
         self.assertTrue(app.widgets["trophy_names"].value)
 
-        # Shader toggles: off/on through the widgets, saved in launcher.json and mapped to env.
-        app.widgets["shader_early_fragment_tests"].set(False, notify=True)
+        # Experimental shader toggles: on through the widgets, saved and mapped to env.
         app.widgets["shader_fs_contract"].set(True, notify=True)
         app.widgets["shader_relaxed_float"].set(True, notify=True)
+        app.widgets["shader_flatbuf_ubo"].set(True, notify=True)
         env = launcher.hardening_env(app.config)
-        self.assertEqual(env["GOW3_EARLY_FRAGMENT_TESTS"], "0")
         self.assertEqual(env["GOW3_FS_CONTRACT"], "1")
         self.assertEqual(env["GOW3_RELAXED_FLOAT"], "1")
-
-        # Dependent uniform-buffer toggle: disabled without the parent, enabled with it.
-        app.widgets["shader_flatbuf_ubo"].set(True, notify=True)
-        self.assertTrue(app.widgets["shader_const_ubo"].enabled)
-        app.widgets["shader_const_ubo"].set(True, notify=True)
+        self.assertEqual((env["GOW3_FLATBUF_UBO"], env["GOW3_CONST_UBO"]), ("1", "0"))
+        self.assertTrue(const.enabled)
+        # The dependent row uses regular description text while available, never white, and
+        # is dimmed while unavailable.
+        self.assertEqual(str(const.title_label.cget("fg")), launcher.MUTED)
+        self.assertEqual(str(const.hint_label.cget("fg")), launcher.MUTED)
+        self.assertNotEqual(str(const.title_label.cget("fg")), launcher.TEXT)
+        const.set(True, notify=True)
         env = launcher.hardening_env(app.config)
         self.assertEqual((env["GOW3_FLATBUF_UBO"], env["GOW3_CONST_UBO"]), ("1", "1"))
         app.widgets["shader_flatbuf_ubo"].set(False, notify=True)
-        self.assertFalse(app.widgets["shader_const_ubo"].enabled)
+        self.assertFalse(const.enabled)
+        self.assertEqual(str(const.title_label.cget("fg")), launcher.DIM)
+        self.assertEqual(str(const.hint_label.cget("fg")), launcher.DIM)
         env = launcher.hardening_env(app.config)
         self.assertEqual((env["GOW3_FLATBUF_UBO"], env["GOW3_CONST_UBO"]), ("0", "0"))
 
-        # Water ripple, crash diagnostics and pipeline binaries.
-        app.widgets["water_ripple_dt"].set(False, notify=True)
+        # Crash diagnostics and pipeline binaries.
         app.widgets["crash_reports"].set(False, notify=True)
         app.widgets["crash_minidumps"].set(True, notify=True)
         app.widgets["pipeline_binaries"].set(True, notify=True)
         env = launcher.hardening_env(app.config)
-        self.assertEqual(env["UNCHARTED_WATER_RIPPLE_DT"], "0")
         self.assertEqual(env["GOW3_CRASH_REPORT"], "0")
         self.assertEqual(env["GOW3_CRASH_DUMP"], "1")
         self.assertEqual(env["GOW3_PIPELINE_BINARIES"], "1")
@@ -511,12 +508,10 @@ class LauncherUiWiringTests(unittest.TestCase):
 
         # Everything persisted in launcher.json with the expected types.
         saved = json.loads(launcher.CONFIG_FILE.read_text(encoding="utf-8"))
-        self.assertIs(saved["shader_early_fragment_tests"], False)
         self.assertIs(saved["shader_fs_contract"], True)
         self.assertIs(saved["shader_relaxed_float"], True)
         self.assertIs(saved["shader_flatbuf_ubo"], False)
         self.assertIs(saved["shader_const_ubo"], True)
-        self.assertIs(saved["water_ripple_dt"], False)
         self.assertIs(saved["crash_reports"], False)
         self.assertIs(saved["crash_minidumps"], True)
         self.assertIs(saved["pipeline_binaries"], True)
@@ -532,6 +527,15 @@ class LauncherUiWiringTests(unittest.TestCase):
         app.reload_ini()
         app.refresh_controls()
         self.assertTrue(app.widgets["trophy_names"].value)
+
+    def test_performance_counter_row_is_below_the_trophy_names_row(self):
+        app = self.make_app()
+        trophy_row = app.widgets["trophy_names"].master
+        counter_row = app.widgets["show_fps"].master
+        page = trophy_row.master
+        order = page.pack_slaves()
+        self.assertLess(order.index(trophy_row), order.index(counter_row))
+        self.assertTrue(app.widgets["show_fps"].title_label.cget("text") == "Show performance counter")
 
 
 class ParallelWarmupConfigCompatibilityTests(unittest.TestCase):

@@ -45,7 +45,15 @@ Player-facing highlights are in [tools/release-notes/v0.9.0.md](tools/release-no
   presets now use temporal upscaling instead of native render resolutions: Medium 720p ->
   1080p, High 1712x960 -> 1440p, Ultra 2560x1440 -> 4K, all Quality, with the provider chosen
   per card (DLSS on RTX, FSR 4 on RX 9000, XeSS on discrete Arc, FSR 3.1 otherwise/fallback);
-  Low and iGPU keep FSR 1. README credits and license notes updated for all 0.9.0 components.
+  Low and iGPU keep FSR 1. Safe performance/visual fixes are always on rather than launcher
+  options (water ripples, early fragment tests, NaN guard, tiled-lighting bound, AO center,
+  viewport padding, copy queue); only experimental shader modes, pipeline binaries, crash
+  reports/minidumps and warm-up remain optional. The HDR tone pass keeps storage-buffer
+  descriptors under the constant-only uniform-buffer experiment, fixing device-lost crashes
+  from a layout/module descriptor mismatch; its dependent row is description-coloured when
+  available and dimmed when unavailable. Crash minidumps use MiniDumpNormal+ThreadInfo so a GPU
+  device loss does not spin in indirect-memory scanning, and failed/timed-out dumps are removed
+  instead of left at 0 bytes. README credits and license notes updated for all 0.9.0 components.
 - **Update folders and Stop** (#387, #434/#436/#322): Stop lets the game exit so its temporary
   view is removed (with fallback), failed launches remove stale views, a decrypted 1.02 update
   is accepted without `sce_sys/param.sfo`, and update/PkgTool errors name the actual missing
