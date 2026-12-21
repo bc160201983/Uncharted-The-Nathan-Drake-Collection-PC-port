@@ -1,12 +1,12 @@
-# Changelog
+﻿# Changelog
 
 Uncharted: The Nathan Drake Collection PC port, by **BilalReloaded**
 ([YouTube](https://www.youtube.com/@BilalReloaded/videos), [GitHub](https://github.com/bc160201983)).
 Technical details of every item: [analysis/STATUS.md](analysis/STATUS.md).
 
-## 21 December 2026 (0.8.7)
+## 21 December 2026 (0.9.0)
 
-Player-facing highlights are in [tools/release-notes/v0.8.7.md](tools/release-notes/v0.8.7.md).
+Player-facing highlights are in [tools/release-notes/v0.9.0.md](tools/release-notes/v0.9.0.md).
 
 - **HDR10 output** (PR #156, moistman7, and integration fixes): scene tone mapping and Rec.2020
   PQ output through every upscaler, live HDR toggle and automatic fallback when HDR10 is not
