@@ -2474,14 +2474,16 @@ class Launcher:
                         "final frame, depth and camera motion (the HUD/menus are interpolated with "
                         "the picture). NVIDIA DLSS needs DLSS selected, an RTX 40/50 GPU and "
                         "nvngx_dlssg.dll; AMD FSR 3 is the built-in native Vulkan path (2x only) and "
-                        "needs an anti-aliasing/upscaler other than Off (FSR 3.1, FSR 4, TAA or DLSS). "
+                        "needs an anti-aliasing/upscaler other than Off (FSR 3.1, FSR 4, FSR 4.1.1, "
+                        "TAA, DLSS or XeSS). "
                         "For extra frames above the display rate, raise the frame limit above 60. "
                         "VSync can be on or off. Also in the in-game menu.",
                         [("0", "Off"), ("1", "NVIDIA DLSS"), ("2", "AMD FSR 3")], recommended="0")
         self.ini_choice(page, "frame_gen_multiplier", "Frame Generation multiplier",
                         "Total output multiplier: 2x presents one generated frame per rendered frame. "
-                        "AMD FSR 3 is 2x only; NVIDIA DLSS uses what the GPU/driver supports (up to "
-                        "4x currently; higher needs Multi Frame Generation). Also in the in-game menu.",
+                        "AMD FSR 3 is 2x only; NVIDIA DLSS is capped at what the GPU/driver reports "
+                        "(3x and above need Multi Frame Generation; the game clamps the value to its "
+                        "maximum). Also in the in-game menu.",
                         [("2", "2x"), ("3", "3x"), ("4", "4x"), ("5", "5x"), ("6", "6x"),
                          ("7", "7x"), ("8", "8x")], recommended="2")
         self.ini_toggle(page, "hdr", "HDR10 output",

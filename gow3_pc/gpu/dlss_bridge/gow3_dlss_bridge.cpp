@@ -245,7 +245,9 @@ int32_t Initialize(VkInstance instance, VkPhysicalDevice physical, VkDevice devi
                     max_frames = legacy_max > 0 ? unsigned(legacy_max) : 1u;
                 }
             }
-            state.fg_max_frames = std::clamp(int(max_frames), 1, 3);
+            // MultiFrameCountMax is the generated-frame count (5 = 6x on the current RTX 50
+            // runtime). The presenter's 7 generated-frame slots and the 8x setting are the cap.
+            state.fg_max_frames = std::clamp(int(max_frames), 1, 7);
             Log(0, "DLSS Frame Generation is available (%dx max)", state.fg_max_frames + 1);
         } else {
             Log(1, "DLSS Frame Generation is not available on this GPU");
@@ -374,6 +376,11 @@ int32_t CreateFrameGen(VkCommandBuffer command, const Gow3DlssgFeature* desc) {
     settings.RenderWidth = desc->render_width;
     settings.RenderHeight = desc->render_height;
     settings.DynamicResolutionScaling = false;
+    // NGX_VK_CREATE_DLSSG only forwards the generic Width/Height keys. Current runtimes
+    // prefer the DLSSG-specific pair (and flag the generic ones as deprecated), so set both.
+    NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_Width, desc->width);
+    NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_Height,
+                              desc->height);
     const uint32_t multi_frame_count = std::clamp<uint32_t>(
         desc->multi_frame_count ? desc->multi_frame_count : 1u, 1u,
         static_cast<uint32_t>(std::max(state.fg_max_frames, 1)));

@@ -56,7 +56,7 @@ typedef struct Gow3DlssgFeature {
     uint32_t render_width;  // scene/depth/motion vector width
     uint32_t render_height; // scene/depth/motion vector height
     VkFormat format;        // display-ready color format (SDR 8-bit or HDR10 10-bit)
-    uint32_t multi_frame_count; // generated frames per rendered frame: 1=2x, 2=3x, 3=4x
+    uint32_t multi_frame_count; // generated frames per rendered frame: N+1 x, e.g. 1=2x, 5=6x
 } Gow3DlssgFeature;
 
 typedef struct Gow3DlssgEvaluate {
@@ -110,7 +110,7 @@ typedef struct Gow3DlssApi {
     // DLSS Frame Generation (nvngx_dlssg.dll, RTX 40/50). The caller must wait for the GPU
     // before releasing or recreating the feature.
     int32_t (*FrameGenAvailable)(void);
-    // Maximum generated frames per rendered frame (1 for 2x, 3 for 4x; 0 when unavailable).
+    // Maximum generated frames per rendered frame (1 for 2x, 5 for 6x; 0 when unavailable).
     int32_t (*FrameGenMaxFrames)(void);
     int32_t (*CreateFrameGen)(VkCommandBuffer command, const Gow3DlssgFeature* feature);
     int32_t (*EvaluateFrameGen)(VkCommandBuffer command, const Gow3DlssgEvaluate* evaluate);

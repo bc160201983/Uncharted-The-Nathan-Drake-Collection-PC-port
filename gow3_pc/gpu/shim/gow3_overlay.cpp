@@ -767,8 +767,8 @@ void ImageTab() {
                 InfoRow("Frame Generation", "select DLSS as the anti-aliasing/upscaler first");
             } else if (provider == Gow3Settings::FrameGenFsr3 && fsr3_available && !any_upscaler) {
                 InfoRow("Frame Generation",
-                        "select an anti-aliasing/upscaler other than Off (FSR 3.1, FSR 4, TAA "
-                        "or DLSS)");
+                        "select an anti-aliasing/upscaler other than Off (FSR 3.1, FSR 4, "
+                        "FSR 4.1.1, TAA, DLSS or XeSS)");
             }
             // Multiplier: 2x..8x, clamped to what the selected provider supports (FSR 3 is 2x).
             int max_multiplier = 8;
@@ -798,8 +798,9 @@ void ImageTab() {
             ChoiceRow("Frame Generation multiplier", s.frame_gen_multiplier, fg_labels, fg_values,
                       max_multiplier - 1,
                       "Total output multiplier: 2x presents one generated frame per rendered "
-                      "frame, up to 8x. AMD FSR 3 is 2x only; NVIDIA DLSS supports what the "
-                      "GPU/driver offers (3x/4x and above need Multi Frame Generation).");
+                      "frame, up to 8x. AMD FSR 3 is 2x only; NVIDIA DLSS is capped at the "
+                      "maximum the GPU/driver reports (3x and above need Multi Frame "
+                      "Generation; newer RTX 50 runtimes offer up to 6x).");
             ImGui::EndDisabled();
             ImGui::EndTable();
         }
