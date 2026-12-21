@@ -32,7 +32,9 @@ Player-facing highlights are in [tools/release-notes/v0.9.0.md](tools/release-no
 - **16:10 and ultrawide UI** (PR #445, #423/#424, and per-game HUD options): all three games fit
   HUD/menus/title screens into a centred 16:9 area at 16:10 while 3D fills the screen; U2/U3 can
   keep the 16:9 HUD area or use wide side placement. U3 reticle, pickup rings, light shafts and
-  lamp cones stay correct past 16:9; U2 water reflections use the full view.
+  lamp cones stay correct past 16:9; U2 water reflections use the full view. In-game hit/blood
+  overlays keep the full target and stay on the actual screen edges instead of being squeezed
+  into the centred 16:9 area (`GOW3_BLOOD_OVERLAY=0` restores the old fit for A/B).
 - **Gyro aiming** (PR #450): optional controller gyro aiming only while aiming, sensitivity
   25-500%, up/down speed, invert Y, noise threshold and smoothing; pads without gyro unaffected.
 - **Launcher and packaging**: portable `launcher.json` in `analysis/uncharted-user` (PR #443,
@@ -49,7 +51,9 @@ Player-facing highlights are in [tools/release-notes/v0.9.0.md](tools/release-no
   (measured ~470-590 MiB less private RAM in U2 across runs); registry move-to-front and exact-size copy staging;
   MP3 mid-stream reset and ATRAC9 input fixes; FSR-Vulkan FSR 3.1.6 transient frees, UMA fallback
   and protected-memory policy; FSR history reset and compute-queue remap fix; 19 shadPS4
-  correctness backports and Mevlock/Supermedo shader/runtime fixes with original credits.
+  correctness backports and Mevlock/Supermedo shader/runtime fixes with original credits. HUD
+  analysis validates each draw's index/vertex span once instead of calling the mapping clamp for
+  every vertex, and non-indexed over-frame full-screen passes keep the full target.
 - **Crash-time diagnostics**: local `crash-*.txt` reports for guest/GPU/host faults on by default;
   Windows minidumps are opt-in (`GOW3_CRASH_DUMP=1`, launcher default off) because they are large.
   First-report-wins gating, graphics device-loss reporting, launcher report-path surfacing and
