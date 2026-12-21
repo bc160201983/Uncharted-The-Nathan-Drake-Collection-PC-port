@@ -14,6 +14,7 @@
 
 #include "video_core/host_shaders/camera_motion_comp.h"
 #include "video_core/host_shaders/camera_motion_debug_comp.h"
+#include "video_core/renderer_vulkan/frame_gen_math.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_object_motion.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
@@ -313,7 +314,9 @@ Dlss::FrameGenCamera CameraMotion::FrameGenCameraState(u32 width, u32 height,
     out.depth_inverted = false;
     out.camera_motion_included = true;
     out.jitter = jitter;
-    out.mvec_scale = {1.0f, 1.0f};
+    // camera_motion.comp writes render-pixel displacements; DLSS-G's mvecScale normalizes them
+    // to [-1, 1] (Streamline's pixel-space form is {1 / renderWidth, 1 / renderHeight}).
+    out.mvec_scale = FrameGenMath::MvecScale(width, height);
     out.near_plane = Near();
     out.far_plane = 3000.0f;
     out.fov = VerticalFov();
