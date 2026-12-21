@@ -40,12 +40,12 @@ jobs:
           git config --global core.autocrlf false
           git config --system core.longpaths true
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
 
       # The Windows Python that the package carries (Tkinter and Pillow for the launcher).
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
 
@@ -87,7 +87,7 @@ jobs:
           export PYTHON_HOME=$(cygpath -u "$pythonLocation")
           tools/package_windows.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Uncharted-windows
           path: dist/Uncharted-windows/
