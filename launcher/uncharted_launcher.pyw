@@ -2799,6 +2799,15 @@ class Launcher:
         self.ini_toggle(page, "async_shaders", "Compile shaders in the background",
                         "Fewer stutters when you reach new areas. Recommended on.")
 
+        def parallel_warmup(parent):
+            return Toggle(parent, self.s, bool(self.config.get("parallel_warmup", False)),
+                          lambda v: self.change_config("parallel_warmup", bool(v)))
+        self.widgets["parallel_warmup"] = self.row(
+            page, "Prepare cached shaders in parallel (experimental)",
+            "Reads the shader and pipeline cache on several threads instead of one, so the first "
+            "minutes of a session stutter less. It only matters on 6 threads or more; turn it off if "
+            "a game hangs while preparing.", parallel_warmup)
+
         def multithreaded(parent):
             return Toggle(parent, self.s, self.game_settings()["multithreaded"],
                           lambda v: self.change_game_setting("multithreaded", v))
@@ -4221,6 +4230,10 @@ class Launcher:
         env["UNCHARTED_JOB_SLEEP"] = {"off": "0", "on": "1"}.get(str(self.config.get("job_sleep", "auto")), "auto")
         # renderer_vulkan/vk_instance.cpp: 1 on, auto (cards of 4.5 GiB or less), anything else off
         env["GOW3_LOW_VRAM"] = {"on": "1", "auto": "auto"}.get(str(self.config.get("low_vram", "auto")), "0")
+        # vk_pipeline_serialization.cpp: the cached pipelines are read on one thread unless this is 1.
+        env.pop("GOW3_PARALLEL_WARMUP", None)
+        if self.config.get("parallel_warmup", False):
+            env["GOW3_PARALLEL_WARMUP"] = "1"
         env["UNCHARTED_LANGUAGE"] = str(self.config.get("language", "1"))
         env["UNCHARTED_SPEAKERS"] = str(self.config.get("speakers", "auto"))
         env["UNCHARTED_U3_EXPOSURE"] = str(self.config.get("u3_exposure", "0"))
