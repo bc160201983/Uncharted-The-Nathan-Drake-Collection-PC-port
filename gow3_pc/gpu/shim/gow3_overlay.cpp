@@ -1673,12 +1673,24 @@ int RestartChanges() {
     return (s.deferred_readback != s.startup_deferred_readback) + (s.stale_readback != s.startup_stale_readback);
 }
 
+const char* TrophyGradeName(char grade) {
+    switch (grade) {
+    case 'P': return "Platinum";
+    case 'G': return "Gold";
+    case 'S': return "Silver";
+    case 'B': return "Bronze";
+    default: return "";
+    }
+}
+
 // The running game's trophies: earned pictures bright, the others dimmed.
 void TrophiesTab() {
     trophy_tab_shown = true;
-    footer_help = "Trophy pictures come from your copy of the game. Their names are encrypted in the "
-                  "game files, so they are not shown.";
     const Gow3Trophies::Summary list = Gow3Trophies::List();
+    footer_help = list.names_loaded
+        ? "Trophy pictures and texts come from your copy of the game."
+        : "Trophy pictures come from your copy of the game. Trophy names and descriptions are read "
+          "from your game files by the launcher.";
     if (list.game.empty()) {
         ImGui::TextWrapped("The game has not opened its trophy list yet.");
         return;
@@ -1718,7 +1730,29 @@ void TrophiesTab() {
             ImGui::Dummy(ImVec2(cell, cell));
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Trophy %d: %s", id, list.earned[i] ? "earned" : "not earned yet");
+            const bool has_name = i < int(list.names.size()) && !list.names[i].empty();
+            const bool hidden = i < int(list.hidden.size()) && list.hidden[i] && !list.earned[i];
+            ImGui::BeginTooltip();
+            if (!has_name) {
+                ImGui::Text("Trophy %d: %s", id, list.earned[i] ? "earned" : "not earned yet");
+            } else {
+                ImGui::TextUnformatted(hidden ? "Hidden trophy" : list.names[i].c_str());
+                if (hidden) {
+                    ImGui::TextDisabled("Keep playing to find out how to earn it.");
+                } else if (i < int(list.details.size()) && !list.details[i].empty()) {
+                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+                    ImGui::TextDisabled("%s", list.details[i].c_str());
+                    ImGui::PopTextWrapPos();
+                }
+                ImGui::Separator();
+                const char* grade = i < int(list.grades.size()) ? TrophyGradeName(list.grades[i]) : "";
+                if (grade[0]) {
+                    ImGui::TextDisabled("%s trophy - %s", grade, list.earned[i] ? "earned" : "not earned yet");
+                } else {
+                    ImGui::TextDisabled("%s", list.earned[i] ? "Earned" : "Not earned yet");
+                }
+            }
+            ImGui::EndTooltip();
         }
         if ((i + 1) % columns != 0 && i + 1 < total) {
             ImGui::SameLine();

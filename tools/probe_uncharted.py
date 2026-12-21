@@ -1576,6 +1576,26 @@ def user_dir():
     return user
 
 
+def prepare_trophy_names(game, user):
+    """The names/descriptions cache for the trophy packs in the game folder (tools/trophy_names.py,
+    from the player's own copy of the game); None when there is no readable pack. Names are
+    optional: a damaged or missing pack never keeps the game from starting."""
+    try:
+        import trophy_names
+        return trophy_names.prepare(game, Path(user) / "trophy")
+    except Exception as error:
+        print(f"Trophy names: {error}")
+        return None
+
+
+def add_trophy_names(env, game, user):
+    """Prepares the trophy names cache and points the runtime at it (GOW3_TROPHY_NAMES)."""
+    cache = prepare_trophy_names(game, user)
+    if cache:
+        env["GOW3_TROPHY_NAMES"] = str(cache)
+    return cache
+
+
 def net_mode():
     """LAN multiplayer (the launcher's Multiplayer page, Uncharted 2 only, 25 Oct 2026):
     UNCHARTED_NET_MODE=host|join starts Uncharted 2's own online game ("task online") with the
@@ -1785,6 +1805,7 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     else:
         extra_mib = 0
     env = os.environ.copy()
+    add_trophy_names(env, game, user)
     wanted = cheat_names(executable)
     rewards = os.environ.get("UNCHARTED_UNLOCK_REWARDS", "0") == "1"
     quality = [name for name in ("hires_shadows", "full_res_textures", "no_dof")
