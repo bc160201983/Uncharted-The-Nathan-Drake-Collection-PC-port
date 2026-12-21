@@ -11,6 +11,7 @@
 namespace Vulkan {
 void DumpGpuCheckpoints(const Instance& instance);
 void DumpDeviceFault(const Instance& instance);
+void ReportGraphicsFailure(const char* reason);
 
 constexpr u64 WAIT_TIMEOUT = 1000000000;
 
