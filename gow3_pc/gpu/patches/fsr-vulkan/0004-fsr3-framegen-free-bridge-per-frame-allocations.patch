@@ -1,0 +1,42 @@
+From 8980c3e35364e8f82d28f0eaae020ffe7a2009ed Mon Sep 17 00:00:00 2001
+From: Supermedo <28518750+Supermedo@users.noreply.github.com>
+Date: Sun, 18 Oct 2026 18:05:26 +0200
+Subject: [PATCH] FSR 3.1 frame generation: free the bridge's per-frame allocations
+
+The frame generation wrapper never gave the FFX bridge a frame id, so each
+constant buffer and descriptor set it created (a Vulkan allocation each,
+every generated frame) was tagged 0 and never retired. Video memory grew
+by about 60 MiB a second with FSR 3.1 frame generation on until it filled
+and the device was lost. Walk test: 8.3 -> 16 GB before, flat 2.9 GB now.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+Independently landed upstream by Mike Lothian as
+https://github.com/FireBurn/UniversalScalers-Vulkan/commit/bc3ff97b7b01dfdd119b356a451a6e43c41d594e
+(Q2RTX mirror 6dffde97) with a live-object leak test. This 23-line patch is
+Supermedo's version for our pinned FSR-Vulkan c64f093; upstream credit also
+to reporter tabnul and Claude Sonnet 5.5 for the canonical test.
+---
+diff --git a/src/ffx_vk_fsr3_3_1_6_framegen.cpp b/src/ffx_vk_fsr3_3_1_6_framegen.cpp
+index 9636cec..0b276c8 100644
+--- a/src/ffx_vk_fsr3_3_1_6_framegen.cpp
++++ b/src/ffx_vk_fsr3_3_1_6_framegen.cpp
+@@ -463,6 +463,10 @@ ffxVkFsr3_3_1_6FrameGenerationContextRecordPrepare(
+         !valid_image(info->depth, VK_FORMAT_R32_SFLOAT, info->renderWidth, info->renderHeight, false) ||
+         !valid_motion_image(info->motionVectors, info->renderWidth, info->renderHeight))
+         return FFX_VK_FSR3_3_1_6_FRAMEGEN_ERROR_INVALID_ARGUMENT;
++    /* The constant buffers and descriptor sets the bridge creates for this
++     * frame's jobs carry its id; RetireFrame frees them once the GPU is done.
++     * Without it they carry 0 and are kept until the context is destroyed. */
++    ffxVkFsr3_3_1_5BridgeBeginFrame(context->bridge, info->frameId);
+     if (!context->initialized) {
+         const OwnedSharedImage shared[] = {
+             context->opticalFlowVector, context->opticalFlowScd, context->dilatedDepth,
+@@ -676,6 +680,7 @@ ffxVkFsr3_3_1_6FrameGenerationContextRetireFrame(
+             ++retained;
+         }
+     }
++    ffxVkFsr3_3_1_5BridgeRetireFrame(context->bridge, completedFrameId);
+     return FFX_VK_FSR3_3_1_6_FRAMEGEN_OK;
+ }
+ 
