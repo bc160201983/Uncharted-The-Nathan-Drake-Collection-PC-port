@@ -336,6 +336,21 @@ bool PipelineBinaryCacheRequested() {
     const char* setting = std::getenv("GOW3_PIPELINE_BINARIES");
     return setting && *setting && *setting != '0';
 }
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+// NVIDIA drivers clobber callee-saved registers during the global pipeline key query
+// (vkGetPipelineKeyKHR(device, nullptr, key)): rbx on Linux 595.x (Henrique Possatto, #1352)
+// and rdi on Windows (found by fremanhl21, Mahdi Akbari Zarkesh). Save/restore the Win64
+// callee-saved set around this one call so the caller's key pointer stays intact.
+[[gnu::noinline]] VkResult GetGlobalPipelineKeyKeepingRegisters(VkDevice device,
+                                                                VkPipelineBinaryKeyKHR* key) {
+    const VkResult result = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPipelineKeyKHR(device, nullptr, key);
+    asm volatile("" ::
+                     : "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "xmm6", "xmm7", "xmm8",
+                       "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+    return result;
+}
+#endif
 }
 
 bool InitializePipelineBinaryCache(vk::Device device, bool supported,
@@ -356,7 +371,12 @@ bool InitializePipelineBinaryCache(vk::Device device, bool supported,
         LOG_WARNING(Render_Vulkan, "Pipeline binary cache functions unavailable; using normal compilation");
         return false;
     }
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    const auto result = vk::Result{GetGlobalPipelineKeyKeepingRegisters(
+        static_cast<VkDevice>(device), reinterpret_cast<VkPipelineBinaryKeyKHR*>(&global_key))};
+#else
     const auto result = device.getPipelineKeyKHR(nullptr, &global_key);
+#endif
     if (result != vk::Result::eSuccess || !global_key.keySize ||
         global_key.keySize > VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR) {
         const auto key_size = global_key.keySize;
