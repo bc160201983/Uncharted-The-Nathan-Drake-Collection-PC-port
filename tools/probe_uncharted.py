@@ -300,6 +300,62 @@ CONVOY_SINK_PATCH = ("Uncharted 2 convoy: animation node flag from bit 0 of its 
      bytes.fromhex("80e101c0e10280a080000000fb08888000000090")),
 ])
 
+# 17 Nov 2026 (GitHub #414: "Water rippling effects too fast at high fps", all three games):
+# ndlib/water/rain-mgr.cpp's per-frame water-bump/rain setup computes the frame time and stores it
+# in the state passed to RipplesWork / WaterBump Work (the compute-shader time step at state+0x58,
+# consumed by the ripple pass 0xcea530 in U2). The frame time is computed from the clock and then,
+# whenever it is positive, replaced by the fixed constant 1/60 (0x3c888889). At 60 FPS a frame is
+# exactly 1/60 s, so that was invisible; at 120 FPS the simulation still advances 1/60 s per frame
+# (twice real time), and the ripple propagation/animation accelerates with the frame rate. The
+# override now stores min(frame time, 1/60): <=60 FPS (and paused frames, dt <= 0) keep the old
+# behaviour exactly, while above 60 FPS the step follows real time. The separate active value
+# 30.0 at state+0x5C (dt > 0 ? 30.0 : 0.0) is unchanged. 1.02 (CUSA02344) executables analysed:
+# eboot.bin sha256 dc017b45da8978bb11a0a11d940e96d98fa07f3c066a3debba043714432212f8;
+# big2-ps4_Shipping.elf 5047b693b1c6fd06ccb1eacecacee60b6183bedc18d023cac276e1ec6009dfe2;
+# big3-ps4_Shipping.elf 02c111aa7e73e445d71a1ad861702811f31d471abc61caf01732d55a77eb1c38.
+# U1 eboot.bin: setup 0x5d4968 (clock 0xa66f10 + 0x70 ticks * 1/300 at 0x804c90); branch 0x5d4998
+# takes the 1/60 override at 0x5d49a6. There dt is only in [rbp-0x3c], so that load jumps to a
+# 23-byte stub in the code segment's zero padding at 0x920180: load dt, vminss with the same
+# 1/60 constant, store it back, jump to 0x5d49b3. U2 big2-ps4_Shipping.elf: setup 0xce8b21 (clock
+# 0x1116180 + 0x90 ticks * 1/300 at 0xce8b30), override 0xce8b5f (1/60 at 0xe68e50) becomes
+# vminss xmm4, xmm4, [1/60]. U3 big3-ps4_Shipping.elf: setup 0xf3e898 (frame seconds already a
+# float at [unk_17b4a90 + 0x9c]), override 0xf3e8c7 (1/60 at 0x144b854) becomes the same vminss.
+# Exact 1.02 patterns, each occurs once in its executable; another version matches no variant and
+# is left untouched ("NOT applied"). UNCHARTED_WATER_RIPPLE_DT=0 keeps the original behaviour.
+WATER_RIPPLE_DT_PATCHES = {
+    "eboot.bin": [
+        ("Uncharted 1 water ripples: simulation time step follows the frame rate (above 60 FPS)", [
+            ("c5fa2a4070 c5fa590d1b032300 c5fa114dc4 c5f857c0 c5f82ec8 c5fac2c101 c5fa100d05032300"
+             " c5f854c1 c5fa1145a8 7707 c5fa1155c0 eb12 c5fa1155c0 c5fa1005ea022300 c5fa1145c4", [
+                (0x3e, bytes.fromhex("c5fa1005ea022300"), bytes.fromhex("e9d5b73400909090")),
+                (0x920180 - 0x5d4968, bytes(23),
+                 bytes.fromhex("c5fa1045c4 c5fa5d050b4beeff c5fa1145c4 e91c48cbff")),
+            ]),
+        ]),
+    ],
+    "big2-ps4_Shipping.elf": [
+        ("Uncharted 2 water ripples: simulation time step follows the frame rate (above 60 FPS)", [
+            ("488d0558d64200 c5fa2a8090000000 c5fa592510031800 c5f857c0 c5f82ee0 c5fac2c401"
+             " c5fa100dff021800 c5f854c1 7707 c5fa1145bc eb0d c5fa1145bc c5fa1025e9021800",
+             0x3e, bytes.fromhex("c5fa1025e9021800"), bytes.fromhex("c5da5d25e9021800")),
+        ]),
+    ],
+    "big3-ps4_Shipping.elf": [
+        ("Uncharted 3 water ripples: simulation time step follows the frame rate (above 60 FPS)", [
+            ("c5fa10a09c000000 c5f857c0 c5f82ec4 c5fac2c401 c5fa100d9bcf5000 c5f854c1 7207"
+             " c5fa1145bc eb0d c5fa1145bc c5fa102585cf5000",
+             0x2f, bytes.fromhex("c5fa102585cf5000"), bytes.fromhex("c5da5d2585cf5000")),
+        ]),
+    ],
+}
+
+
+def water_ripple_dt_patches(executable):
+    """WATER_RIPPLE_DT_PATCHES for this executable (UNCHARTED_WATER_RIPPLE_DT=0: off)."""
+    if os.environ.get("UNCHARTED_WATER_RIPPLE_DT", "1") == "0":
+        return []
+    return WATER_RIPPLE_DT_PATCHES.get(executable, [])
+
 
 # gow3 5 Nov 2026: Uncharted 2's leg IK (character-leg-ik.cpp:391, IsFinite(deltaTransform)) asserts
 # on a NaN root delta (upstream #88/#253, the chapter 1 train wreck). The assert path is taken only
@@ -1722,6 +1778,7 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
         patches.extend(VEHICLE_SPEED_NAN_PATCHES.get(executable, []))
     if os.environ.get("UNCHARTED_LEG_IK_RESET", "1") != "0":
         patches.extend(LEG_IK_NAN_PATCHES.get(executable, []))
+    patches.extend(water_ripple_dt_patches(executable))
     if executable in JOB_PARAMS_GUARD and os.environ.get("UNCHARTED_JOB_PARAMS_GUARD", "1") != "0":
         patches.append(job_params_guard_patch(executable))
     if executable in ("eboot.bin", "big2-ps4_Shipping.elf") and os.environ.get("UNCHARTED_MOVE_POOL", "1") != "0":
