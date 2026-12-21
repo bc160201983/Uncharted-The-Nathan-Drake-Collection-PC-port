@@ -1221,6 +1221,48 @@ def find_update(game):
     return None
 
 
+def launcher_stop_requested(path):
+    """True when the launcher's Stop button asked this run to end (its stop file exists)."""
+    return bool(path) and Path(path).exists()
+
+
+def end_game_process(process):
+    """Ends the game process (and its children) for a Stop request, leaving this wrapper alive so
+    its finally blocks can remove the temporary view. The launcher's fallback still kills the
+    whole tree if the wrapper does not answer."""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError:
+            pass
+    if process.poll() is None:
+        try:
+            process.kill()
+        except OSError:
+            pass
+
+
+def wait_for_game_exit(process, seconds=0, stop_file=""):
+    """Wait for the game process. Returns (timed_out, stopped): a timeout kills the game as before;
+    a Stop request from the launcher ends only the game process, so the caller's cleanup runs."""
+    deadline = time.monotonic() + seconds if seconds else None
+    while True:
+        if process.poll() is not None:
+            return False, False
+        if launcher_stop_requested(stop_file):
+            end_game_process(process)
+            return False, True
+        if deadline is not None and time.monotonic() >= deadline:
+            process.kill()
+            return True, False
+        try:
+            process.wait(timeout=0.1)
+            return False, False
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def sfo_value(game, key):
     try:
         sys.path.insert(0, str(ROOT / "gow3_pc/scripts"))
@@ -2143,9 +2185,17 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
                     except subprocess.TimeoutExpired:
                         trigger.touch()
                 result["exit_code"]=process.returncode
+                result["timed_out"]=False
             else:
-                result["exit_code"] = process.wait(timeout=args.seconds or None)
-            result["timed_out"] = False
+                # The launcher's Stop button writes UNCHARTED_STOP_FILE (launcher/uncharted_launcher.pyw
+                # stop()): end the game, then let run_once's finally remove the temporary view. A hard
+                # kill of this wrapper skipped that finally and leaked a game-update-* folder per Stop (#387).
+                timed_out, stopped = wait_for_game_exit(process, args.seconds,
+                                                        os.environ.get("UNCHARTED_STOP_FILE", ""))
+                result["timed_out"] = timed_out
+                if stopped:
+                    result["stopped_by_launcher"] = True
+                result["exit_code"] = process.wait()
         except subprocess.TimeoutExpired:
             process.kill()
             result["exit_code"] = process.wait()

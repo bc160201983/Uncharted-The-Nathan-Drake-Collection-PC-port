@@ -4194,6 +4194,13 @@ class Launcher:
         write_config(self.config)
         game = next(g for g in GAMES if g["key"] == "u2") if net else self.current_game()
         env = os.environ.copy()
+        # Stop button: the start script polls this file and ends only the game process, so its
+        # `finally` removes the temporary view it made (analysis/views/game-update-*, #387).
+        # A hard taskkill of the wrapper skipped that cleanup on every Stop.
+        self.stop_file = USER_DIR / f"stop-game-{os.getpid()}-{time.time_ns()}.request"
+        env["UNCHARTED_STOP_FILE"] = str(self.stop_file)
+        self.stopping = False
+        self.stopping_at = None
         # The Multiplayer page: Uncharted 2's own online game (tools/probe_uncharted.py net_mode).
         for key in ("UNCHARTED_NET_MODE", "UNCHARTED_NET_ADDRESS", "UNCHARTED_NET_GAME", "UNCHARTED_NET_TITLE",
                     "UNCHARTED_NET_NAME", "UNCHARTED_NET_SKIN", "UNCHARTED_INSTANCE", "GOW3_PAD_INDEX",
@@ -4340,8 +4347,20 @@ class Launcher:
         self.partner = None
         self.partner_start = None
         if partner and partner.poll() is None:
-            subprocess.run(["taskkill", "/PID", str(partner.pid), "/T", "/F"], creationflags=NO_WINDOW,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # Local co-op's second game was started with the same stop file: it closes itself and
+            # removes its own view. Only a wrapper that cannot be asked is ended as before.
+            try:
+                self.request_stop()
+            except OSError:
+                subprocess.run(["taskkill", "/PID", str(partner.pid), "/T", "/F"], creationflags=NO_WINDOW,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            # Let it read the stop file and clean up before finished() removes that file.
+            try:
+                partner.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                subprocess.run(["taskkill", "/PID", str(partner.pid), "/T", "/F"], creationflags=NO_WINDOW,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def read_output(self, process):
         log = getattr(self, "run_log", None)
@@ -4378,6 +4397,11 @@ class Launcher:
         if self.process:
             if self.process.poll() is not None:
                 self.finished(self.process.returncode)
+            elif getattr(self, "stopping", False) and \
+                    time.time() - getattr(self, "stopping_at", 0.0) > 15.0:
+                # The wrapper did not answer its stop file (hung or an older start script): fall
+                # back to the hard kill, which cannot run the wrapper's cleanup.
+                self.kill_game_tree()
             elif not self.game_started and time.time() - self.last_output > 2.5:
                 self.game_started = True
                 self.set_status(f"Playing {self.current_game()['name']}",
@@ -4485,6 +4509,12 @@ class Launcher:
     def finished(self, code):
         self.process = None
         self.stop_partner()  # local co-op: the second game ends with the first
+        stop_file = getattr(self, "stop_file", None)
+        if stop_file is not None:
+            try:
+                stop_file.unlink()
+            except OSError:
+                pass
         self.draw_play()
         reason = self.crash_reason()
         # A freeze is reported however the game was closed (STOP, or Task Manager).
@@ -4510,14 +4540,31 @@ class Launcher:
         if self.direct:
             self.root.after(200, self.root.destroy)
 
+    def request_stop(self):
+        """Ask the start script to end the game itself (it then removes its temporary view)."""
+        stop_file = getattr(self, "stop_file", None)
+        if stop_file is None:
+            raise OSError("no stop file for this run")
+        stop_file.write_text("stop", encoding="utf-8")
+
+    def kill_game_tree(self):
+        """The old Stop: ends the wrapper and the game at once; the wrapper's cleanup cannot run."""
+        if self.process is not None and self.process.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"], creationflags=NO_WINDOW,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def stop(self):
         if not self.process:
             return
         self.stopping = True
-        subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"], creationflags=NO_WINDOW,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.stopping_at = time.time()
+        try:
+            self.request_stop()
+            self.set_status("Stopping the game...", "Closing the game and removing its temporary files.")
+        except OSError:
+            self.kill_game_tree()
+            self.set_status("Stopping the game...")
         self.stop_partner()
-        self.set_status("Stopping the game...")
 
     # -- advanced actions -------------------------------------------------------------------
 
