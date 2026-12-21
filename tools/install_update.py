@@ -58,19 +58,65 @@ def _sfo_values(path):
     return found
 
 
+def decode_tool_output(data):
+    """PkgTool's console text. .NET Framework writes redirected stderr in Windows' OEM code
+    page (not UTF-8), which turned localized stack traces into replacement characters (#322)."""
+    if isinstance(data, str):
+        return data
+    if not data:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    for encoding in ("oem", "mbcs"):
+        try:
+            return data.decode(encoding)
+        except (LookupError, UnicodeDecodeError):
+            pass
+    return data.decode("utf-8", "replace")
+
+
+def tool_problem(text):
+    """The readable reason from PkgTool's unhandled .NET exception, without its stack frames.
+
+    PkgTool has no top-level exception handler: a file it cannot parse ends as
+    `Unhandled Exception: System.Exception: Invalid CNT header` followed by `at ...` lines.
+    Showing only the last line (always `at PkgTool.Program.Main(String[] args)`) hid the cause
+    in #434, #436 and #322."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    first = lines[0]
+    if first.lower().startswith("unhandled exception:"):
+        first = first.split(":", 1)[1].strip()
+    match = re.search(r"([\w.`]+Exception):\s*(.*)$", first)
+    if match:
+        return match.group(2).strip() or match.group(1)
+    return first
+
+
+PKGTOOL_GUIDANCE = (
+    "PkgTool only reads decrypted (fake) PS4 packages. An official PlayStation Network/retail "
+    "PKG is encrypted and cannot be unpacked by it, and a file that is not a PS4 package is "
+    "not an update either.\n\nDump update 1.02 from your own PS4 as a fake package (fpkg), or "
+    "extract the update and use Advanced -> GAME UPDATE -> Choose update folder.")
+
+
 def run_tool(*arguments):
     if not TOOL.is_file():
         raise UpdateError(f"PkgTool is missing ({TOOL}). Reinstall the port.")
     try:
-        result = subprocess.run([str(TOOL), *map(str, arguments)], capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        result = subprocess.run([str(TOOL), *map(str, arguments)], capture_output=True,
+                                creationflags=NO_WINDOW)
     except OSError as error:
         raise UpdateError(f"PkgTool could not start: {error}. It needs the .NET Framework of Windows "
                           f"10/11.") from error
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        raise UpdateError("PkgTool could not read this file" + (f": {detail[-1]}" if detail else "."))
-    return result.stdout
+        reason = tool_problem(decode_tool_output(result.stderr) or decode_tool_output(result.stdout))
+        raise UpdateError("PkgTool could not read this file" + (f": {reason}." if reason else ".")
+                          + "\n\n" + PKGTOOL_GUIDANCE)
+    return decode_tool_output(result.stdout)
 
 
 def entries(pkg):
