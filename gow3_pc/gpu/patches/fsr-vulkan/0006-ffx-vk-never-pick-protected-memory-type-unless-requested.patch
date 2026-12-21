@@ -1,0 +1,48 @@
+﻿From 62cb12daea81b90e0ec29aa9797b2a8bfc602cba Mon Sep 17 00:00:00 2001
+From: iannitram <4624371+iannitram@users.noreply.github.com>
+Date: Mon, 19 Oct 2026 12:55:37 -0600
+Subject: [PATCH] ffx_vk: never pick a protected memory type unless it was
+ requested
+
+RADV lists device-local PROTECTED memory types after the plain ones on some
+GPUs (AMD Ryzen Z1 Extreme / RADV PHOENIX, Mesa 26.2.0-devel: types 7-10,
+flags DEVICE_LOCAL|PROTECTED). findMemoryTypeIndex keeps the last match, so
+FSR 3.1's device-local resources were allocated from protected memory while
+the protectedMemory feature was off (VUID-VkMemoryAllocateInfo-memoryTypeIndex-01872,
+VUID-vkBindImageMemory-None-01902). Read from ordinary command buffers, that
+memory returns garbage: the upscaled image was full-screen colour noise.
+
+Skip protected types unless they were requested, the same way the loop
+already skips AMD device-coherent types when that feature is off. GPUs that
+list no protected types (e.g. Radeon 8060S / STRIX_HALO) are unaffected.
+
+AI-assisted: yes
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ upstream/ffx-1.1.4/sdk/src/backends/vk/ffx_vk.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/upstream/ffx-1.1.4/sdk/src/backends/vk/ffx_vk.cpp b/upstream/ffx-1.1.4/sdk/src/backends/vk/ffx_vk.cpp
+index 26fa1e8..96fbca2 100644
+--- a/upstream/ffx-1.1.4/sdk/src/backends/vk/ffx_vk.cpp
++++ b/upstream/ffx-1.1.4/sdk/src/backends/vk/ffx_vk.cpp
+@@ -438,6 +438,15 @@ uint32_t findMemoryTypeIndex(
+             (memoryProperties & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD))
+             continue;
+ 
++        // Protected memory types (VK_MEMORY_PROPERTY_PROTECTED_BIT) need the protectedMemory
++        // feature and protected command buffers; read from an ordinary command buffer they return
++        // garbage. RADV lists device-local protected types after the plain ones on some GPUs (Ryzen
++        // Z1 Extreme / PHOENIX: types 7-10), and this loop keeps the last match, so FSR's
++        // device-local resources landed in protected memory: full-screen noise (VUID-01872).
++        if ((memoryProperties & VK_MEMORY_PROPERTY_PROTECTED_BIT) &&
++            !(requestedProperties & VK_MEMORY_PROPERTY_PROTECTED_BIT))
++            continue;
++
+         if ((memRequirements.memoryTypeBits & (1u << i)) &&
+             (memoryProperties & requestedProperties) == requestedProperties) {
+ 
+-- 
+2.56.1.windows.2
+
