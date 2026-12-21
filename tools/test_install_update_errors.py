@@ -112,5 +112,41 @@ class RunToolTests(unittest.TestCase):
         self.assertIn("Choose update folder", message)
 
 
+class FolderDiagnosticTests(unittest.TestCase):
+    def test_missing_markers_name_both_checked_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "extracted"
+            folder.mkdir()
+            with self.assertRaises(installer.UpdateError) as caught:
+                installer.check_folder(folder, Path(tmp) / "game")
+        message = str(caught.exception)
+        self.assertIn("not an extracted game update", message)
+        self.assertIn(f"- {folder / 'uroot'}: missing eboot.bin and sce_sys", message)
+        self.assertIn(f"- {folder}: missing eboot.bin and sce_sys", message)
+        self.assertIn("containing eboot.bin and sce_sys", message)
+
+    def test_missing_sce_sys_is_named_when_eboot_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "extracted"
+            folder.mkdir()
+            (folder / "eboot.bin").write_bytes(b"")
+            with self.assertRaises(installer.UpdateError) as caught:
+                installer.check_folder(folder, Path(tmp) / "game")
+        message = str(caught.exception)
+        self.assertIn(f"- {folder}: missing sce_sys", message)
+        self.assertNotIn(f"- {folder}: missing eboot.bin", message)
+        self.assertIn(f"- {folder / 'uroot'}: missing eboot.bin and sce_sys", message)
+
+    def test_missing_eboot_is_named_when_sce_sys_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "extracted"
+            (folder / "sce_sys").mkdir(parents=True)
+            with self.assertRaises(installer.UpdateError) as caught:
+                installer.check_folder(folder, Path(tmp) / "game")
+        message = str(caught.exception)
+        self.assertIn(f"- {folder}: missing eboot.bin", message)
+        self.assertNotIn(f"- {folder}: missing eboot.bin and sce_sys", message)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -237,11 +237,21 @@ def check_folder(folder, game):
     UNCHARTED_UPDATE): its uroot, after the same checks as a PKG's. The folder chosen may be the
     update's root or its uroot."""
     folder = Path(folder)
-    root = next((candidate for candidate in (folder / "uroot", folder)
-                 if is_update_dir(candidate)), None)
+    candidates = (folder / "uroot", folder)
+    root = next((candidate for candidate in candidates if is_update_dir(candidate)), None)
     if root is None:
-        raise UpdateError("This folder is not an extracted game update: it has no eboot.bin and "
-                          "sce_sys (in it or in its uroot folder).")
+        checked = []
+        for candidate in candidates:
+            missing = []
+            if not (candidate / "eboot.bin").is_file():
+                missing.append("eboot.bin")
+            if not (candidate / "sce_sys").is_dir():
+                missing.append("sce_sys")
+            checked.append(f"- {candidate}: missing {' and '.join(missing)}")
+        raise UpdateError("This folder is not an extracted game update. Checked both the folder "
+                          "and its uroot subfolder:\n" + "\n".join(checked) +
+                          "\n\nChoose the extracted update folder containing eboot.bin and sce_sys, "
+                          "or its uroot folder.")
     game_sfo = Path(game) / "sce_sys" / "param.sfo"
     if not game_sfo.is_file():
         raise UpdateError("Choose the game folder first (the one with eboot.bin and sce_sys).")
