@@ -211,10 +211,24 @@ void runtime_thread_attach_main(void) {
     if (profile_guest_wanted(t->name)) gow3_profile_current(t->name);
 #endif
 }
+/* Records are never removed (games create threads again during every load), so a found
+ * thread moves to the front: the threads the game asks about (priorities, affinity) are not
+ * behind every finished one (from Awakenchan/BloodBorneButPc 0.9.34 beta 9.9, via
+ * Jgamrot/bloodborne_pc ba609a7b98 and SpartanPort 201a00f, Jgamrot, 2026-10-23; also TLOU
+ * 31be05d, Caio Magalhaes). GOW3_THREAD_FRONT=0: the list keeps its order as before. */
 static GuestThread *find_thread(void *handle) {
     GuestThread *found=NULL;
     pthread_mutex_lock(&lock);
-    for (GuestThread *t=threads;t;t=t->next) if (t==handle) { found=t; break; }
+    /* Lazy environment read under the registry lock (also on the first lookup). */
+    static int front=-1;
+    if (front<0) { const char *e=getenv("GOW3_THREAD_FRONT"); front=!(e && e[0]=='0'); }
+    GuestThread **link=&threads;
+    for (GuestThread *t=threads;t;link=&t->next,t=t->next) {
+        if (t!=handle) continue;
+        found=t;
+        if (front && link!=&threads) { *link=t->next; t->next=threads; threads=t; }
+        break;
+    }
     pthread_mutex_unlock(&lock);
     return found;
 }
@@ -535,4 +549,14 @@ void runtime_thread_report(void) {
     printf("Runtime: guest threads created=%zu, exited=%zu, joined=%zu\n",created,exited,joined_count);
     pthread_mutex_unlock(&lock);
 }
-
+/* Read-only test/diagnostic snapshot of the registry order, not exposed to guest code. */
+size_t runtime_thread_order(void **handles, size_t capacity) {
+    pthread_mutex_lock(&lock);
+    size_t n=0;
+    for (GuestThread *t=threads;t;t=t->next) {
+        if (handles && n<capacity) handles[n]=(void *)t;
+        ++n;
+    }
+    pthread_mutex_unlock(&lock);
+    return n;
+}

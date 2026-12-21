@@ -43,9 +43,22 @@ static int32_t error(int e) {
     }
     return (int32_t)(UINT32_C(0x80020000)|code);
 }
-/* All helpers ending in _locked require registry_lock. */
+/* All helpers ending in _locked require registry_lock.
+ * A found rwlock moves to the front of the registry. New ones went in front, so the
+ * game's busiest locks, made at boot, sat behind every one made since: each level load made the
+ * walk under registry_lock longer for every lock and unlock of every guest thread (FPS falling
+ * over a session; from Awakenchan/BloodBorneButPc 0.9.34 beta 9.9, via Jgamrot/bloodborne_pc
+ * ba609a7b98 and SpartanPort 201a00f, Jgamrot, 2026-10-23; also TLOU 31be05d, Caio Magalhaes).
+ * GOW3_RWLOCK_FRONT=0 keeps the order as before. */
 static Rwlock *find_locked(Rwlock *handle) {
-    for (Rwlock *r=registry; r; r=r->next) if (r==handle) return r;
+    static int front=-1;
+    if (front<0) { const char *e=getenv("GOW3_RWLOCK_FRONT"); front=!(e && e[0]=='0'); }
+    Rwlock **link=&registry;
+    for (Rwlock *r=registry; r; link=&r->next, r=r->next) {
+        if (r!=handle) continue;
+        if (front && link!=&registry) { *link=r->next; r->next=registry; registry=r; }
+        return r;
+    }
     return NULL;
 }
 static int create_locked(Rwlock **out) {
@@ -168,4 +181,15 @@ void runtime_rwlock_report(void) {
     pthread_mutex_lock(&registry_lock);
     printf("Runtime: rwlocks created=%zu, reads=%zu, writes=%zu, unlocks=%zu\n",created,reads,writes,unlocks);
     pthread_mutex_unlock(&registry_lock);
+}
+/* Read-only test/diagnostic snapshot of the registry order, not exposed to guest code. */
+size_t runtime_rwlock_order(void **handles, size_t capacity) {
+    pthread_mutex_lock(&registry_lock);
+    size_t n=0;
+    for (Rwlock *r=registry; r; r=r->next) {
+        if (handles && n<capacity) handles[n]=(void *)r;
+        ++n;
+    }
+    pthread_mutex_unlock(&registry_lock);
+    return n;
 }
