@@ -88,7 +88,9 @@ struct AsyncGraphicsCompilation {
 constexpr static auto SpirvVersion1_6 = 0x00010600U;
 
 constexpr static std::array DescriptorHeapSizes = {
-    vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 512},
+    // gow3 21 Dec 2026: flat buffers (and constant-only guest buffers) bound as uniform buffers
+    // under FlatbufUniform / ConstBufferUniform need descriptor pool room beyond the HDR passes'.
+    vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 8192},
     vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 8192},
     vk::DescriptorPoolSize{vk::DescriptorType::eSampledImage, 8192},
     vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, 1024},
@@ -245,6 +247,9 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(PipelineSelection& se
         info.hw.fs.addr_flags = regs.ps_input_addr;
         info.hw.fs.num_inputs = regs.num_interp;
         info.hw.fs.front_face_all_bits = regs.barycentric_control.front_face_all_bits;
+        // gow3 21 Dec 2026: the guest asks for early depth/stencil tests (shadPS4 PR #5264).
+        info.hw.fs.depth_before_shader =
+            regs.depth_shader_control.depth_before_shader && Shader::EarlyFragmentTestsEnabled();
         info.hw.fs.num_samples =
             regs.ps_input_addr.sample_coverage_ena && regs.ps_input_ena.sample_coverage_ena
                 ? regs.aa_config.NumSamples()
@@ -346,6 +351,44 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                           : instance.GetDriverID() == vk::DriverId::eNvidiaProprietary;
         std::printf("GPU: skinning shaders' 1024-thread workgroups %s (GOW3_WORKGROUP_SPLIT)\n",
                     Shader::WorkgroupSplitOn() ? "run as 4 workgroups of 256" : "run whole");
+    }
+    // gow3 21 Dec 2026: shader optimizations and their toggles (runtime_info.h). Set before any
+    // shader is loaded: the switches that change SPIR-V have their own cache names.
+    {
+        const char* early_env = std::getenv("GOW3_EARLY_FRAGMENT_TESTS");
+        Shader::EarlyFragmentTestsEnabled() = !(early_env && early_env[0] == '0');
+        const char* ubo_env = std::getenv("GOW3_FLATBUF_UBO");
+        const bool ubo_wanted = ubo_env && ubo_env[0] == '1';
+        const bool ubo_supported =
+            instance.IsUniformBufferStandardLayoutSupported() &&
+            instance.MaxUniformBufferRange() >= Shader::FlatbufUniformBytes;
+        Shader::FlatbufUniform() = ubo_wanted && ubo_supported;
+        std::printf("GPU: early fragment tests %s (GOW3_EARLY_FRAGMENT_TESTS)\n",
+                    Shader::EarlyFragmentTestsEnabled() ? "on" : "off");
+        std::printf("GPU: shader constants (flat user data) in %s buffers (GOW3_FLATBUF_UBO=%s)\n",
+                    Shader::FlatbufUniform() ? "uniform" : "storage",
+                    ubo_wanted && !ubo_supported
+                        ? "1, unavailable: needs uniformBufferStandardLayout and a 64 KiB uniform "
+                          "range"
+                        : (ubo_wanted ? "1" : "0"));
+        const char* cu_env = std::getenv("GOW3_CONST_UBO");
+        Shader::ConstBufferUniform() =
+            cu_env && cu_env[0] == '1' && Shader::FlatbufUniform();
+        if (cu_env && cu_env[0] == '1') {
+            std::printf("GPU: constant-only guest buffers in uniform buffers: %s (GOW3_CONST_UBO)\n",
+                        Shader::ConstBufferUniform() ? "on" : "off (needs GOW3_FLATBUF_UBO=1)");
+        }
+        const char* fc_env = std::getenv("GOW3_FS_CONTRACT");
+        Shader::FragmentContraction() = fc_env && fc_env[0] == '1';
+        if (Shader::FragmentContraction()) {
+            std::printf("GPU: pixel shader multiply-adds may fuse (GOW3_FS_CONTRACT)\n");
+        }
+        const char* rf_env = std::getenv("GOW3_RELAXED_FLOAT");
+        Shader::RelaxedFragmentFloat() = rf_env && rf_env[0] == '1';
+        if (Shader::RelaxedFragmentFloat()) {
+            std::printf("GPU: relaxed fragment float modes (GOW3_RELAXED_FLOAT): no denormal "
+                        "flush/preserve or NoContraction in pixel shaders\n");
+        }
     }
     profile = Shader::Profile{
         .max_viewport_width = instance.GetMaxViewportWidth(),

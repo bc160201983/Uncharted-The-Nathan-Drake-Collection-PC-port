@@ -441,6 +441,18 @@ public:
         return properties.limits.minUniformBufferOffsetAlignment;
     }
 
+    /// gow3 21 Dec 2026: the largest range a uniform buffer descriptor may cover (the uniform
+    /// block shader constants of FlatbufUniform / ConstBufferUniform need 64 KiB).
+    u32 MaxUniformBufferRange() const {
+        return properties.limits.maxUniformBufferRange;
+    }
+
+    /// gow3 21 Dec 2026: whether uniform blocks may use the std430 layout with 4-byte array
+    /// strides, as FlatbufUniform's uint[] block does.
+    bool IsUniformBufferStandardLayoutSupported() const {
+        return vk12_features.uniformBufferStandardLayout;
+    }
+
     /// Returns the minimum required alignment for storage buffers
     vk::DeviceSize StorageMinAlignment() const {
         return properties.limits.minStorageBufferOffsetAlignment;

@@ -235,6 +235,9 @@ struct HwFragmentRuntimeInfo {
     bool clip_distance_emulation{false};
     /// gow3: writes the object motion vector to MotionVectors::Output.
     bool motion_vectors{false};
+    /// gow3 21 Dec 2026: guest DB_SHADER_CONTROL.DEPTH_BEFORE_SHADER asked for early fragment
+    /// tests (EarlyFragmentTestsEnabled, emit_spirv.cpp).
+    bool depth_before_shader{false};
 
     bool operator==(const HwFragmentRuntimeInfo& other) const noexcept {
         return std::ranges::equal(color_buffers, other.color_buffers) &&
@@ -245,6 +248,7 @@ struct HwFragmentRuntimeInfo {
                dual_source_blending == other.dual_source_blending &&
                clip_distance_emulation == other.clip_distance_emulation &&
                motion_vectors == other.motion_vectors &&
+               depth_before_shader == other.depth_before_shader &&
                std::ranges::equal(inputs.begin(), inputs.begin() + num_inputs, other.inputs.begin(),
                                   other.inputs.begin() + num_inputs);
     }
@@ -298,6 +302,73 @@ inline u32 WorkgroupSplit(u64 pgm_hash, const std::array<u32, 3>& size) {
     }
     return size[0] / HostSize;
 }
+
+/// gow3 21 Dec 2026: shader optimization switches. Each is a process-wide setting fixed by the
+/// pipeline cache before the first shader compiles. Switches that change emitted SPIR-V (the
+/// uniform buffers, fragment contraction and relaxed float modes) add a suffix to the shader's
+/// cache name (vk_pipeline_serialization.cpp, ShaderBinaryName), so a binary compiled under one
+/// setting is never loaded under another; the default-off switches leave the default cache names
+/// and existing caches valid.
+///
+/// Early fragment testing: adapted from shadPS4 PR #5264 (TheTurtle,
+/// 7d28d2790bf1fffacb35a3035dddf9b9cccb84dc, 2026-10-05). The guest's
+/// DB_SHADER_CONTROL.DEPTH_BEFORE_SHADER bit asks for the depth/stencil tests before the fragment
+/// shader runs, so the GPU can reject hidden fragments without shading them. SPIR-V requests it
+/// with ExecutionMode EarlyFragmentTests on the fragment entry point (emit_spirv.cpp). Default on,
+/// since it follows the guest's request; GOW3_EARLY_FRAGMENT_TESTS=0 turns it off for an A/B run.
+inline bool& EarlyFragmentTestsEnabled() {
+    static bool on = true;
+    return on;
+}
+/// Flattened user data (srt_flatbuf) as a fixed 64 KiB uniform block: adapted from The Last of Us
+/// Remastered's FlatbufUniform (Caio Magalhaes, ravencaio/tlou-remastered-pc 8e3b3a1, 2026-11-23),
+/// opt-in here with GOW3_FLATBUF_UBO=1 (default off; Uncharted is not measured). A shader's scalar
+/// constant reads then go through the constant cache instead of a storage buffer's L1 path.
+/// On a GTX 1050 Ti at 1080p TLOU measured the main menu 48.5-49.9 -> 56.3-57.4 FPS and GPU frame
+/// time 20.4 -> 17.7 ms (a particle shader reading ~64 constants a pixel: 3.47 -> 1.85 ms). On
+/// Windows with an RX 9070 XT the TLOU author saw particles as coloured squares with this on and
+/// fixed them by returning to the storage buffer; the cause was not found, so this port keeps the
+/// switch off unless asked for. Needs uniformBufferStandardLayout (4-byte array stride) and
+/// maxUniformBufferRange >= 64 KiB; the pipeline cache rejects the switch otherwise.
+inline bool& FlatbufUniform() {
+    static bool on = false;
+    return on;
+}
+/// Guest buffers a shader reads only with scalar constant loads (s_buffer_load, ReadConstBuffer)
+/// as uniform blocks as well: The Last of Us Remastered's ConstBufferUniform (Caio Magalhaes,
+/// 9c4df10, 2026-12-06). GOW3_CONST_UBO=1 (default off, needs GOW3_FLATBUF_UBO=1). TLOU measured
+/// the GTX 1050 Ti main menu at 16.5 -> 14.9 ms GPU a frame, nothing beyond noise on its recorded
+/// routes, so it stayed opt-in. A bound buffer larger than the 64 KiB block reads zeros past
+/// 64 KiB where the storage-buffer binding saw data (logged once per binding in BindBuffers).
+inline bool& ConstBufferUniform() {
+    static bool on = false;
+    return on;
+}
+/// Fragment shaders' float ops without the NoContraction decoration, so the driver may fuse a
+/// translated v_mad/v_mac multiply-add into an FMA: The Last of Us Remastered's FragmentContraction
+/// (Caio Magalhaes, 5d9155c, 2026-12-06). GOW3_FS_CONTRACT=1 (default off). GCN's v_mad is unfused,
+/// so the fused result can differ in the last bit; vertex shaders stay exact. TLOU measured the
+/// final tonemap pass 0.77 -> 0.70 ms on a GTX 1050 Ti and nothing else measurable, so it stayed
+/// off by default.
+inline bool& FragmentContraction() {
+    static bool on = false;
+    return on;
+}
+/// Fragment shaders without the DenormFlushToZero and SignedZeroInfNanPreserve execution modes and
+/// without NoContraction, for drivers whose compiler holds back on them: Unicorn Overlord's
+/// relaxed_fragment_float (hachi23, unicorn_overlord_pc a8a0287, 2026-11-10, PR #74), which enabled
+/// it by default on AMD's Windows driver only. Here GOW3_RELAXED_FLOAT=1 opts in on any driver
+/// (default off). The upstream measurement on an RX 9070 XT was a 127-tap blur at 3.7 -> 0.4 ms a
+/// frame; it changes denormal, NaN and rounding behaviour in fragment shaders. Rounding modes are
+/// kept; vertex/compute stages keep the exact modes.
+inline bool& RelaxedFragmentFloat() {
+    static bool on = false;
+    return on;
+}
+/// The declared size of a uniform-block shader constant buffer. Uniform blocks cannot have a
+/// runtime array; 64 KiB is maxUniformBufferRange on NVIDIA and AMD (and the pipeline cache checks
+/// the device advertises at least this much).
+constexpr u32 FlatbufUniformBytes = 65536;
 
 /**
  * Stores information relevant to shader compilation sourced from liverpool registers.

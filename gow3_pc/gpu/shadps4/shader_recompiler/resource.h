@@ -7,6 +7,7 @@
 
 #include "common/types.h"
 #include "shader_recompiler/ir/type.h"
+#include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/resource.h"
 
 #include <boost/container/static_vector.hpp>
@@ -141,6 +142,11 @@ struct BufferResource {
     bool is_written{};
     bool is_formatted{};
     SharpFetchPostOp post_op{};
+    /// gow3 21 Dec 2026 (GOW3_CONST_UBO, runtime_info.h): read by scalar constant loads
+    /// (s_buffer_load, ReadConstBuffer) / read by anything else. ConstBufferUniform turns a
+    /// buffer read only this way, never written, into a uniform block (IsUniform).
+    bool has_const_read{};
+    bool has_other_read{};
     u32 post_op_dw1_mask{};
     /// gow3: bytes from a record's start that this shader's accesses can reach (constant offsets
     /// plus access size); 0: none seen, ~0u: unknown (a VGPR offset, a format from the V#).
@@ -149,6 +155,19 @@ struct BufferResource {
 
     bool IsSpecial() const noexcept {
         return buffer_type != BufferType::Guest;
+    }
+
+    /// gow3 21 Dec 2026: declared and bound as a uniform buffer (FlatbufUniform,
+    /// ConstBufferUniform; runtime_info.h). Only read-only buffers qualify: a buffer the shader
+    /// writes stays a storage buffer. The SPIR-V declaration, pipeline descriptor layouts and
+    /// descriptor writes all use this one decision.
+    bool IsUniform() const noexcept {
+        if (is_written || !FlatbufUniform()) {
+            return false;
+        }
+        return buffer_type == BufferType::Flatbuf ||
+               (ConstBufferUniform() && buffer_type == BufferType::Guest && has_const_read &&
+                !has_other_read);
     }
 
     constexpr AmdGpu::Buffer GetSharp(const auto& info) const noexcept {

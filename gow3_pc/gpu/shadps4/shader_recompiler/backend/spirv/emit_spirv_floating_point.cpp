@@ -7,6 +7,14 @@
 namespace Shader::Backend::SPIRV {
 
 Id Decorate(EmitContext& ctx, IR::Inst* inst, Id op) {
+    // gow3 21 Dec 2026: GOW3_FS_CONTRACT / GOW3_RELAXED_FLOAT (FragmentContraction,
+    // RelaxedFragmentFloat in runtime_info.h). Only fragment shaders may lose NoContraction:
+    // GCN's v_mad/v_mac are unfused, so the driver's fusion can differ in the last bit, and
+    // vertex/compute stages keep the exact arithmetic.
+    if (ctx.hw_stage == HwStage::Fragment &&
+        (FragmentContraction() || RelaxedFragmentFloat())) {
+        return op;
+    }
     ctx.Decorate(op, spv::Decoration::NoContraction);
     return op;
 }

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "shader_recompiler/profile.h"
+#include "shader_recompiler/resource.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
@@ -24,6 +25,16 @@ static constexpr auto AllGraphicsStageBits =
 class Instance;
 class Scheduler;
 class DescriptorHeap;
+
+/// gow3 21 Dec 2026: the descriptor type of a shader buffer binding. Under FlatbufUniform /
+/// ConstBufferUniform (runtime_info.h) the read-only buffers those switches name are uniform
+/// buffers, exactly as BufferResource::IsUniform and the SPIR-V declaration (DefineBuffer) say;
+/// every other buffer stays a storage buffer. Pipeline layouts and Rasterizer::BindBuffers must
+/// both use this decision.
+inline vk::DescriptorType BufferDescriptorType(const Shader::BufferResource& buffer) {
+    return buffer.IsUniform() ? vk::DescriptorType::eUniformBuffer
+                              : vk::DescriptorType::eStorageBuffer;
+}
 
 class Pipeline {
 public:

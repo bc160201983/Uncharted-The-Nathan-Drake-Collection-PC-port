@@ -5764,6 +5764,9 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                              Shader::Backend::Bindings& binding,
                              Shader::PushData& push_data, u32& write_index) {
     const u64 alignment = instance.StorageMinAlignment();
+    // gow3 21 Dec 2026: uniform buffer offsets (the flat buffer and constant-only guest buffers
+    // under FlatbufUniform / ConstBufferUniform, runtime_info.h) follow the uniform alignment too.
+    const u64 uniform_alignment = std::max<u64>(alignment, instance.UniformMinAlignment());
     const bool compute_stage = stage.hw_stage == Shader::HwStage::Compute;
     ClothTrace(stage.pgm_hash, ~0u, 0, 0, false, compute_stage);
     for (u32 buffer_index = 0; buffer_index < stage.buffers.size(); ++buffer_index) {
@@ -5834,7 +5837,8 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                                          stage.FlatUserData().data(), ubo_size);
                 }
                 const u64 offset =
-                    vk_buffer.Copy(stage.FlatUserData().data(), ubo_size, alignment);
+                    vk_buffer.Copy(stage.FlatUserData().data(), ubo_size,
+                                   Shader::FlatbufUniform() ? uniform_alignment : alignment);
                 if (LateConstantsEnabled()) {
                     NoteLateFlatCopy(vk_buffer, offset, stage, ubo_size, 0);
                 }
@@ -6002,7 +6006,9 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     cloth_peeks.push_back({vsharp.base_address, size, stage.pgm_hash, buffer_index,
                                            desc.is_written, buffer, offset});
                 }
-                const u64 offset_aligned = Common::AlignDown(offset, alignment);
+                // gow3 21 Dec 2026: a uniform buffer descriptor needs its own offset alignment.
+                const u64 offset_alignment = desc.IsUniform() ? uniform_alignment : alignment;
+                const u64 offset_aligned = Common::AlignDown(offset, offset_alignment);
                 const u64 adjust = offset - offset_aligned;
                 if (adjust % 4 != 0) {
                     LOG_WARNING(Render_Vulkan, "Buffer binding in shader {:#x} isn't dword aligned",
@@ -6196,7 +6202,31 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
         set_write.dstBinding = binding.unified++;
         set_write.dstArrayElement = 0;
         set_write.descriptorCount = 1;
-        set_write.descriptorType = vk::DescriptorType::eStorageBuffer;
+        set_write.descriptorType = BufferDescriptorType(desc);
+        if (set_write.descriptorType == vk::DescriptorType::eUniformBuffer) {
+            auto& info = buffer_infos.back();
+            const vk::DeviceSize limit = std::min<u64>(
+                instance.MaxUniformBufferRange(), Shader::FlatbufUniformBytes);
+            // gow3 21 Dec 2026: a buffer larger than the 64 KiB uniform block: reads past the
+            // limit return zero where a storage-buffer binding saw data. Report each (shader,
+            // slot) once so an opt-in run shows what it gave up.
+            if (info.range != VK_WHOLE_SIZE && info.range > limit) {
+                static std::mutex mutex;
+                static std::unordered_set<u64> seen;
+                std::scoped_lock lock{mutex};
+                if (seen.size() < 32 &&
+                    seen.insert((u64(stage.pgm_hash) << 8) | buffer_index).second) {
+                    std::printf("GPU: %s buffer of shader %#llx slot %u is %llu bytes, a uniform "
+                                "block sees %llu\n",
+                                desc.buffer_type == Shader::BufferType::Guest ? "constant" : "flat",
+                                static_cast<unsigned long long>(stage.pgm_hash), buffer_index,
+                                static_cast<unsigned long long>(info.range),
+                                static_cast<unsigned long long>(limit));
+                    std::fflush(stdout);
+                }
+            }
+            info.range = std::min<vk::DeviceSize>(info.range, limit);
+        }
         set_write.pBufferInfo = &buffer_infos.back();
         ++binding.buffer;
     }

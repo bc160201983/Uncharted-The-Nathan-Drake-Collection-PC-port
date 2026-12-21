@@ -111,6 +111,9 @@ public:
         buffer.used_types |= desc.used_types;
         buffer.is_written |= desc.is_written;
         buffer.is_formatted |= desc.is_formatted;
+        // gow3 21 Dec 2026: ConstBufferUniform needs to know every kind of access to the buffer.
+        buffer.has_const_read |= desc.has_const_read;
+        buffer.has_other_read |= desc.has_other_read;
         return index;
     }
 
@@ -213,6 +216,8 @@ void PatchBufferSharp(const ResourceDiscovery& resource, Info& info, Descriptors
         .is_formatted = inst.GetOpcode() == IR::Opcode::LoadBufferFormatF32 ||
                         inst.GetOpcode() == IR::Opcode::StoreBufferFormatF32,
         .post_op = resource.sharps[0].post_op,
+        .has_const_read = inst.GetOpcode() == IR::Opcode::ReadConstBuffer,
+        .has_other_read = inst.GetOpcode() != IR::Opcode::ReadConstBuffer,
         .post_op_dw1_mask = resource.sharps[0].post_op_data.dw1_mask,
     });
 

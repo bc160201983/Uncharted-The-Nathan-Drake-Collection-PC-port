@@ -41,11 +41,11 @@ namespace Serialization {
 // 12: Mevlock's translation fixes (IMAGE_SAMPLE_CD derivatives, V_RCP_LEGACY_F32 sign,
 // V_CVT_PKRTZ_F16_F32 saturation, wave64 ballot halves, permutation binding start).
 static constexpr u32 ShaderBinaryVersion = 12u; // MUBUF ADDR64 loads (gow3), Mevlock translations
-static constexpr u32 ShaderMetaVersion = 13u; // gow3: the hash of the binary it was written with
-/// gow3 21 Oct 2026: metas of earlier builds (no binary hash) still load when their binary was
-/// written together with them (DataBase::WrittenTogether).
-static constexpr u32 LegacyShaderMetaVersion = 12u; // BufferResource::access_extent
-static constexpr u32 PipelineKeyVersion = 5u; // gow3: Info layout (ImageResource::needs_native)
+// 14: gow3 21 Dec 2026: BufferResource::has_const_read / has_other_read change InfoPersistent's
+// serialized layout, and the fragment runtime info gains depth_before_shader. Metas of earlier
+// builds are not read (their raw Info layout differs), so the cache recompiles once.
+static constexpr u32 ShaderMetaVersion = 14u;
+static constexpr u32 PipelineKeyVersion = 6u; // gow3: Info layout (BufferResource const-read flags)
 
 /// gow3: the cache name of a shader's SPIR-V. Shaders that gained multi-wave LDS barriers get a
 /// new name, so binaries cached before the fix are not found and only those shaders recompile.
@@ -54,13 +54,23 @@ static constexpr u32 PipelineKeyVersion = 5u; // gow3: Info layout (ImageResourc
 static std::string ShaderBinaryName(u64 pgm_hash, size_t perm_idx, bool compute) {
     // gow3 5 Nov 2026: split workgroups (Shader::WorkgroupSplit) have their own names too.
     // gow3 6 Nov 2026: safe cloth (and its tests) too, SafeClothCacheTag.
-    return fmt::format("{:#018x}_{}{}{}{}{}", pgm_hash, perm_idx,
+    // gow3 21 Dec 2026: the SPIR-V-changing opt-in switches of runtime_info.h get their own names:
+    // flat user data as a uniform block (_fu, FlatbufUniform), constant-only guest buffers as
+    // uniform blocks (_cu, ConstBufferUniform), fragment FMA contraction (_fc, FragmentContraction)
+    // and relaxed fragment float modes (_rf, RelaxedFragmentFloat). With every switch off the name
+    // is unchanged. Switching a switch costs the affected shaders one recompile and leaves the old
+    // binary under the other name (as The Last of Us Remastered's FlatbufUniform did).
+    return fmt::format("{:#018x}_{}{}{}{}{}{}{}{}{}", pgm_hash, perm_idx,
                        Shader::Optimization::MultiwaveLdsBarriers(pgm_hash) ? "_lds4" : "",
                        Shader::Optimization::EffectLoopClamp(pgm_hash) ? "_lc1" : "",
                        Shader::WorkgroupSplitListed(pgm_hash) ? "_ws256" : "",
                        Shader::Optimization::SafeClothCacheTag(pgm_hash) +
                            Shader::Optimization::SharedMemoryBoundsTag(pgm_hash, compute) +
-                           Shader::Optimization::UniformBarrierTag(pgm_hash, compute));
+                           Shader::Optimization::UniformBarrierTag(pgm_hash, compute),
+                       Shader::FlatbufUniform() ? "_fu" : "",
+                       Shader::ConstBufferUniform() ? "_cu" : "",
+                       Shader::FragmentContraction() ? "_fc" : "",
+                       Shader::RelaxedFragmentFloat() ? "_rf" : "");
 }
 } // namespace Serialization
 
@@ -1111,8 +1121,7 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
 
     u32 meta_version{};
     meta.Read(meta_version);
-    if (meta_version != Serialization::ShaderMetaVersion &&
-        meta_version != Serialization::LegacyShaderMetaVersion) {
+    if (meta_version != Serialization::ShaderMetaVersion) {
         return false;
     }
 
@@ -1126,9 +1135,7 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
     meta.Read(perm_hash_ar);
     meta.Read(perm_idx);
     binary_hash = 0;
-    if (meta_version == Serialization::ShaderMetaVersion) {
-        meta.Read(binary_hash);
-    }
+    meta.Read(binary_hash);
 
     spec.Deserialize(ar);
     info.Deserialize(ar);

@@ -432,7 +432,7 @@ void DefineEntryPoint(const Info& info, EmitContext& ctx, Id main) {
                                        : spv::ExecutionMode::VertexOrderCw);
         break;
     }
-    case SwStage::Fragment:
+    case SwStage::Fragment: {
         execution_model = spv::ExecutionModel::Fragment;
         if (ctx.profile.lower_left_origin_mode) {
             ctx.AddExecutionMode(main, spv::ExecutionMode::OriginLowerLeft);
@@ -442,10 +442,32 @@ void DefineEntryPoint(const Info& info, EmitContext& ctx, Id main) {
         if (info.has_discard) {
             ctx.AddCapability(spv::Capability::DemoteToHelperInvocation);
         }
-        if (info.stores.GetAny(IR::Attribute::Depth)) {
+        const bool stores_depth = info.stores.GetAny(IR::Attribute::Depth);
+        if (stores_depth) {
             ctx.AddExecutionMode(main, spv::ExecutionMode::DepthReplacing);
         }
+        // gow3 21 Dec 2026: early fragment tests when the guest's DEPTH_BEFORE_SHADER bit asks
+        // for them (EarlyFragmentTestsEnabled, runtime_info.h; shadPS4 PR #5264, TheTurtle).
+        if (ctx.runtime_info.hw.fs.depth_before_shader) {
+            // Early tests run before the shader produces its outputs, so a shader that exports
+            // per-fragment depth (or a stencil reference) cannot use them: the tests would see
+            // the wrong values. Upstream #5264 asserts this combination is absent; our policy
+            // keeps the late tests instead of aborting.
+            const bool stores_stencil_ref = info.stores.GetAny(IR::Attribute::StencilRef);
+            if (!stores_depth && !stores_stencil_ref) {
+                ctx.AddExecutionMode(main, spv::ExecutionMode::EarlyFragmentTests);
+            } else {
+                static std::once_flag logged;
+                std::call_once(logged, [&] {
+                    LOG_WARNING(Render_Vulkan,
+                                "DEPTH_BEFORE_SHADER with a per-fragment {} export: early fragment "
+                                "tests not requested",
+                                stores_depth ? "depth" : "stencil reference");
+                });
+            }
+        }
         break;
+    }
     case SwStage::Geometry:
         execution_model = spv::ExecutionModel::Geometry;
         ctx.AddExecutionMode(main, GetInputPrimitiveType(ctx.runtime_info.hw.gs.in_primitive));
@@ -644,9 +666,17 @@ void SetupInfNanPreserveMode(EmitContext& ctx, const Profile& profile,
 void SetupFloatMode(EmitContext& ctx, const Profile& profile, const RuntimeInfo& runtime_info,
                     Id main_func) {
     ctx.AddExtension("SPV_KHR_float_controls");
-    SetupDenormFlushMode(ctx, profile, runtime_info, main_func);
+    // gow3 21 Dec 2026: GOW3_RELAXED_FLOAT (RelaxedFragmentFloat, runtime_info.h): fragment
+    // shaders drop the denormal-flush and signed-zero/inf/nan preserve modes; rounding modes
+    // stay, as in Unicorn Overlord's relaxed_fragment_float (hachi23, a8a0287).
+    const bool relaxed = RelaxedFragmentFloat() && ctx.hw_stage == HwStage::Fragment;
+    if (!relaxed) {
+        SetupDenormFlushMode(ctx, profile, runtime_info, main_func);
+    }
     SetupRoundingMode(ctx, profile, runtime_info, main_func);
-    SetupInfNanPreserveMode(ctx, profile, runtime_info, main_func);
+    if (!relaxed) {
+        SetupInfNanPreserveMode(ctx, profile, runtime_info, main_func);
+    }
 }
 
 void PatchPhiNodes(const IR::Program& program, EmitContext& ctx) {
