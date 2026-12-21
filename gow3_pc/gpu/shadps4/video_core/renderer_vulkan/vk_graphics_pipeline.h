@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <memory>
 
 #include <boost/container/static_vector.hpp>
 #include <xxhash.h>
@@ -127,6 +128,13 @@ public:
         return *hdr_shadow_pipeline;
     }
 
+    /// gow3: the HDR10 variants are created on first use when HDR is enabled live after this
+    /// pipeline was built (the stored construction state is kept only for the candidates: an
+    /// RGBA8 single-target pipeline for the float variant, the tone pass for the shadow). They
+    /// return at once when the variant exists or this pipeline has no stored state.
+    bool EnsureHdrFloatVariant() const;
+    bool EnsureHdrShadowVariant() const;
+
     /// Gets the attributes and bindings for vertex inputs.
     template <typename Attribute, typename Binding>
     void GetVertexInputs(VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
@@ -143,13 +151,19 @@ public:
 
 private:
     void BuildDescSetLayout(bool preloading);
+    struct HdrVariantSource;
+    /// Builds one stored-state variant with color target 0 set to `color_format` (RGBA16F) and,
+    /// when `fragment_module` is set, that fragment shader instead of the original one.
+    vk::UniquePipeline BuildHdrVariant(vk::Format color_format,
+                                       vk::ShaderModule fragment_module) const;
 
 private:
     GraphicsPipelineKey key;
     std::optional<const Shader::Gcn::FetchShaderData> fetch_shader{};
     vk::UniquePipeline square_pipeline;
-    vk::UniquePipeline float_pipeline;
-    vk::UniquePipeline hdr_shadow_pipeline;
+    mutable vk::UniquePipeline float_pipeline;
+    mutable vk::UniquePipeline hdr_shadow_pipeline;
+    mutable std::unique_ptr<HdrVariantSource> hdr_variants;
     bool hdr_settings_binding = false;
 };
 

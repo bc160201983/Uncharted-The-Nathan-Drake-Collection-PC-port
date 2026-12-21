@@ -15,6 +15,7 @@
 #include "ffx_vk_framegeneration_presenter.h"
 #include "ffx_vk_fsr3_3_1_5_bridge.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
+#include "video_core/host_shaders/fsr3_fg_color_hdr_comp.h"
 #include "video_core/host_shaders/fsr3_fg_color_ldr_comp.h"
 #include "video_core/host_shaders/fsr3_fg_depth_comp.h"
 #include "video_core/host_shaders/fsr3_fg_output_frag.h"
@@ -65,6 +66,7 @@ struct Fsr3FrameGen::Impl {
     vk::UniqueDescriptorSetLayout compute_desc_layout;
     vk::UniquePipelineLayout compute_pipeline_layout;
     vk::UniquePipeline color_pipeline_ldr;
+    vk::UniquePipeline color_pipeline_hdr;
     vk::UniquePipeline depth_pipeline;
     vk::UniqueDescriptorSetLayout output_desc_layout;
     vk::UniquePipelineLayout output_pipeline_layout;
@@ -73,6 +75,7 @@ struct Fsr3FrameGen::Impl {
     // FSR 3 context and its persistent (non-imported) conversion images.
     FfxVkFsr3_3_1_6FrameGenerationContext* context{};
     vk::Format color_format{};
+    bool hdr{};
     u32 display_width{}, display_height{};
     u32 render_width{}, render_height{};
     vk::Image color_input{};
@@ -246,8 +249,9 @@ struct Fsr3FrameGen::Impl {
         }
         compute_pipeline_layout = std::move(compute_layout.value);
         color_pipeline_ldr = CreateComputePipeline(*compute_pipeline_layout, FSR3_FG_COLOR_LDR_COMP);
+        color_pipeline_hdr = CreateComputePipeline(*compute_pipeline_layout, FSR3_FG_COLOR_HDR_COMP);
         depth_pipeline = CreateComputePipeline(*compute_pipeline_layout, FSR3_FG_DEPTH_COMP);
-        if (!color_pipeline_ldr || !depth_pipeline) {
+        if (!color_pipeline_ldr || !color_pipeline_hdr || !depth_pipeline) {
             return false;
         }
         const vk::DescriptorSetLayoutBinding output_binding{
@@ -282,6 +286,7 @@ struct Fsr3FrameGen::Impl {
     void DestroyPipelines() {
         output_pipelines.clear();
         color_pipeline_ldr.reset();
+        color_pipeline_hdr.reset();
         depth_pipeline.reset();
         output_pipeline_layout.reset();
         output_desc_layout.reset();
@@ -390,15 +395,20 @@ struct Fsr3FrameGen::Impl {
 
     bool EnsureResources(const Inputs& inputs, bool& recreated) {
         recreated = false;
+        const bool want_hdr = inputs.hdr;
+        const vk::Format want_format =
+            want_hdr ? vk::Format::eR16G16B16A16Sfloat : vk::Format::eR8G8B8A8Unorm;
         const vk::Format output_format = inputs.color_format;
-        if (output_format != vk::Format::eR8G8B8A8Unorm &&
+        if (want_hdr && output_format != vk::Format::eA2B10G10R10UnormPack32) {
+            SetError("FSR 3 Frame Generation: HDR input frame format is unsupported");
+            return false;
+        }
+        if (!want_hdr && output_format != vk::Format::eR8G8B8A8Unorm &&
             output_format != vk::Format::eB8G8R8A8Unorm) {
             SetError("FSR 3 Frame Generation: SDR input frame format is unsupported");
             return false;
         }
-        // This port is SDR-only: the FSR 3 color input is RGBA8 (sRGB transfer).
-        const vk::Format want_format = vk::Format::eR8G8B8A8Unorm;
-        const bool changed = context && (display_width != inputs.width ||
+        const bool changed = context && (want_hdr != hdr || display_width != inputs.width ||
                                          display_height != inputs.height ||
                                          render_width != inputs.render_width ||
                                          render_height != inputs.render_height ||
@@ -417,6 +427,7 @@ struct Fsr3FrameGen::Impl {
                 return false;
             }
             DestroyImages();
+            hdr = want_hdr;
             color_format = want_format;
             display_width = inputs.width;
             display_height = inputs.height;
@@ -514,6 +525,9 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
     if (!FinitePositive(inputs.frame_ms) || inputs.frame_ms > 1000.0f) {
         return fail("FSR 3 Frame Generation: invalid frame time");
     }
+    if (!Finite(inputs.max_luminance) || inputs.max_luminance <= 0.0f) {
+        return fail("FSR 3 Frame Generation: invalid peak luminance");
+    }
     if (!m.EnsurePipelines()) {
         return Result::Failed;
     }
@@ -561,7 +575,7 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
             write | vk::AccessFlagBits2::eTransferWrite, compute | all,
             vk::AccessFlagBits2::eShaderRead);
 
-    // Color conversion into the FSR 3 input image (RGBA8 SDR, sRGB transfer).
+    // Color conversion into the FSR 3 input image (RGBA8 SDR or RGBA16F PQ HDR10).
     barrier(m.color_input, vk::ImageAspectFlagBits::eColor, m.color_input_layout,
             vk::ImageLayout::eGeneral, all,
             m.color_input_layout == vk::ImageLayout::eUndefined
@@ -588,7 +602,7 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
                                    .pImageInfo = &infos[1]},
         };
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute,
-                            *m.color_pipeline_ldr);
+                            m.hdr ? *m.color_pipeline_hdr : *m.color_pipeline_ldr);
         cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute,
                                     *m.compute_pipeline_layout, 0, writes);
         cmdbuf.dispatch((m.display_width + 7) / 8, (m.display_height + 7) / 8, 1);
@@ -678,7 +692,8 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
         writable_usage,
     };
     const FfxVkFsr3_3_1_6FrameGenerationTransferFunction transfer =
-        FFX_VK_FSR3_3_1_6_FRAMEGEN_TRANSFER_SRGB;
+        m.hdr ? FFX_VK_FSR3_3_1_6_FRAMEGEN_TRANSFER_PQ
+              : FFX_VK_FSR3_3_1_6_FRAMEGEN_TRANSFER_SRGB;
     FfxVkFsr3_3_1_6FrameGenerationPrepareInfo prepare{};
     prepare.commandBuffer = static_cast<VkCommandBuffer>(cmdbuf);
     prepare.color = color_desc;
@@ -693,7 +708,7 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
     prepare.motionVectorScaleY = 1.0f;
     prepare.frameTimeMilliseconds = inputs.frame_ms;
     prepare.minLuminance = 0.0f;
-    prepare.maxLuminance = 1.0f;
+    prepare.maxLuminance = inputs.max_luminance;
     prepare.transferFunction = transfer;
     prepare.cameraNear = camera.near_plane;
     prepare.cameraFar = camera.far_plane;
@@ -725,7 +740,7 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
     dispatch.viewSpaceToMeters = 1.0f;
     dispatch.cameraVerticalFovRadians = camera.fov;
     dispatch.minLuminance = 0.0f;
-    dispatch.maxLuminance = 1.0f;
+    dispatch.maxLuminance = inputs.max_luminance;
     dispatch.transferFunction = transfer;
     dispatch.frameId = frame_id;
     dispatch.reset = reset ? VK_TRUE : VK_FALSE;
@@ -740,7 +755,8 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
         return Result::ResetDispatched;
     }
 
-    // Generated output -> the display-format frame image (SDR RGBA8/BGRA8).
+    // Generated output -> the display-format frame image (render target of any supported swapchain
+    // format: RGBA8/BGRA8 or HDR10 A2B10G10R10).
     const vk::Pipeline output_pipeline = m.GetOutputPipeline(output_format);
     if (!output_pipeline) {
         return Result::Failed;

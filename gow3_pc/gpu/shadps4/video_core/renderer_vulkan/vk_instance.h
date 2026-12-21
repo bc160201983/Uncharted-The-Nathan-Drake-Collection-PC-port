@@ -175,6 +175,10 @@ public:
         return maintenance_8;
     }
 
+    bool IsHdrMetadataSupported() const {
+        return hdr_metadata;
+    }
+
     bool IsLowLatency2Supported() const {
         return low_latency_2;
     }
@@ -664,6 +668,7 @@ private:
     vk::PipelineBinaryKeyKHR pipeline_binary_global_key{};
     bool maintenance_8{};
     bool attachment_feedback_loop{};
+    bool hdr_metadata{};
     bool low_latency_2{};
     bool amd_anti_lag{}; // gow3: VK_AMD_anti_lag (AMD Anti-Lag)
     bool image_2d_view_of_3d{};

@@ -212,7 +212,7 @@ s32 PS4_SYSV_ABI sceVideodec2Decode(OrbisVideodec2Decoder decoder,
     }
 
     // Shared movie-frame detection (Gow3Movie): the Collection's cutscenes are prerecorded
-    // movies; VideoOut pacing and the movie-only FSR 1 pass use this timestamp.
+    // movies; VideoOut pacing, movie FSR1 and movie AutoHDR all use this timestamp.
     Gow3Movie::NoteDecodedFrame(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());

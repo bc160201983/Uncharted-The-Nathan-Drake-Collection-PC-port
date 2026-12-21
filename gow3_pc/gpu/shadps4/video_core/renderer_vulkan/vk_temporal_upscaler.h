@@ -7,8 +7,9 @@
 //
 // Without GOW3_RENDER_RES the guest stays at its native output size/aspect and the host scene
 // targets are reduced live by the Quality preset (scene proxies, shader coordinates mapped
-// back to native space). GOW3_RENDER_RES retains the older startup-patched guest-resolution
-// path (fixed composite frames with the preset derived from that ratio).
+// back to native space). GOW3_COMPOSITE_NATIVE extends the same live proxies through the HDR10
+// native-composite chain (scene/post/tone draws, HDR shadows and the HDR upscale); the fixed
+// GOW3_RENDER_RES path retains startup-patched guest resolution or the fixed HDR composite.
 
 #pragma once
 
@@ -171,7 +172,7 @@ public:
     };
     bool DisplayOverride(VAddr address, Display& display);
 
-    /// Frame Generation inputs captured by the last upscale (the camera pass data is
+    /// DLSS Frame Generation inputs captured by the last upscale (the camera pass data is
     /// cleared at the display pass, before the presenter reads them).
     struct FrameGenInputs {
         vk::Image depth_image{}, motion_image{};
@@ -230,7 +231,7 @@ private:
     /// A target of the patched render size: the game allocates it with aligned dimensions
     /// (a 1916x1078 scene in 1916x1080 targets).
     [[nodiscard]] bool RenderTarget(u32 w, u32 h) const {
-        if (!scaled_session) return w == base_width && h == base_height;
+        if (!scaled_session || live_composite) return w == base_width && h == base_height;
         return w >= render_width && h >= render_height && w < render_width + 8 &&
                h < render_height + 8;
     }
@@ -337,18 +338,16 @@ private:
     };
     std::mutex display_mutex;
     std::unordered_map<VAddr, DisplayImage> displays;
-    mutable std::mutex frame_gen_mutex;
-    FrameGenInputs frame_gen_inputs;
-    u64 frame_gen_serial = 0;
-    /// A post-upscale UI-phase draw used its own depth target this frame (3D menu/treasure
-    /// model): final colour no longer matches the captured scene depth/motion. Cleared at the
-    /// start of each frame.
-    bool frame_gen_blocked = false;
     /// The host buffer for a display buffer at ui_width x ui_height (display_mutex held).
     DisplayImage& HostDisplay(VAddr address, vk::Format format);
     /// Upscales source (the finished frame at the render size) into ui_image; draws into source
     /// go to ui_image after it.
     void UpscaleToUi(VideoCore::ImageId source);
+    void CaptureFrameGen(u32 w, u32 h, vk::Image depth_image, vk::ImageView depth_view,
+                         vk::Format depth_format);
+    /// Drop the captured FG inputs: their depth view belongs to the current SceneTargets
+    /// proxy generation (or the old upscale context) and must not be presented after a resize.
+    void InvalidateFrameGenInputs();
 
     /// gow3: HDR10 output (the menu's HDR setting) of composite frames, latched each frame. The
     /// HUD is drawn into ui_hdr_image (RGBA16F, linear: its draws blend through sRGB views) and
@@ -364,6 +363,13 @@ private:
     };
     ShadowImage tone_shadow, scene_shadow;
     bool hdr_output = false;     ///< this frame's upscaled output_image is the HDR scene
+    mutable std::mutex frame_gen_mutex;
+    FrameGenInputs frame_gen_inputs;
+    u64 frame_gen_serial = 0;
+    /// A post-upscale UI-phase draw used its own depth target this frame (3D menu/treasure
+    /// model): final colour no longer matches the captured scene depth/motion. Cleared at the
+    /// start of each frame and set by RedirectDepth when it adopts that depth.
+    bool frame_gen_blocked = false;
     bool last_hdr_input = false; ///< the upscalers' input domain of the last frame (history)
     u32 hdr_logged = 0;          ///< LogHdrUpscale: upscalers (bits) already logged
     void LogHdrUpscale(bool hdr, const char* name = nullptr);
@@ -388,19 +394,39 @@ private:
         return hdr_chain && scene_shadow.drawn && HdrStage() >= 3 && scene_shadow.width == iw &&
                scene_shadow.height == ih;
     }
-    enum class HdrTransfer { Decode, Encode, FromLinear };
+    /// Decode: RGBA8 stored values -> linear (with the game/UI-white rebase);
+    /// Encode: linear -> stored sRGB values; FromLinear: linear scene -> linear UI white;
+    /// DecodeFloat: RGBA16F stored sRGB values -> linear, no rebase.
+    enum class HdrTransfer { Decode, Encode, FromLinear, DecodeFloat };
     void RecordHdrTransfer(vk::CommandBuffer cmd, HdrTransfer mode, vk::ImageView source,
                            vk::ImageView target, u32 w, u32 h, float stored_scale = 1.0f,
                            u32 source_w = 0, u32 source_h = 0);
-    vk::UniquePipeline hdr_from_linear_pipeline;
-
-    void CaptureFrameGen(u32 w, u32 h, vk::Image depth_image, vk::ImageView depth_view,
-                         vk::Format depth_format);
+    vk::UniquePipeline hdr_from_linear_pipeline, hdr_decode_float_pipeline;
+    /// An sRGB-view draw into the HDR10 chain's float display buffer (the Treasures screen's
+    /// 3D model): the guest sRGB target would encode its linear output, which the RGBA16F
+    /// view cannot. The display buffer's stored values are decoded into this linear image
+    /// while such draws run, and encoded back before any other draw of the buffer or the
+    /// display pass. `srgb_display_address` is the display buffer it currently holds.
+    VideoCore::UniqueImage srgb_display_image;
+    vk::UniqueImageView srgb_display_view;
+    u32 srgb_display_width = 0, srgb_display_height = 0;
+    VAddr srgb_display_address = 0;
+    /// Callers hold display_mutex.
+    void BeginSrgbDisplay(VAddr address);
+    void FlushSrgbDisplay();
     u64 composite_ps = 0;
     u64 tonemap_ps = 0;               ///< the draw finishing the frame (GOW3_UI_TONEMAP_PS)
     VideoCore::ImageId tonemap_target{};
     bool tonemap_pending = false;     ///< the next draw upscales tonemap_target
     bool composite_frames = false;  ///< OnComposite replaces the frame's display copy
+    /// gow3: launched with the native-composite HDR chain possible but HDR off (GOW3_HDR_NATIVE_
+    /// CAPABLE): composite_frames/live_composite turn on and off with the HDR output at frame
+    /// boundaries, so enabling HDR in the game reaches the scene without a restart.
+    bool hdr_live_native = false;
+    /// The HDR native 1:1 composite session (GOW3_COMPOSITE_NATIVE): the guest keeps its
+    /// output-size targets while scene/post/tone draws and HDR shadows use live reduced
+    /// SceneTargets proxies, and RunScaled upscales the HDR scene shadow to the output size.
+    bool live_composite = false;
     bool composite_done = false;    ///< this frame's OnComposite ran: its UI draws follow
     HostPasses::FsrPass fsr1_pass;  ///< FSR 1 (EASU) at OnComposite without a temporal upscale
     bool fsr1_created = false;

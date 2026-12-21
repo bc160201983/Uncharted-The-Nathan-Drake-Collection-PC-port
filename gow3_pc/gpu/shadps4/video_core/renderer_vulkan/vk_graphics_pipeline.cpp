@@ -127,20 +127,24 @@ const std::vector<u32>* HdrShadowShader(u64 ps_hash) {
 }
 
 // gow3: the HDR10 chain's extra pipelines (float-target variants, the tone pass shadow and its
-// binding 12) are built only when HDR is on at start (Gow3Settings hdr_pipelines).
+// binding 12) are built while HDR output is active (Gow3Settings hdr_pipelines, live). Pipelines
+// built while HDR is off store only the construction state of their candidates and build the
+// variants when HDR is enabled live.
 bool HdrPipelines() {
     return EmulatorSettings.IsHdrAllowed() && Gow3Settings::Get().hdr_pipelines;
 }
 
 // The replacement is the tone pass as translated with manual interpolation (per-vertex inputs
 // through VK_KHR_fragment_shader_barycentric, HdrSession::ShadowShaderUsable). Elsewhere the
-// translated interface differs, so the scene stays SDR (inside HDR10 output).
-bool HdrShadowShaderUsable(const Instance& instance) {
+// translated interface differs, so the scene stays SDR (inside HDR10 output). `warn`: log the
+// reason once; a plain SDR session checks this only to know whether the tone pass could get a
+// shadow pipeline if HDR were enabled live, and should not print the message.
+bool HdrShadowShaderUsable(const Instance& instance, bool warn) {
     const bool usable = HdrSession::ShadowShaderUsable(
         instance.IsFragmentShaderBarycentricSupported(),
         instance.GetDriverID() == vk::DriverId::eNvidiaProprietary);
     static std::once_flag logged;
-    if (!usable) {
+    if (!usable && warn) {
         std::call_once(logged, [] {
             std::printf("HDR: no scene HDR on this GPU (the tone pass replacement needs the "
                         "NVIDIA barycentric shader path); HDR10 output of the SDR scene\n");
@@ -150,6 +154,26 @@ bool HdrShadowShaderUsable(const Instance& instance) {
     return usable;
 }
 } // namespace
+
+// gow3: what a pipeline needs to build its HDR10 variants after construction (live HDR toggling):
+// only stored for HDR candidates (an RGBA8 single-target pipeline that can take the RGBA16F
+// HUD/display target, and the tone pass that gets the replacement shadow shader). SDR sessions
+// keep no HDR pipelines; they only keep this small construction state for those candidates.
+struct GraphicsPipeline::HdrVariantSource {
+    struct Stage {
+        vk::ShaderStageFlagBits stage{};
+        vk::ShaderModule module{};
+    };
+    SerializationSupport sdata{};
+    std::array<vk::Format, Shader::IR::NumRenderTargets> color_formats{};
+    std::array<vk::PipelineColorBlendAttachmentState, AmdGpu::NUM_COLOR_BUFFERS> attachments{};
+    std::array<Stage, 8> stages{};
+    u32 stage_count = 0;
+    vk::Format depth_format{};
+    vk::PipelineCache pipeline_cache{};
+    bool float_candidate = false;
+    bool shadow_candidate = false;
+};
 
 static constexpr std::array LogicalStageToStageBit = {
     vk::ShaderStageFlagBits::eFragment,
@@ -386,7 +410,7 @@ GraphicsPipeline::GraphicsPipeline(
     const auto depth_format =
         instance.GetSupportedFormat(LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format),
                                     vk::FormatFeatureFlagBits2::eDepthStencilAttachment);
-    std::array<vk::Format, Shader::IR::NumRenderTargets> color_formats;
+    std::array<vk::Format, Shader::IR::NumRenderTargets> color_formats{};
     for (s32 i = 0; i < key.num_color_attachments; ++i) {
         const auto& col_buf = key.color_buffers[i];
         const auto format = LiverpoolToVK::SurfaceFormat(col_buf.data_format, col_buf.num_format);
@@ -425,7 +449,7 @@ GraphicsPipeline::GraphicsPipeline(
                                        : vk::Format::eUndefined,
     };
 
-    std::array<vk::PipelineColorBlendAttachmentState, AmdGpu::NUM_COLOR_BUFFERS> attachments;
+    std::array<vk::PipelineColorBlendAttachmentState, AmdGpu::NUM_COLOR_BUFFERS> attachments{};
     // gow3: GNM scales MIN/MAX operands, Vulkan does not (vk_blend_rewrite.h). A self-scaled
     // MIN/MAX is drawn twice: native, then this pipeline squares the destination.
     std::array<vk::PipelineColorBlendAttachmentState, AmdGpu::NUM_COLOR_BUFFERS> square_attachments;
@@ -590,67 +614,271 @@ GraphicsPipeline::GraphicsPipeline(
     // gow3: HDR10 output keeps the upscaled frame, its HUD and the display buffer in RGBA16F
     // (TemporalUpscaler::HdrChain). Draws redirected there need this variant: same shaders and
     // state, only color target 0's format differs (about 1 in 12 pipelines in Uncharted 2).
-    // Only when HDR is on at start (HdrPipelines); SDR sessions build none.
-    const bool float_candidate = HdrPipelines() &&
-                                 key.num_color_attachments == 1 && !needs_square_pass &&
-                                 (color_formats[0] == vk::Format::eR8G8B8A8Unorm ||
-                                  color_formats[0] == vk::Format::eR8G8B8A8Srgb);
-    if (float_candidate) {
-        auto float_formats = color_formats;
-        float_formats[0] = vk::Format::eR16G16B16A16Sfloat;
-        auto float_rendering_ci = pipeline_rendering_ci;
-        float_rendering_ci.pColorAttachmentFormats = float_formats.data();
-        auto float_info = pipeline_info;
-        float_info.pNext = &float_rendering_ci;
-        auto [float_result, float_pipe] =
-            CreateCachedGraphicsPipeline(device, pipeline_cache, float_info, key,
-                                         instance.GetPipelineBinaryGlobalKey(), binary_directory);
-        if (float_result == vk::Result::eSuccess && float_pipe) {
-            float_pipeline = std::move(float_pipe);
-            SetObjectName(device, *float_pipeline, "Graphics Pipeline {} float target", debug_str);
-        }
-    }
-    // gow3: HDR10 tone pass shadow (TemporalUpscaler::HdrShadowTarget): this pipeline with the
+    // HDR10 tone pass shadow (TemporalUpscaler::HdrShadowTarget): this pipeline with the
     // replacement fragment shader and an RGBA16F target. Brightness comes from binding 12.
+    // When HDR is on now (HdrPipelines) both are built at once; when HDR is off, only the
+    // candidates keep the construction state so enabling HDR live can build them on first use
+    // (EnsureHdrFloatVariant / EnsureHdrShadowVariant). SDR sessions build no HDR pipeline.
+    const bool hdr_allowed = EmulatorSettings.IsHdrAllowed();
+    const bool float_candidate =
+        hdr_allowed && key.num_color_attachments == 1 && !needs_square_pass &&
+        (color_formats[0] == vk::Format::eR8G8B8A8Unorm ||
+         color_formats[0] == vk::Format::eR8G8B8A8Srgb);
     const auto* fragment_info = stages[u32(Shader::SwStage::Fragment)];
-    const std::vector<u32>* shadow_code =
-        hdr_settings_binding && fragment_info && key.num_color_attachments == 1 &&
-                !needs_square_pass
-            ? HdrShadowShader(fragment_info->pgm_hash)
-            : nullptr;
-    if (shadow_code && hdr_settings_binding) {
-        const auto module = Check<"create HDR shadow shader">(device.createShaderModule({
-            .codeSize = shadow_code->size() * sizeof(u32),
-            .pCode = shadow_code->data(),
-        }));
-        auto shadow_stages = shader_stages;
-        for (auto& stage_ci : shadow_stages) {
-            if (stage_ci.stage == vk::ShaderStageFlagBits::eFragment) {
-                stage_ci.module = module;
+    const bool shadow_candidate = hdr_allowed && hdr_settings_binding && fragment_info &&
+                                  key.num_color_attachments == 1 && !needs_square_pass &&
+                                  HdrShadowShader(fragment_info->pgm_hash);
+    if (float_candidate || shadow_candidate) {
+        auto source = std::make_unique<HdrVariantSource>();
+        source->sdata = sdata;
+        source->color_formats = color_formats;
+        source->attachments = attachments;
+        source->depth_format = depth_format;
+        source->pipeline_cache = pipeline_cache;
+        source->float_candidate = float_candidate;
+        source->shadow_candidate = shadow_candidate;
+        for (const auto& stage : shader_stages) {
+            if (source->stage_count < source->stages.size()) {
+                source->stages[source->stage_count++] = {stage.stage, stage.module};
             }
         }
-        auto shadow_formats = color_formats;
-        shadow_formats[0] = vk::Format::eR16G16B16A16Sfloat;
-        auto shadow_rendering_ci = pipeline_rendering_ci;
-        shadow_rendering_ci.pColorAttachmentFormats = shadow_formats.data();
-        auto shadow_info = pipeline_info;
-        shadow_info.pNext = &shadow_rendering_ci;
-        shadow_info.pStages = shadow_stages.data();
-        shadow_info.stageCount = u32(shadow_stages.size());
-        auto [shadow_result, shadow_pipe] = device.createGraphicsPipelineUnique(pipeline_cache,
-                                                                                shadow_info);
-        device.destroyShaderModule(module);
-        if (shadow_result == vk::Result::eSuccess && shadow_pipe) {
-            hdr_shadow_pipeline = std::move(shadow_pipe);
-            SetObjectName(device, *hdr_shadow_pipeline, "Graphics Pipeline {} HDR shadow", debug_str);
-        } else {
-            std::printf("HDR: the tone pass shadow pipeline was refused (%s)\n",
-                        vk::to_string(shadow_result).c_str());
-            std::fflush(stdout);
+        hdr_variants = std::move(source);
+    }
+    if (HdrPipelines()) {
+        if (hdr_variants && hdr_variants->float_candidate) {
+            EnsureHdrFloatVariant();
+        }
+        if (hdr_variants && hdr_variants->shadow_candidate) {
+            EnsureHdrShadowVariant();
         }
     }
     g_gow3_pipeline_total_ns += NsSince(started);
     ++g_gow3_pipelines_built;
+}
+
+bool GraphicsPipeline::EnsureHdrFloatVariant() const {
+    if (float_pipeline) {
+        return true;
+    }
+    if (!hdr_variants || !hdr_variants->float_candidate) {
+        return false;
+    }
+    float_pipeline = BuildHdrVariant(vk::Format::eR16G16B16A16Sfloat, vk::ShaderModule{});
+    return bool(float_pipeline);
+}
+
+bool GraphicsPipeline::EnsureHdrShadowVariant() const {
+    if (hdr_shadow_pipeline) {
+        return true;
+    }
+    if (!hdr_variants || !hdr_variants->shadow_candidate) {
+        return false;
+    }
+    const auto* fragment = stages[u32(Shader::SwStage::Fragment)];
+    if (!fragment) {
+        return false;
+    }
+    const std::vector<u32>* code = HdrShadowShader(fragment->pgm_hash);
+    if (!code) {
+        return false;
+    }
+    const vk::Device device = instance.GetDevice();
+    const auto module = Check<"create HDR shadow shader">(device.createShaderModule({
+        .codeSize = code->size() * sizeof(u32),
+        .pCode = code->data(),
+    }));
+    hdr_shadow_pipeline = BuildHdrVariant(vk::Format::eR16G16B16A16Sfloat, module);
+    device.destroyShaderModule(module);
+    if (!hdr_shadow_pipeline) {
+        static std::atomic<u32> refused{0};
+        if (refused.fetch_add(1, std::memory_order_relaxed) < 8) {
+            std::printf("HDR: the tone pass shadow pipeline was refused (shader %016llx)\n",
+                        static_cast<unsigned long long>(fragment->pgm_hash));
+            std::fflush(stdout);
+        }
+    }
+    return bool(hdr_shadow_pipeline);
+}
+
+vk::UniquePipeline GraphicsPipeline::BuildHdrVariant(vk::Format color_format,
+                                                      vk::ShaderModule fragment_module) const {
+    if (!hdr_variants) {
+        return {};
+    }
+    const HdrVariantSource& source = *hdr_variants;
+    const SerializationSupport& sdata = source.sdata;
+    const vk::Device device = instance.GetDevice();
+    const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
+    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList;
+
+    const vk::PipelineVertexInputDivisorStateCreateInfo divisor_state = {
+        .vertexBindingDivisorCount = static_cast<u32>(sdata.divisors.size()),
+        .pVertexBindingDivisors = sdata.divisors.data(),
+    };
+    const vk::PipelineVertexInputStateCreateInfo vertex_input_info = {
+        .pNext = sdata.divisors.empty() ? nullptr : &divisor_state,
+        .vertexBindingDescriptionCount = static_cast<u32>(sdata.vertex_bindings.size()),
+        .pVertexBindingDescriptions = sdata.vertex_bindings.data(),
+        .vertexAttributeDescriptionCount = static_cast<u32>(sdata.vertex_attributes.size()),
+        .pVertexAttributeDescriptions = sdata.vertex_attributes.data(),
+    };
+    const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
+        .topology = LiverpoolToVK::PrimitiveType(key.prim_type),
+    };
+    const vk::PipelineTessellationStateCreateInfo tessellation_state = {
+        .patchControlPoints = is_rect_list ? 3U : (is_quad_list ? 4U : key.patch_control_points),
+    };
+    vk::StructureChain raster_chain = {
+        vk::PipelineRasterizationStateCreateInfo{
+            .depthClampEnable = key.depth_clamp_enable &&
+                                (!key.depth_clip_enable || instance.IsDepthClipEnableSupported()),
+            .rasterizerDiscardEnable = false,
+            .polygonMode = LiverpoolToVK::PolygonMode(key.polygon_mode),
+            .lineWidth = 1.0f,
+        },
+        vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT{
+            .provokingVertexMode = key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::First
+                                       ? vk::ProvokingVertexModeEXT::eFirstVertex
+                                       : vk::ProvokingVertexModeEXT::eLastVertex,
+        },
+        vk::PipelineRasterizationDepthClipStateCreateInfoEXT{
+            .depthClipEnable = key.depth_clip_enable,
+        },
+    };
+    if (!instance.IsProvokingVertexSupported()) {
+        raster_chain.unlink<vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT>();
+    }
+    if (!instance.IsDepthClipEnableSupported()) {
+        raster_chain.unlink<vk::PipelineRasterizationDepthClipStateCreateInfoEXT>();
+    }
+    const vk::PipelineViewportDepthClipControlCreateInfoEXT clip_control = {
+        .negativeOneToOne = key.clip_space == AmdGpu::ClipSpace::MinusWToW,
+    };
+    const vk::PipelineViewportStateCreateInfo viewport_info = {
+        .pNext = instance.IsDepthClipControlSupported() ? &clip_control : nullptr,
+    };
+    boost::container::static_vector<vk::DynamicState, 32> dynamic_states = {
+        vk::DynamicState::eViewportWithCount,  vk::DynamicState::eScissorWithCount,
+        vk::DynamicState::eBlendConstants,     vk::DynamicState::eDepthTestEnable,
+        vk::DynamicState::eDepthWriteEnable,   vk::DynamicState::eDepthCompareOp,
+        vk::DynamicState::eDepthBiasEnable,    vk::DynamicState::eDepthBias,
+        vk::DynamicState::eStencilTestEnable,  vk::DynamicState::eStencilReference,
+        vk::DynamicState::eStencilCompareMask, vk::DynamicState::eStencilWriteMask,
+        vk::DynamicState::eStencilOp,          vk::DynamicState::eCullMode,
+        vk::DynamicState::eFrontFace,          vk::DynamicState::eRasterizerDiscardEnable,
+        vk::DynamicState::eLineWidth,          vk::DynamicState::ePrimitiveRestartEnable,
+    };
+    if (instance.IsDepthBoundsSupported()) {
+        dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
+        dynamic_states.push_back(vk::DynamicState::eDepthBounds);
+    }
+    if (instance.IsDynamicColorWriteMaskSupported()) {
+        dynamic_states.push_back(vk::DynamicState::eColorWriteMaskEXT);
+    }
+    if (instance.IsVertexInputDynamicState()) {
+        dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);
+    } else if (!sdata.vertex_bindings.empty()) {
+        dynamic_states.push_back(vk::DynamicState::eVertexInputBindingStride);
+    }
+    const vk::PipelineDynamicStateCreateInfo dynamic_info = {
+        .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
+        .pDynamicStates = dynamic_states.data(),
+    };
+
+    const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_ci = {
+        .requiredSubgroupSize = 64,
+    };
+    boost::container::static_vector<vk::PipelineShaderStageCreateInfo, MaxShaderStages>
+        shader_stages;
+    for (u32 i = 0; i < source.stage_count; ++i) {
+        const auto& source_stage = source.stages[i];
+        vk::ShaderModule module = source_stage.module;
+        if (fragment_module && source_stage.stage == vk::ShaderStageFlagBits::eFragment) {
+            module = fragment_module;
+        }
+        shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
+            .stage = source_stage.stage,
+            .module = module,
+            .pName = "main",
+        });
+    }
+    for (auto& stage : shader_stages) {
+        stage.pNext = instance.IsSubgroupSize64Supported() ? &subgroup_size_ci : nullptr;
+    }
+
+    std::array<vk::Format, Shader::IR::NumRenderTargets> color_formats = source.color_formats;
+    if (key.num_color_attachments > 0) {
+        color_formats[0] = color_format;
+    }
+    std::array<vk::SampleCountFlagBits, AmdGpu::NUM_COLOR_BUFFERS> color_samples;
+    std::ranges::transform(key.color_samples, color_samples.begin(), [this](u8 num_samples) {
+        return num_samples ? LiverpoolToVK::NumSamples(num_samples, instance.GetColorSampleCounts())
+                           : vk::SampleCountFlagBits::e1;
+    });
+    const vk::AttachmentSampleCountInfoAMD mixed_samples = {
+        .colorAttachmentCount = key.num_color_attachments,
+        .pColorAttachmentSamples = color_samples.data(),
+        .depthStencilAttachmentSamples =
+            LiverpoolToVK::NumSamples(key.depth_samples, instance.GetDepthSampleCounts()),
+    };
+    const vk::PipelineRenderingCreateInfo pipeline_rendering_ci = {
+        .pNext = instance.IsMixedDepthSamplesSupported() ? &mixed_samples : nullptr,
+        .colorAttachmentCount = key.num_color_attachments,
+        .pColorAttachmentFormats = color_formats.data(),
+        .depthAttachmentFormat = key.z_format != AmdGpu::DepthBuffer::ZFormat::Invalid
+                                     ? source.depth_format
+                                     : vk::Format::eUndefined,
+        .stencilAttachmentFormat = key.stencil_format != AmdGpu::DepthBuffer::StencilFormat::Invalid
+                                       ? source.depth_format
+                                       : vk::Format::eUndefined,
+    };
+    std::array<vk::PipelineColorBlendAttachmentState, AmdGpu::NUM_COLOR_BUFFERS> attachments =
+        source.attachments;
+    const vk::PipelineColorBlendStateCreateInfo color_blending = {
+        .logicOpEnable =
+            instance.IsLogicOpSupported() && key.logic_op != AmdGpu::ColorControl::LogicOp::Copy,
+        .logicOp = LiverpoolToVK::LogicOp(key.logic_op),
+        .attachmentCount = key.num_color_attachments,
+        .pAttachments = attachments.data(),
+        .blendConstants = std::array{1.0f, 1.0f, 1.0f, 1.0f},
+    };
+    constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
+    const vk::GraphicsPipelineCreateInfo pipeline_info = {
+        .pNext = &pipeline_rendering_ci,
+        .stageCount = static_cast<u32>(shader_stages.size()),
+        .pStages = shader_stages.data(),
+        .pVertexInputState = !instance.IsVertexInputDynamicState() ? &vertex_input_info : nullptr,
+        .pInputAssemblyState = &input_assembly,
+        .pTessellationState = &tessellation_state,
+        .pViewportState = &viewport_info,
+        .pRasterizationState = &raster_chain.get(),
+        .pMultisampleState = &sdata.multisampling,
+        .pDepthStencilState =
+            !instance.IsExtendedDynamicState3Supported() ? &depth_stencil_info : nullptr,
+        .pColorBlendState = &color_blending,
+        .pDynamicState = &dynamic_info,
+        .layout = *pipeline_layout,
+    };
+    const auto binary_directory = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+                                  Common::ElfInfo::Instance().GameSerial() / "pipeline-binaries";
+    auto [result, pipe] = CreateCachedGraphicsPipeline(
+        device, source.pipeline_cache, pipeline_info, key, instance.GetPipelineBinaryGlobalKey(),
+        binary_directory);
+    if (TestPipelineRefusal(false)) {
+        result = vk::Result::eErrorInitializationFailed;
+        pipe.reset();
+    }
+    if (result != vk::Result::eSuccess) {
+        pipe = CreateRefusedAgain(device, pipeline_info, result,
+                                  std::hash<GraphicsPipelineKey>{}(key), "graphics pipeline");
+    }
+    if (pipe) {
+        SetObjectName(device, *pipe,
+                      fragment_module ? "Graphics Pipeline {} HDR shadow"
+                                      : "Graphics Pipeline {} float target",
+                      GetDebugString());
+    }
+    return std::move(pipe);
 }
 
 GraphicsPipeline::~GraphicsPipeline() = default;
@@ -747,10 +975,15 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             });
         }
     }
-    // The tone pass replacement adds a settings buffer after the translated bindings 0-11.
+    // The tone pass replacement adds a settings buffer after the translated bindings 0-11. The
+    // binding is part of the layout whenever HDR is allowed and the GPU can run the replacement,
+    // not only while HDR is on: a tone pass pipeline built during an SDR session must be able to
+    // get its shadow pipeline when HDR is enabled live (no full pipeline rebuild). Bindings are
+    // only pushed when the shadow is actually drawn.
     const auto* ps = stages[u32(Shader::SwStage::Fragment)];
     hdr_settings_binding = ps && u32(ps->pgm_hash) == 0x3371ae8d && binding == 12 &&
-                           HdrPipelines() && HdrShadowShaderUsable(instance) &&
+                           EmulatorSettings.IsHdrAllowed() &&
+                           HdrShadowShaderUsable(instance, HdrPipelines()) &&
                            HdrShadowShader(ps->pgm_hash);
     if (hdr_settings_binding) {
         bindings.push_back({.binding = binding++,

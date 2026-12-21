@@ -11,6 +11,8 @@
 [[vk::binding(12, 0)]] ByteAddressBuffer HdrSettings;
 #define RENODX_PEAK_WHITE_NITS asfloat(HdrSettings.Load(0))
 #define RENODX_DIFFUSE_WHITE_NITS asfloat(HdrSettings.Load(4))
+#define RENODX_TONE_MAP_TYPE asfloat(HdrSettings.Load(8))
+#define RENODX_TONE_MAP_EXPOSURE asfloat(HdrSettings.Load(12))
 #include "draw.hlsl"
 ByteAddressBuffer ssbo_1_1 : register(t0, space0);
 ByteAddressBuffer ssbo_2_1 : register(t1, space0);

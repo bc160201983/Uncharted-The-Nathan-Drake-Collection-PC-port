@@ -7,12 +7,15 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <mutex>
 
 #include <condition_variable>
 
 #include "core/libraries/videoout/buffer.h"
+#include "gow3_settings.h"
 #include "video_core/renderer_vulkan/host_passes/fsr_pass.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
+#include "video_core/renderer_vulkan/hdr_session.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -50,7 +53,8 @@ struct Frame {
     u64 ready_tick;
     bool is_hdr{false};
     /// Shared per-frame movie flag (Gow3Movie detection, set once in PrepareFrame): consumed
-    /// by the movie-only FSR 1 pass before pp_pass.
+    /// by the optional movie-only FSR1 pass before pp_pass and by Movie AutoHDR in the HDR10
+    /// presentation pass.
     bool movie{false};
     u8 id{};
     // Frame Generation outputs for this presentation frame (up to 8x: 7 generated frames).
@@ -58,7 +62,6 @@ struct Frame {
     u32 fg_count{0};
     /// Frame ID of this frame's FSR 3 Frame Generation bridge imports, retired after its fence.
     u64 fg_fsr3_id{0};
-
 };
 
 enum SchedulerType {
@@ -100,15 +103,49 @@ public:
     }
 
     /// gow3: `encode` = the HDR10 output of the menu's HDR setting (the game's image is encoded at
-    /// presentation); otherwise HDR means the guest's own PQ image, passed through.
+    /// presentation); otherwise HDR means the guest's own PQ image, passed through. Applied live:
+    /// the swapchain is recreated when the mode changes, the HDR10 display state is re-queried
+    /// and HDR without an HDR10 surface (or refused HDR10 swapchain) stays SDR. `hdr_mutex`
+    /// serializes this with frame preparation (the frame being presented keeps its old mode and
+    /// is dropped by Present if the swapchain changed under it).
     void SetHDR(bool enable, bool encode = false) {
-        if (!IsHDRSupported()) {
-            return;
-        }
+        std::scoped_lock lock{hdr_mutex};
+        auto& settings = Gow3Settings::Get();
+        const bool guest_hdr = enable && !encode;
+        const bool before_output = swapchain.GetHDR();
+        const bool before_pipelines = settings.hdr_pipelines.load();
+        // Re-queries the surface HDR10 state and falls back to SDR when HDR10 is unavailable or
+        // its swapchain cannot be created. Called every flip; no work unless the mode changes
+        // (the query is throttled inside).
         swapchain.SetHDR(enable);
-        pp_settings.hdr = !enable ? 0
-                          : encode ? HostPasses::PostProcessingPass::HdrEncode
-                                   : HostPasses::PostProcessingPass::HdrGuestPq;
+        const bool supported = swapchain.HasHDR();
+        settings.hdr_supported = supported;
+        if (HdrSession::DisableHdrWhenUnavailable(settings.hdr.load(), supported)) {
+            settings.hdr = false;
+            Gow3Settings::Save();
+            std::printf("HDR: HDR10 is not available; HDR switched off\n");
+            std::fflush(stdout);
+        }
+        const auto plan =
+            HdrSession::ChooseHdrOutput(guest_hdr, settings.hdr.load(), supported);
+        const bool output_hdr = plan.output_hdr && swapchain.GetHDR();
+        const u32 mode = !output_hdr ? 0
+                          : plan.guest_pq ? HostPasses::PostProcessingPass::HdrGuestPq
+                                          : HostPasses::PostProcessingPass::HdrEncode;
+        pp_settings.hdr = mode;
+        // The scene HDR chain (tone/scene shadows, float HUD/display buffers, live HDR
+        // pipelines) follows the actual HDR10 output, live.
+        const bool pipelines = output_hdr && settings.hdr.load();
+        settings.hdr_pipelines = pipelines;
+        if (before_output != output_hdr) {
+            std::printf("HDR: output %s\n",
+                        output_hdr ? (plan.guest_pq ? "HDR10 guest PQ" : "HDR10 encode") : "SDR");
+            std::fflush(stdout);
+        }
+        if (before_pipelines != pipelines) {
+            std::printf("HDR: scene HDR chain %s\n", pipelines ? "on" : "off");
+            std::fflush(stdout);
+        }
     }
 
     VideoCore::Image& RegisterVideoOutSurface(
@@ -162,14 +199,14 @@ private:
     void RecreateFrame(Frame* frame, u32 width, u32 height);
 
     void SetExpectedGameSize(s32 width, s32 height);
-    bool EnsureFrameGenImage(Frame* frame, u32 index, u32 width, u32 height, vk::Format format,
-                             bool storage);
-    void RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf);
-    bool PresentFrameGen(Frame* frame, u32 index);
 
     /// gow3: the settings menu / FPS counter onto the swapchain image (ColorAttachmentOptimal).
     /// With HDR10 it is drawn into `overlay_image` and blended on at the HUD brightness.
     void RenderOverlay(vk::CommandBuffer cmdbuf, vk::Extent2D extent);
+    bool EnsureFrameGenImage(Frame* frame, u32 index, u32 width, u32 height, vk::Format format,
+                             bool storage);
+    void RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf);
+    bool PresentFrameGen(Frame* frame, u32 index);
 
 private:
     vk::Image overlay_image{};
@@ -210,6 +247,9 @@ private:
     bool have_last_real_present{false};
     std::chrono::nanoseconds frame_gen_interval{16'666'667};
     std::mutex free_mutex;
+    /// gow3: serializes HDR output changes (SetHDR) with frame preparation picking its swapchain
+    /// format/pp mode (PrepareFrame, GetRenderFrame revalidation).
+    std::mutex hdr_mutex;
     std::condition_variable free_cv;
     std::atomic<u32> long_frame_waits{0};
     std::condition_variable_any frame_cv;

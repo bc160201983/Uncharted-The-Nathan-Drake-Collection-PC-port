@@ -19,6 +19,7 @@
 #include "gow3_toggles.h"
 #include "ffx_vk_portable.h"
 #include "video_core/host_shaders/hdr_decode_comp.h"
+#include "video_core/host_shaders/hdr_decode_float_comp.h"
 #include "video_core/host_shaders/hdr_encode_comp.h"
 #include "video_core/host_shaders/hdr_from_linear_comp.h"
 #include "video_core/host_shaders/upscale_merge_comp.h"
@@ -29,6 +30,8 @@
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_camera_motion.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include "video_core/renderer_vulkan/hdr_session.h"
+#include "video_core/renderer_vulkan/hdr_display.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -228,6 +231,14 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
             target_width = w;
             target_height = h;
         }
+    } else if (const char* res = std::getenv("GOW3_SCENE_SIZE")) {
+        // A 1:1 SDR launch carries no GOW3_OUTPUT_RES; the scene size is the output size the
+        // live native-composite HDR session will use if HDR is enabled in the game.
+        u32 w = 0, h = 0;
+        if (std::sscanf(res, "%ux%u", &w, &h) == 2 && w && h) {
+            target_width = w;
+            target_height = h;
+        }
     }
     // Explicit resolution overrides retain the old compatibility path. Normal presets
     // keep guest allocations/UI native and change only host raster targets at frame boundaries.
@@ -268,6 +279,44 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
     composite_frames = enabled && scaled_session && composite_ps && camera_motion.VelocityMode() &&
                        (render_width < target_width || render_height < target_height ||
                         composite_native);
+    live_composite = composite_frames && composite_native;
+    {
+        const char* capable = std::getenv("GOW3_HDR_NATIVE_CAPABLE");
+        const bool gate_capable = capable && capable[0] == '1';
+        const bool same_size = !scaled_session ||
+                               (render_width == target_width && render_height == target_height);
+        // A native-composite 1:1 session (GOW3_COMPOSITE_NATIVE or the live-capable marker): its
+        // composite frames exist for the HDR10 scene/HUD chain, so they follow the HDR output
+        // being on. On a launch that starts SDR they stay off (the native SDR path, no cost)
+        // until HDR is enabled in the game; OnFrameStart switches them at a frame boundary.
+        hdr_live_native = enabled && composite_ps && tonemap_ps && camera_motion.VelocityMode() &&
+                          (composite_native || (gate_capable && same_size));
+        if (hdr_live_native && !Gow3Settings::Get().hdr.load()) {
+            composite_frames = false;
+            live_composite = false;
+            // The native SDR path, as if the session had been launched SDR.
+            scaled_session = false;
+        }
+        if (hdr_live_native) {
+            std::printf("HDR: native composite session available live%s\n",
+                        composite_frames ? " (HDR on at start)" : " (HDR off at start)");
+            std::fflush(stdout);
+        }
+    }
+    if (live_composite) {
+        base_width = target_width;
+        base_height = target_height;
+        const bool active = Active();
+        const auto& live = Gow3Settings::Get();
+        const int preset = live.upscaler == Gow3Settings::UpscalerTaa
+                               ? Gow3Settings::NativeAA
+                               : live.preset.load();
+        scene_targets.SetSize(SceneResolution::ForPreset(active ? preset : 0,
+                                                         {base_width, base_height}),
+                              {base_width, base_height});
+        render_width = scene_targets.Size().width;
+        render_height = scene_targets.Size().height;
+    }
     if (composite_frames) {
         std::printf("Upscaler: the game draws %ux%u, frames are upscaled to %ux%u at pixel shader "
                     "%08llx; HUD and menus at %ux%u\n", render_width, render_height, target_width,
@@ -337,11 +386,12 @@ float Halton(u32 index, u32 base) {
 } // namespace
 
 bool TemporalUpscaler::ReducedScene(const VideoCore::Image& color) const {
-    return !scaled_session && scene_targets.Reduced() && scene_targets.EligibleScene(color);
+    return (!scaled_session || live_composite) && scene_targets.Reduced() &&
+           scene_targets.EligibleScene(color);
 }
 
 bool TemporalUpscaler::RasterScaling() const {
-    return !scaled_session && scene_targets.Reduced() && !done_this_frame;
+    return (!scaled_session || live_composite) && scene_targets.Reduced() && !done_this_frame;
 }
 
 bool TemporalUpscaler::OnFrameStart() {
@@ -368,17 +418,61 @@ bool TemporalUpscaler::OnFrameStart() {
         }
     }
     const auto& settings = Gow3Settings::Get();
+    if (hdr_live_native) {
+        const bool want = settings.hdr.load() && settings.hdr_supported.load() &&
+                          settings.hdr_pipelines.load();
+        if (want != composite_frames) {
+            composite_frames = want;
+            live_composite = want;
+            // The HDR native-composite session behaves like the launcher's HDR launch
+            // (GOW3_RENDER_RES present: Scaled() true, the composite path owns the upscale);
+            // with HDR off the session is the plain native SDR one.
+            scaled_session = want;
+            if (want) {
+                base_width = target_width;
+                base_height = target_height;
+            } else {
+                // The SDR path shows the game's own display buffer: the host buffers of the
+                // last HDR frames must not stand in for it.
+                std::scoped_lock lock{display_mutex};
+                for (auto& [address, display] : displays) {
+                    display.valid = false;
+                }
+                srgb_display_address = 0;
+            }
+            ui_phase = false;
+            composite_done = false;
+            display_redirect = false;
+            tonemap_pending = false;
+            ldr_target = {};
+            reset = true;
+            failed = false;
+            InvalidateFrameGenInputs();
+            std::printf("HDR: native composite session %s (live)\n", want ? "on" : "off");
+            std::fflush(stdout);
+        }
+    }
+    // Temporal upscalers include their own temporal AA: never let a stale FSR 1/TAA state run
+    // alongside one (the menu/launcher already clear it; scripted preset changes may bypass them).
+    if (Gow3Settings::UpscalerIncludesTemporalAA(settings.upscaler.load()) && settings.fsr1.load()) {
+        Gow3Settings::Get().fsr1 = false;
+    }
     // The explicit GOW3_RENDER_RES compatibility path keeps the guest's startup resolution
     // patch until restart: in its composite frames the preset follows the fixed render/target
     // ratio (1.5 Quality, 1.7 Balanced, 2 Performance, 3 Ultra Performance); its equal-size
     // velocity frames stay Native AA as in the reference port. Without GOW3_RENDER_RES the
     // scene proxies follow the live RenderPreset() at frame boundaries for every game.
     const float scale = float(target_height) / float(std::max(1u, render_height));
-    const int preset = composite_frames ? (scale <= 1.01f ? 0 : scale <= 1.51f ? 1 : scale <= 1.71f ? 2
-                                                          : scale <= 2.01f ? 3 : 4)
-                       : scaled_session ? (camera_motion.VelocityMode() ? 0
-                                                                        : Gow3Settings::RenderPreset())
-                                        : Gow3Settings::RenderPreset();
+    const int live_preset = settings.upscaler.load() == Gow3Settings::UpscalerTaa
+                                ? Gow3Settings::NativeAA
+                                : settings.preset.load();
+    const int preset =
+        composite_frames ? (live_composite
+                                ? live_preset
+                                : (scale <= 1.01f ? 0 : scale <= 1.51f ? 1 : scale <= 1.71f ? 2
+                                                  : scale <= 2.01f ? 3 : 4))
+        : scaled_session ? (camera_motion.VelocityMode() ? 0 : Gow3Settings::RenderPreset())
+                         : Gow3Settings::RenderPreset();
     if (applied_preset != preset || settings.upscaler == Gow3Settings::UpscalerOff) failed = false;
     const bool active = Active();
     const bool jitter_on = active && settings.jitter && !Gow3Toggle::Disabled(1u << 25);
@@ -402,6 +496,12 @@ bool TemporalUpscaler::OnFrameStart() {
     }
     const bool changed = output_changed || applied_preset != preset || active != last_active ||
                          jitter_on != last_jitter || applied_upscaler != upscaler;
+    // The presented frame's FG inputs were captured before this frame boundary. A preset or
+    // provider change below may resize/rebuild the scene proxies and upscale targets that the
+    // snapshot's depth/motion views belong to, so retire it before anything is destroyed.
+    if (changed) {
+        InvalidateFrameGenInputs();
+    }
     if (applied_upscaler != upscaler) {
         // A failed provider keeps a fatal flag internally; a user retry gets a fresh context.
         scheduler.Finish();
@@ -415,12 +515,16 @@ bool TemporalUpscaler::OnFrameStart() {
     // Dynamic scene resolution scaling (live preset switching) works on all GPUs and for
     // native guest resolutions/aspects: the guest renders at the output size and the host
     // scene targets are reduced by the live preset.
-    if (!scaled_session) {
+    if (!scaled_session || live_composite) {
         base_width = target_width;
         base_height = target_height;
-        scene_targets.SetSize(SceneResolution::ForPreset(active ? preset : 0,
-                                                        {base_width, base_height}),
-                              {base_width, base_height});
+        const bool size_changed =
+            scene_targets.SetSize(SceneResolution::ForPreset(active ? preset : 0,
+                                                             {base_width, base_height}),
+                                  {base_width, base_height});
+        if (size_changed) {
+            InvalidateFrameGenInputs();
+        }
         render_width = scene_targets.Size().width;
         render_height = scene_targets.Size().height;
     }
@@ -438,10 +542,61 @@ bool TemporalUpscaler::OnFrameStart() {
     // The display pass of an upscaled frame reads the upscaled UI image. After OnComposite the
     // HUD and menu draws of the frame just upscaled still go to its host display buffer.
     display_redirect = ui_phase || composite_done;
+    if (srgb_display_address) {
+        // A batch of sRGB-view draws left unencoded (the frame ended without a presenter read
+        // or a later draw of that buffer): encode it back before the frame state resets.
+        std::scoped_lock lock{display_mutex};
+        FlushSrgbDisplay();
+    }
     // gow3: HDR10 output (Stage 2: the HUD and display buffers in RGBA16F), for this frame.
-    // Its draws need the float-target pipelines, built only when HDR was on at start.
-    hdr_chain = composite_frames && Gow3Settings::Get().hdr && Gow3Settings::Get().hdr_supported &&
-                Gow3Settings::Get().hdr_pipelines;
+    // Its draws need the float-target pipelines; HDR can be enabled live, so the chain follows
+    // the current output state and switches at frame boundaries.
+    const bool new_hdr_chain =
+        composite_frames && HdrSession::HdrChainActive(true, settings.hdr.load(),
+                                                       settings.hdr_supported.load(),
+                                                       settings.hdr_pipelines.load());
+    if (new_hdr_chain != hdr_chain) {
+        // The temporal history belongs to the other domain.
+        reset = true;
+        failed = false;
+        InvalidateFrameGenInputs();
+        if (!new_hdr_chain) {
+            // Releasing the HDR-only buffers keeps a session that turned HDR off as light as one
+            // started SDR. Retain them through the last submission instead of waiting here.
+            if (ui_hdr_image) {
+                scheduler.DeferOperation([image = std::move(ui_hdr_image),
+                                          views = std::move(ui_hdr_views),
+                                          storage = std::move(ui_hdr_storage_view)]() mutable {
+                    views.clear();
+                    storage.reset();
+                });
+                ui_hdr_width = ui_hdr_height = 0;
+            }
+            if (srgb_display_image) {
+                scheduler.DeferOperation([image = std::move(srgb_display_image),
+                                          view = std::move(srgb_display_view)]() mutable {
+                    view.reset();
+                });
+                srgb_display_width = srgb_display_height = 0;
+            }
+            for (auto* shadow : {&tone_shadow, &scene_shadow}) {
+                if (shadow->image) {
+                    scheduler.DeferOperation([image = std::move(shadow->image),
+                                              view = std::move(shadow->view)]() mutable {
+                        view.reset();
+                    });
+                }
+                shadow->width = shadow->height = 0;
+                shadow->drawn = false;
+            }
+            std::printf("HDR: scene HDR chain off; HDR buffers released\n");
+            std::fflush(stdout);
+        } else {
+            std::printf("HDR: scene HDR chain on\n");
+            std::fflush(stdout);
+        }
+    }
+    hdr_chain = new_hdr_chain;
     tone_shadow.drawn = scene_shadow.drawn = false;
     hdr_output = false;
     composite_done = false;
@@ -1419,7 +1574,7 @@ vk::ImageView TemporalUpscaler::CachedView(const VideoCore::Image& image, vk::Fo
 namespace Vulkan {
 
 std::array<u32, 2> TemporalUpscaler::SceneSize(u32 w, u32 h) const {
-    if (!scaled_session) return {render_width, render_height};
+    if (!scaled_session || live_composite) return {render_width, render_height};
     // The game's own render size (scene constants); GOW3_RENDER_RES until the first camera.
     auto size = camera_motion.RenderSize();
     if (size[0] == 0 || size[1] == 0) {
@@ -1579,10 +1734,33 @@ void TemporalUpscaler::PrepareUiDepth(VideoCore::ImageId depth_id) {
     // Copy depth if blit is supported; otherwise just clear it (UI depth test still works).
     const bool copy = depth_id && depth_blit &&
         texture_cache.GetImage(depth_id).info.pixel_format == ui_depth_format;
+    vk::Image source_image{};
+    vk::ImageLayout source_layout = vk::ImageLayout::eTransferSrcOptimal;
+    u32 source_width = 0, source_height = 0;
     if (copy) {
-        runtime.Transit(&texture_cache.GetImage(depth_id), vk::ImageLayout::eTransferSrcOptimal,
-                        vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferRead);
-        runtime.FlushBarriers();
+        auto& depth = texture_cache.GetImage(depth_id);
+        // In the live HDR composite session the scene depth was drawn into a reduced proxy;
+        // copy that current depth rather than the untouched native-allocation image.
+        if (live_composite && scene_targets.Reduced() && scene_targets.EligibleScene(depth) &&
+            scene_targets.Tracks(depth.image_uid)) {
+            VideoCore::ImageViewInfo view;
+            view.format = depth.info.pixel_format;
+            const auto proxy = scene_targets.Read(
+                depth_id, view, vk::PipelineStageFlagBits2::eTransfer,
+                vk::AccessFlagBits2::eTransferRead);
+            source_image = proxy.image;
+            source_layout = proxy.layout;
+            source_width = scene_targets.Size().width;
+            source_height = scene_targets.Size().height;
+        } else {
+            runtime.Transit(&depth, vk::ImageLayout::eTransferSrcOptimal,
+                            vk::PipelineStageFlagBits2::eTransfer,
+                            vk::AccessFlagBits2::eTransferRead);
+            runtime.FlushBarriers();
+            source_image = depth.GetImage();
+            source_width = depth.info.size.width;
+            source_height = depth.info.size.height;
+        }
     }
     const auto cmd = scheduler.CommandBuffer();
     const vk::ImageSubresourceRange range{aspect, 0, 1, 0, 1};
@@ -1603,16 +1781,15 @@ void TemporalUpscaler::PrepareUiDepth(VideoCore::ImageId depth_id) {
         barrier.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
         barrier.oldLayout = vk::ImageLayout::eTransferDstOptimal;
         cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
-        const auto& source = texture_cache.GetImage(depth_id);
         const vk::ImageBlit region{
             .srcSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
             .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
-                vk::Offset3D{s32(source.info.size.width), s32(source.info.size.height), 1}},
+                vk::Offset3D{s32(source_width), s32(source_height), 1}},
             .dstSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
             .dstOffsets = std::array{vk::Offset3D{0, 0, 0},
                 vk::Offset3D{s32(ui_width), s32(ui_height), 1}},
         };
-        cmd.blitImage(vk::Image(source.backing->image), vk::ImageLayout::eTransferSrcOptimal,
+        cmd.blitImage(source_image, source_layout,
                       vk::Image(ui_depth_image), vk::ImageLayout::eTransferDstOptimal,
                       region, vk::Filter::eNearest);
     }
@@ -1694,7 +1871,9 @@ void TemporalUpscaler::RunUiOnly(VideoCore::ImageId color_id, VideoCore::ImageId
     done_this_frame = ui_phase = true;
     ui_color = color_id;
     ui_depth = depth_id;
-    DecodeToHdrUi(cmd);
+    if (hdr_chain) {
+        DecodeToHdrUi(cmd);
+    }
 }
 
 void TemporalUpscaler::RunScaled() {
@@ -1708,7 +1887,19 @@ void TemporalUpscaler::RunScaled() {
     auto& depth = texture_cache.GetImage(camera_motion.Depth());
     // The scene fills the top-left w x h of its targets (iw x ih, aligned by the game).
     const u32 iw = color.info.size.width, ih = color.info.size.height;
-    const auto [w, h] = SceneSize(iw, ih);
+    const auto [scene_w, scene_h] = SceneSize(iw, ih);
+    // In the live HDR composite session the guest keeps its output-size targets while the
+    // scene/post/tone passes (and their HDR shadows) use reduced SceneTargets proxies. If this
+    // frame had no reduced scene pass (loading/menu), its HDR shadow and image are native.
+    bool proxy_source = !scaled_session ||
+                        (live_composite && scene_targets.Reduced() &&
+                         scene_targets.ProxyCurrent(color, 0, 1));
+    if (live_composite && proxy_source && hdr_chain && HdrStage() >= 3 &&
+        !HdrSceneInput(scene_w, scene_h) && HdrSceneInput(iw, ih)) {
+        proxy_source = false;
+    }
+    const u32 w = live_composite && !proxy_source ? iw : scene_w;
+    const u32 h = live_composite && !proxy_source ? ih : scene_h;
     const u32 ow = target_width, oh = target_height;
     if (depth.info.size.width != iw || depth.info.size.height != ih || w > ow || h > oh) {
         return;
@@ -1722,12 +1913,13 @@ void TemporalUpscaler::RunScaled() {
     // HDR scene to output_image, which DecodeToHdrUi then stretches to the output size. The
     // FSR 3 context keeps its HDR mode while the chain is on (a context per frame type would be
     // rebuilt at each menu); a frame without the shadow is upscaled as before.
-    const bool hdr_input = HdrSceneInput(iw, ih);
+    const bool hdr_input = HdrSceneInput(proxy_source ? scene_w : iw, proxy_source ? scene_h : ih);
     if (hdr_input != last_hdr_input) {
         reset = true; // the history holds the other domain
         last_hdr_input = hdr_input;
     }
-    const bool fsr3 = !taa && !UseFsr4() && !UseDlss();
+    const bool xess = UseXess();
+    const bool fsr3 = !taa && !UseFsr4() && !UseDlss() && !xess;
     if (!EnsureResources(w, h, tw, th, fsr3 && hdr_chain && HdrStage() >= 3)) {
         failed = true;
         return;
@@ -1739,7 +1931,7 @@ void TemporalUpscaler::RunScaled() {
     vk::Image depth_image = depth.GetImage(), color_image = color.GetImage();
     vk::ImageView depth_view{}, color_view{};
     u32 source_width = iw, source_height = ih;
-    if (!scaled_session) {
+    if (proxy_source) {
         VideoCore::ImageViewInfo ci, di;
         ci.format = color.info.pixel_format;
         di.format = depth_format;
@@ -1808,9 +2000,7 @@ void TemporalUpscaler::RunScaled() {
     }
     last_frame = now;
 
-    // gow3: FSR 4 writes its HDR-format output, copied into the output-size UI image. XeSS
-    // requires the output to use the input format and writes the 8-bit UI image directly.
-    const bool xess = UseXess();
+    // gow3: FSR 4 writes its HDR-format output, copied into the output-size UI image.
     if (UseFsr4() || UseDlss() || xess || Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa) {
         barrier(vk::Image(output_image), vk::ImageAspectFlagBits::eColor,
                 vk::ImageLayout::eUndefined, all, vk::AccessFlagBits2::eNone,
@@ -1819,7 +2009,6 @@ void TemporalUpscaler::RunScaled() {
         if (Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa) {
             // TAA blends in a tonemapped space: the HDR scene needs no other change.
             RecordTaa(cmdbuf, hdr_input ? *scene_shadow.view : color_view, depth_view);
-        } else if (UseDlss()) {
         } else if (UseDlss()) {
             ok4 = hdr_input
                       ? RecordDlss(cmdbuf,
@@ -1881,7 +2070,9 @@ void TemporalUpscaler::RunScaled() {
                              oh, frame_ms);
         }
         hdr_output = hdr_input && ok4;
-        LogHdrUpscale(hdr_output);
+        if (hdr_output) {
+            LogHdrUpscale(true);
+        }
         if (ok4) {
             const bool xess_ldr = xess && !hdr_output;
             if (Gow3Settings::Get().upscaler != Gow3Settings::UpscalerTaa) {
@@ -1979,7 +2170,9 @@ void TemporalUpscaler::RunScaled() {
             ui_color = ldr_target;
             ui_depth = camera_motion.Depth();
             // TAA's output is at the render size (tw x th).
-            DecodeToHdrUi(cmdbuf, hdr_output ? *output_view : vk::ImageView{}, tw, th);
+            if (hdr_chain) {
+                DecodeToHdrUi(cmdbuf, hdr_output ? *output_view : vk::ImageView{}, tw, th);
+            }
         }
         return;
     }
@@ -2068,7 +2261,9 @@ void TemporalUpscaler::RunScaled() {
         reset = false;
         dispatched_last_frame = true;
         hdr_output = fsr3_hdr;
-        LogHdrUpscale(hdr_output);
+        if (hdr_output) {
+            LogHdrUpscale(true);
+        }
         ExtraSharpen(cmdbuf, vk::Image(fsr3_hdr ? output_image : ui_image), !fsr3_hdr, ow, oh);
         if (fsr3_hdr) {
             barrier(vk::Image(output_image), vk::ImageAspectFlagBits::eColor,
@@ -2106,14 +2301,16 @@ void TemporalUpscaler::RunScaled() {
         ui_phase = true;
         ui_color = ldr_target;
         ui_depth = camera_motion.Depth();
-        DecodeToHdrUi(cmdbuf, hdr_output ? *output_view : vk::ImageView{});
+        if (hdr_chain) {
+            DecodeToHdrUi(cmdbuf, hdr_output ? *output_view : vk::ImageView{});
+        }
     }
 }
 
 
 // gow3: the first frame each upscaler (or the stretch without one) upscales the HDR scene.
 void TemporalUpscaler::LogHdrUpscale(bool hdr, const char* name) {
-    static constexpr std::array names{"off", "FSR 3", "FSR 4", "FSR 4.1.1", "TAA", "DLSS"};
+    static constexpr std::array names{"off", "FSR 3", "FSR 4", "FSR 4.1.1", "TAA", "DLSS", "XeSS"};
     const int upscaler = Gow3Settings::Get().upscaler.load();
     const u32 bit = name ? 1u << names.size() : 1u << u32(upscaler);
     if (!hdr || (hdr_logged & bit) || (!name && u32(upscaler) >= names.size())) {
@@ -2125,12 +2322,16 @@ void TemporalUpscaler::LogHdrUpscale(bool hdr, const char* name) {
 }
 
 // gow3: GOW3_HDR_TRACE=1: each (use, view format) pair on the output-size images, once.
-static void HdrTraceUse(const char* use, vk::Format format) {
+static bool HdrTraceEnabled() {
     static const bool trace = [] {
         const char* env = std::getenv("GOW3_HDR_TRACE");
         return env && env[0] == '1';
     }();
-    if (!trace) {
+    return trace;
+}
+
+static void HdrTraceUse(const char* use, vk::Format format) {
+    if (!HdrTraceEnabled()) {
         return;
     }
     static std::mutex mutex;
@@ -2227,6 +2428,7 @@ void TemporalUpscaler::RecordHdrTransfer(vk::CommandBuffer cmd, HdrTransfer mode
         hdr_decode_pipeline = compute(HDR_DECODE_COMP);
         hdr_encode_pipeline = compute(HDR_ENCODE_COMP);
         hdr_from_linear_pipeline = compute(HDR_FROM_LINEAR_COMP);
+        hdr_decode_float_pipeline = compute(HDR_DECODE_FLOAT_COMP);
     }
     const std::array infos{
         vk::DescriptorImageInfo{.imageView = source, .imageLayout = vk::ImageLayout::eGeneral},
@@ -2243,15 +2445,164 @@ void TemporalUpscaler::RecordHdrTransfer(vk::CommandBuffer cmd, HdrTransfer mode
                                .pImageInfo = &infos[1]},
     };
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute,
-                     mode == HdrTransfer::Decode   ? *hdr_decode_pipeline
-                     : mode == HdrTransfer::Encode ? *hdr_encode_pipeline
-                                                   : *hdr_from_linear_pipeline);
+                     mode == HdrTransfer::Decode        ? *hdr_decode_pipeline
+                     : mode == HdrTransfer::Encode      ? *hdr_encode_pipeline
+                     : mode == HdrTransfer::FromLinear  ? *hdr_from_linear_pipeline
+                                                         : *hdr_decode_float_pipeline);
     cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *hdr_transfer_pipeline_layout, 0,
                              writes);
     const Composition composition{stored_scale, source_w ? source_w : w, source_h ? source_h : h};
     cmd.pushConstants(*hdr_transfer_pipeline_layout, vk::ShaderStageFlagBits::eCompute,
                        0, sizeof(composition), &composition);
     cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
+}
+
+// gow3: sRGB-view draws into the HDR10 chain's RGBA16F display buffer (the Treasures
+// screen's 3D model; HdrDisplay::IsSrgbViewFormat). The guest's sRGB color target encodes
+// the shader's linear output and blends in linear light; an RGBA16F view stores the linear
+// output unchanged, which presentation would sRGB-decode a second time (dark). Such draws
+// run on a linear image holding the decoded display buffer and the result is encoded back
+// before any other draw of that buffer or the display pass.
+void TemporalUpscaler::BeginSrgbDisplay(VAddr address) {
+    if (srgb_display_address == address) {
+        return;
+    }
+    if (srgb_display_address) {
+        FlushSrgbDisplay();
+    }
+    const auto it = displays.find(address);
+    if (it == displays.end() || !it->second.image || !it->second.storage_view) {
+        return;
+    }
+    auto& display = it->second;
+    constexpr vk::Format format = vk::Format::eR16G16B16A16Sfloat;
+    if (!srgb_display_image || srgb_display_width != display.width ||
+        srgb_display_height != display.height) {
+        const auto device = instance.GetDevice();
+        // The render-state memo may still hold a view of the old image; replace it only
+        // when the GPU is finished with it (a window size change).
+        scheduler.Finish();
+        srgb_display_view.reset();
+        srgb_display_image = VideoCore::UniqueImage(device, instance.GetAllocator());
+        srgb_display_image.Create(vk::ImageCreateInfo{
+            .imageType = vk::ImageType::e2D,
+            .format = format,
+            .extent = {display.width, display.height, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
+                     vk::ImageUsageFlagBits::eColorAttachment |
+                     vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        });
+        srgb_display_view = Check(device.createImageViewUnique({
+            .image = vk::Image(srgb_display_image),
+            .viewType = vk::ImageViewType::e2D,
+            .format = format,
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        }));
+        srgb_display_width = display.width;
+        srgb_display_height = display.height;
+    }
+    scheduler.EndRendering();
+    const auto cmd = scheduler.CommandBuffer();
+    const std::array to_decode{
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderStorageRead,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(display.image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        },
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+            .oldLayout = vk::ImageLayout::eUndefined,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(srgb_display_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        },
+    };
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(to_decode.size()),
+                          .pImageMemoryBarriers = to_decode.data()});
+    RecordHdrTransfer(cmd, HdrTransfer::DecodeFloat, *display.storage_view, *srgb_display_view,
+                      display.width, display.height);
+    const vk::ImageMemoryBarrier2 decoded{
+        .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+        .srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead |
+                         vk::AccessFlagBits2::eColorAttachmentWrite |
+                         vk::AccessFlagBits2::eShaderRead,
+        .oldLayout = vk::ImageLayout::eGeneral,
+        .newLayout = vk::ImageLayout::eGeneral,
+        .image = vk::Image(srgb_display_image),
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    };
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &decoded});
+    srgb_display_address = address;
+}
+
+void TemporalUpscaler::FlushSrgbDisplay() {
+    if (!srgb_display_address) {
+        return;
+    }
+    const auto it = displays.find(srgb_display_address);
+    if (it != displays.end() && it->second.image && it->second.storage_view &&
+        it->second.valid && srgb_display_view) {
+        auto& display = it->second;
+        scheduler.EndRendering();
+        const auto cmd = scheduler.CommandBuffer();
+        const std::array to_encode{
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eMemoryRead |
+                                 vk::AccessFlagBits2::eMemoryWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderStorageRead,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = vk::Image(srgb_display_image),
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            },
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eMemoryRead |
+                                 vk::AccessFlagBits2::eMemoryWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = vk::Image(display.image),
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            },
+        };
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(to_encode.size()),
+                              .pImageMemoryBarriers = to_encode.data()});
+        RecordHdrTransfer(cmd, HdrTransfer::Encode, *srgb_display_view, *display.storage_view,
+                          display.width, display.height);
+        const vk::ImageMemoryBarrier2 encoded{
+            .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead |
+                             vk::AccessFlagBits2::eColorAttachmentWrite |
+                             vk::AccessFlagBits2::eShaderRead,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(display.image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        };
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &encoded});
+    }
+    srgb_display_address = 0;
 }
 
 void TemporalUpscaler::DecodeToHdrUi(vk::CommandBuffer cmd, vk::ImageView hdr_scene,
@@ -2261,8 +2612,7 @@ void TemporalUpscaler::DecodeToHdrUi(vk::CommandBuffer cmd, vk::ImageView hdr_sc
     }
     const auto& settings = Gow3Settings::Get();
     hdr_ui_white = float(settings.hdr_ui_nits.load());
-    const float stored_scale = std::pow(float(settings.hdr_game_nits.load()) / hdr_ui_white,
-                                        1.0f / 2.2f);
+    const float stored_scale = float(settings.hdr_game_nits.load()) / hdr_ui_white;
     // The decode reads ui_image's bytes through an RGBA8 UNORM storage view (it is mutable).
     if (!hdr_scene && ui_format != vk::Format::eR8G8B8A8Unorm &&
         ui_format != vk::Format::eR8G8B8A8Srgb) {
@@ -2383,11 +2733,7 @@ vk::ImageView TemporalUpscaler::Mirror(vk::Image image, std::vector<MirrorView>&
     views.push_back({format, mapping, std::move(view)});
     // gow3: GOW3_HDR_TRACE=1 lists the view formats the HUD and display passes use on the
     // output-size images (HDR10 planning).
-    static const bool trace = [] {
-        const char* env = std::getenv("GOW3_HDR_TRACE");
-        return env && env[0] == '1';
-    }();
-    if (trace) {
+    if (HdrTraceEnabled()) {
         const char* kind = image == vk::Image(ui_image) ? "ui_image" : "display";
         std::printf("HDR trace: new %s view %s (identity mapping %d), ui_phase=%d\n", kind,
                     vk::to_string(format).c_str(), int(mapping == vk::ComponentMapping{}),
@@ -2401,14 +2747,18 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
     redirected_float = false;
     if (ui_phase && color == ui_color) {
         if (hdr_chain && ui_hdr_image) {
-            HdrTraceUse("HUD draw into ui_hdr_image", view_info.format);
+            if (HdrTraceEnabled()) {
+                HdrTraceUse("HUD draw into ui_hdr_image", view_info.format);
+            }
             target = {Mirror(vk::Image(ui_hdr_image), ui_hdr_views,
                              vk::Format::eR16G16B16A16Sfloat, {}),
                       vk::ImageLayout::eGeneral, ui_width, ui_height, true};
             redirected_float = true;
             return true;
         }
-        HdrTraceUse("HUD draw into ui_image", view_info.format);
+        if (hdr_chain && HdrTraceEnabled()) {
+            HdrTraceUse("HUD draw into ui_image", view_info.format);
+        }
         target = {Mirror(vk::Image(ui_image), ui_views, view_info.format, {}),
                   vk::ImageLayout::eGeneral, ui_width, ui_height, true};
         return true;
@@ -2421,12 +2771,50 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
     }
     std::scoped_lock lock{display_mutex};
     if (!display_redirect) {
+        if (srgb_display_address == address) {
+            srgb_display_address = 0; // the presenter shows the guest buffer now
+        }
         displays[address].valid = false; // not upscaled: the presenter shows the guest buffer
         return false;
     }
     auto& display = HostDisplay(address, hdr_chain ? vk::Format::eR16G16B16A16Sfloat
                                                     : image.info.pixel_format);
     scheduler.EndRendering();
+    if (hdr_chain && HdrTraceEnabled()) {
+        HdrTraceUse("draw into display buffer", view_info.format);
+    }
+    display.valid = true;
+    const bool float_display = display.format == vk::Format::eR16G16B16A16Sfloat;
+    const bool srgb_view =
+        float_display &&
+        HdrDisplay::IsSrgbViewFormat(static_cast<VkFormat>(view_info.format));
+    if (srgb_view) {
+        // gow3: the guest renders this draw into an sRGB color target: the shader's linear
+        // output is sRGB-encoded by the hardware and blended in linear light. The RGBA16F
+        // display buffer has no sRGB view, so draw into the linear image holding the decoded
+        // display buffer and encode that back before the next draw or the display pass.
+        if (!display.storage_view) {
+            const vk::ImageViewUsageCreateInfo usage{.usage = vk::ImageUsageFlagBits::eStorage};
+            display.storage_view = Check(instance.GetDevice().createImageViewUnique({
+                .pNext = &usage,
+                .image = vk::Image(display.image),
+                .viewType = vk::ImageViewType::e2D,
+                .format = vk::Format::eR16G16B16A16Sfloat,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            }));
+        }
+        BeginSrgbDisplay(address);
+        if (srgb_display_address == address) {
+            redirected_float = true;
+            target = {*srgb_display_view, vk::ImageLayout::eGeneral, display.width,
+                      display.height};
+            return true;
+        }
+    } else if (float_display && srgb_display_address == address) {
+        // A draw of the stored-value kind into the display buffer that holds decoded sRGB
+        // values: encode them back first.
+        FlushSrgbDisplay();
+    }
     // OnComposite has written the upscaled frame into it: the HUD draws keep it (no discard).
     const vk::ImageMemoryBarrier2 b{
         .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
@@ -2442,9 +2830,7 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
     scheduler.Record([b](vk::CommandBuffer cmd) {
         cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
     });
-    display.valid = true;
-    HdrTraceUse("draw into display buffer", view_info.format);
-    redirected_float = display.format == vk::Format::eR16G16B16A16Sfloat;
+    redirected_float = float_display;
     target = {Mirror(vk::Image(display.image), display.views,
                      redirected_float ? display.format : view_info.format, {}),
               vk::ImageLayout::eGeneral, ui_width, ui_height};
@@ -2457,6 +2843,9 @@ TemporalUpscaler::DisplayImage& TemporalUpscaler::HostDisplay(VAddr address, vk:
         display.height != ui_height) {
         const auto device = instance.GetDevice();
         scheduler.Finish();
+        if (srgb_display_address == address) {
+            srgb_display_address = 0; // the linear image held the buffer being replaced
+        }
         display.views.clear();
         display.storage_view.reset(); // destroy every view before replacing its image
         display.white_nits = 0.0f;
@@ -2501,11 +2890,20 @@ void TemporalUpscaler::UpscaleToUi(VideoCore::ImageId source) {
         EnsureUiResources(target_width, target_height, LdrFormat(ldr.info.pixel_format),
                           vk::Format::eD32SfloatS8Uint);
         const auto [w, h] = SceneSize(ldr.info.size.width, ldr.info.size.height);
+        const bool proxy = live_composite && camera_motion.Depth() && scene_targets.Reduced() &&
+                           scene_targets.EligibleScene(ldr) &&
+                           scene_targets.ProxyCurrent(ldr, 0, 1);
+        const u32 source_w = live_composite && !proxy ? ldr.info.size.width : w;
+        const u32 source_h = live_composite && !proxy ? ldr.info.size.height : h;
         // An sRGB source (the tonemapped frame) would be decoded by a blit into the UNORM
         // ui_image: FSR 1 reads it through a UNORM view instead.
         const bool srgb = LdrFormat(ldr.info.pixel_format) != ldr.info.pixel_format;
-        const bool fsr1 = (Gow3Settings::Get().fsr1 || srgb) && w < ui_width && h < ui_height;
-        if (fsr1) {
+        const bool fsr1 =
+            !proxy && (Gow3Settings::Get().fsr1 || srgb) && source_w < ui_width &&
+            source_h < ui_height;
+        if (proxy) {
+            // Read the reduced scene proxy the scene/post passes wrote this frame.
+        } else if (fsr1) {
             runtime.Transit(&ldr, vk::ImageLayout::eShaderReadOnlyOptimal,
                             vk::PipelineStageFlagBits2::eComputeShader,
                             vk::AccessFlagBits2::eShaderRead);
@@ -2536,7 +2934,7 @@ void TemporalUpscaler::UpscaleToUi(VideoCore::ImageId source) {
             }
             // EASU on the game's sRGB-encoded values (FSR 1's intended space), into a float
             // image; the blit to ui_image (UNORM) converts at the same size without encoding.
-            fsr1_pass.Render(cmd, ldr_view, {w, h}, {ui_width, ui_height},
+            fsr1_pass.Render(cmd, ldr_view, {source_w, source_h}, {ui_width, ui_height},
                              {.enable = true, .use_rcas = false}, false,
                              {ldr.info.size.width, ldr.info.size.height});
             const std::array to_copy{
@@ -2566,14 +2964,26 @@ void TemporalUpscaler::UpscaleToUi(VideoCore::ImageId source) {
                           vk::Image(ui_image), vk::ImageLayout::eGeneral, same, vk::Filter::eNearest);
         } else {
             cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_dst});
+            vk::Image source_image = ldr.GetImage();
+            vk::ImageLayout source_layout = vk::ImageLayout::eTransferSrcOptimal;
+            if (proxy) {
+                VideoCore::ImageViewInfo view;
+                view.format = ldr.info.pixel_format;
+                const auto p = scene_targets.Read(ldr_target, view,
+                                                  vk::PipelineStageFlagBits2::eTransfer,
+                                                  vk::AccessFlagBits2::eTransferRead);
+                source_image = p.image;
+                source_layout = p.layout;
+            }
             const vk::ImageBlit stretch{
                 .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-                .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(w), s32(h), 1}},
+                .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
+                                         vk::Offset3D{s32(source_w), s32(source_h), 1}},
                 .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
                 .dstOffsets = std::array{vk::Offset3D{0, 0, 0},
                                          vk::Offset3D{s32(ui_width), s32(ui_height), 1}},
             };
-            cmd.blitImage(ldr.GetImage(), vk::ImageLayout::eTransferSrcOptimal, vk::Image(ui_image),
+            cmd.blitImage(source_image, source_layout, vk::Image(ui_image),
                           vk::ImageLayout::eGeneral, stretch, vk::Filter::eLinear);
         }
         reset = true; // the history doesn't continue across stretched frames
@@ -2582,10 +2992,12 @@ void TemporalUpscaler::UpscaleToUi(VideoCore::ImageId source) {
         ui_color = ldr_target;
         ui_depth = {};
         // HDR10 chain: the Scene shadow of this frame, stretched (bilinear) like the 8-bit one.
-        if (HdrSceneInput(ldr.info.size.width, ldr.info.size.height)) {
+        const u32 hdr_w = live_composite ? source_w : ldr.info.size.width;
+        const u32 hdr_h = live_composite ? source_h : ldr.info.size.height;
+        if (HdrSceneInput(hdr_w, hdr_h)) {
             LogHdrUpscale(true, "the stretch");
-            DecodeToHdrUi(cmd, *scene_shadow.view, w, h);
-        } else {
+            DecodeToHdrUi(cmd, *scene_shadow.view, hdr_w, hdr_h);
+        } else if (hdr_chain) {
             DecodeToHdrUi(cmd);
         }
     }
@@ -2626,6 +3038,11 @@ bool TemporalUpscaler::OnComposite(u64 ps_hash, VideoCore::ImageId color) {
     // sRGB-encoded values its composite writes through an sRGB buffer unchanged (a blit would
     // encode them a second time: a washed-out picture).
     std::scoped_lock lock{display_mutex};
+    // An sRGB-view draws batch still holding this buffer's decoded values: encode it back
+    // before the new frame's copy replaces the buffer.
+    if (srgb_display_address == address) {
+        FlushSrgbDisplay();
+    }
     const bool hdr = hdr_chain && ui_hdr_image;
     auto& display =
         HostDisplay(address, hdr ? vk::Format::eR16G16B16A16Sfloat : target.info.pixel_format);
@@ -2806,7 +3223,9 @@ bool TemporalUpscaler::RedirectSampled(VideoCore::ImageId image,
             cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
         });
     }
-    HdrTraceUse("sampled read of ui_image", info.format);
+    if (hdr_chain && HdrTraceEnabled()) {
+        HdrTraceUse("sampled read of ui_image", info.format);
+    }
     view = hdr_chain && ui_hdr_image
                ? Mirror(vk::Image(ui_hdr_image), ui_hdr_views, vk::Format::eR16G16B16A16Sfloat,
                         info.mapping)
@@ -2825,6 +3244,11 @@ void TemporalUpscaler::OnDisplayStorageWrite(VAddr address) {
     // over movies whenever the game drew below the output size (DLSS / FSR / TAA upscaling).
     if (!composite_frames) {
         return;
+    }
+    if (srgb_display_address == address) {
+        // A compute shader writes the display buffer itself: the host buffer is discarded
+        // below (the presenter shows the guest's), so there is nothing to encode back.
+        srgb_display_address = 0;
     }
     if (ui_phase || composite_done || display_redirect) {
         static int reported = 0;
@@ -2850,6 +3274,11 @@ void TemporalUpscaler::OnDisplayStorageWrite(VAddr address) {
 
 bool TemporalUpscaler::DisplayOverride(VAddr address, Display& display) {
     std::scoped_lock lock{display_mutex};
+    // An sRGB-view draw batch (menu 3D content) into this display buffer: encode its linear
+    // image back to the stored sRGB values the presenter decodes.
+    if (srgb_display_address == address) {
+        FlushSrgbDisplay();
+    }
     const auto it = displays.find(address);
     if (it == displays.end() || !it->second.valid) {
         return false;
@@ -3119,7 +3548,7 @@ void TemporalUpscaler::CaptureFrameGen(u32 w, u32 h, vk::Image depth_image,
     snapshot.depth_format = depth_format;
     snapshot.render_width = w;
     snapshot.render_height = h;
-    snapshot.camera = camera_motion.FrameGenCameraState(w, h);
+    snapshot.camera = camera_motion.FrameGenCameraState(w, h, false);
     snapshot.reset = reset;
     if (!snapshot.camera.valid) {
         return;
@@ -3128,6 +3557,11 @@ void TemporalUpscaler::CaptureFrameGen(u32 w, u32 h, vk::Image depth_image,
     std::scoped_lock lock{frame_gen_mutex};
     snapshot.serial = ++frame_gen_serial;
     frame_gen_inputs = snapshot;
+}
+
+void TemporalUpscaler::InvalidateFrameGenInputs() {
+    std::scoped_lock lock{frame_gen_mutex};
+    frame_gen_inputs = {};
 }
 
 } // namespace Vulkan

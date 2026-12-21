@@ -21,26 +21,21 @@ namespace Gow3Settings {
 enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, UpscalerFsr411 = 3,
                       UpscalerTaa = 4, UpscalerDlss = 5, UpscalerXess = 6, UpscalerCount };
 /// Frame Generation provider setting (the `frame_gen` ini key): 0 off (default), 1 NVIDIA
-/// DLSS, 2 AMD FSR 3. Old `frame_gen=1` configs therefore mean enabled with DLSS.
+/// DLSS, 2 AMD FSR 3. Old `frame_gen=1` configs therefore mean enabled with DLSS; legacy
+/// `frame_gen=3`/XeSS Frame Generation configs are safely Off.
 enum FrameGenProvider : int { FrameGenOff = 0, FrameGenDlss = 1, FrameGenFsr3 = 2,
                               FrameGenProviderCount };
 /// FSR 4 v07 or FSR 4.1.1: the same inputs, settings and placement in the frame.
 inline bool IsFsr4(int upscaler) {
     return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr411;
 }
-/// Temporal upscalers include their own TAA-equivalent history; TAA/FSR 1 cannot combine.
-inline bool IsTemporalUpscaler(int upscaler) {
-    return upscaler == UpscalerFsr3 || IsFsr4(upscaler) || upscaler == UpscalerDlss ||
-           upscaler == UpscalerXess;
-}
-inline bool UpscalerIncludesTemporalAA(int upscaler) { return IsTemporalUpscaler(upscaler); }
-/// Whether the menu's anti-aliasing sharpening applies to this upscaler (TAA and Off have none).
+/// Anti-aliasing sharpening applies to the temporal providers (not TAA/Off/FSR 1).
 inline bool UpscalerSharpens(int upscaler) {
     return upscaler == UpscalerFsr3 || IsFsr4(upscaler) || upscaler == UpscalerDlss ||
            upscaler == UpscalerXess;
 }
-/// A library file name accepted for xess_dll: libxess.dll or a versioned side-by-side copy
-/// libxess-<version>.dll. No paths, no other DLLs (libxess_fg.dll etc.), at most 80 characters.
+/// A runtime file name accepted for xess_dll: libxess.dll or libxess-<version>.dll.
+/// No paths, no other DLLs (libxess_fg.dll etc.) and at most 80 characters.
 inline bool IsXessDllName(std::string_view name) {
     if (name.size() > 80 || name.find('/') != std::string_view::npos ||
         name.find('\\') != std::string_view::npos || name.find("..") != std::string_view::npos) {
@@ -49,16 +44,25 @@ inline bool IsXessDllName(std::string_view name) {
     if (name == "libxess.dll") return true;
     return name.starts_with("libxess-") && name.ends_with(".dll") && name.size() > 12;
 }
-/// A versioned side-by-side XeSS runtime name (libxess-<version>.dll).
 inline bool IsVersionedXessDllName(std::string_view name) {
-    return IsXessDllName(name) && name != "libxess.dll";
+    return name != "libxess.dll" && IsXessDllName(name);
 }
+/// Temporal upscalers include their own TAA-equivalent history; TAA/FSR 1 cannot combine.
+inline bool IsTemporalUpscaler(int upscaler) {
+    return upscaler == UpscalerFsr3 || IsFsr4(upscaler) || upscaler == UpscalerDlss ||
+           upscaler == UpscalerXess;
+}
+inline bool UpscalerIncludesTemporalAA(int upscaler) { return IsTemporalUpscaler(upscaler); }
 /// NVIDIA DLSS SDK 310.x is the DLSS 4.5 family (310.9.16 ships DLSS 4.5).
 inline bool IsDlss45Version(unsigned major) {
     return major == 310;
 }
 enum Preset : int { NativeAA = 0, Quality, Balanced, Performance, UltraPerformance, PresetCount };
 enum DebugView : int { DebugNone = 0, DebugReactive = 1, DebugMotion = 2, DebugViewCount };
+/// RenoDX tone mapper type; values match the HLSL draw.hlsl TONE_MAP_TYPE constants for the
+/// options exposed here (RenoDRT = 3, ACES = 2, Vanilla = 0).
+enum HdrToneMapper : int { HdrToneMapperRenoDrt = 0, HdrToneMapperAces = 1, HdrToneMapperVanilla = 2,
+                           HdrToneMapperCount };
 
 /// Live output resolutions: the upscaler's output and the UI host targets.
 inline constexpr int OutputWidths[] = {1280, 1920, 2560, 3840};
@@ -146,13 +150,21 @@ struct Values {
     /// reach, the game's diffuse white (SDR 1.0) and the HUD/menus.
     std::atomic<bool> hdr{false};
     std::atomic<int> hdr_peak_nits{1000};
+    /// The diffuse/reference white in nits (RenoDX ToneMapGameNits; called paper white).
     std::atomic<int> hdr_game_nits{203};
+    /// Scene exposure percent, independent of paper white (does not scale UI/HUD).
+    std::atomic<int> hdr_game_brightness{100};
     std::atomic<int> hdr_ui_nits{203};
+    std::atomic<int> hdr_tone_mapper{HdrToneMapperRenoDrt};
+    /// Movie AutoHDR (HDR10 output only): pre-rendered SDR cutscene movies get RenoDX's
+    /// BT.2446a inverse tone mapping, with SDR video white at hdr_movie_nits (capped at peak).
+    std::atomic<bool> hdr_movie_autohdr{true};
+    std::atomic<int> hdr_movie_nits{500};
     /// Set by the presenter: the display accepts HDR10 (the swapchain offers Rec. 2020 PQ).
     std::atomic<bool> hdr_supported{false};
-    /// Set by the presenter at start: HDR is on and the display accepts it. Only then are the
-    /// HDR10 chain's pipelines built (float-target variants, the tone pass shadow); HDR turned on
-    /// later in the session is HDR10 output of the SDR image until a restart.
+    /// Set by the presenter: HDR output is active and the display accepts HDR10. The scene HDR
+    /// chain and the HDR10 pipeline variants follow it live; pipelines built while HDR is off
+    /// create their float-target/tone-pass-shadow variants on first use (no restart).
     std::atomic<bool> hdr_pipelines{false};
     // Startup: run.py turns them into patches and environment variables; "Apply and restart".
     std::atomic<int> render_resolution{0};
@@ -181,9 +193,6 @@ struct Values {
     /// DLSS (gow3_dlss.dll, NVIDIA RTX) is ready, or why not (null before the device exists).
     std::atomic<bool> dlss_supported{false};
     std::atomic<const char*> dlss_problem{nullptr};
-    /// The installed nvngx_dlss.dll is version 310.x (DLSS 4.5): AA sharpening and RCAS are
-    /// effectively off/0 while DLSS is selected.
-    std::atomic<bool> dlss45{false};
     /// Intel XeSS Super Resolution (libxess.dll) is ready, or why not.
     std::atomic<bool> xess_supported{false};
     std::atomic<const char*> xess_problem{nullptr};
@@ -191,6 +200,9 @@ struct Values {
     /// libxess-<version>.dll beside gow3-probe.exe (official XeSS SDK 2.x/3.x DLLs).
     std::string xess_dll;
     std::string startup_xess_dll;
+    /// The installed nvngx_dlss.dll is version 310.x (DLSS 4.5): AA sharpening and RCAS are
+    /// effectively off/0 while DLSS is selected.
+    std::atomic<bool> dlss45{false};
     /// Frame Generation provider (FrameGenProvider enum; off by default): NVIDIA DLSS
     /// (nvngx_dlssg.dll, RTX 40/50, DLSS upscaler) or AMD FSR 3.1.6 native Vulkan.
     std::atomic<int> frame_gen{FrameGenOff};
@@ -258,6 +270,12 @@ bool FrameGenActive();
 bool FrameGenSelected();
 /// Whether Reflex low latency should be active (manual toggle, or forced by Frame Generation).
 bool ReflexActive();
+/// Stores a unified Upscaling selection (Off/TAA/FSR 1/FSR 1 + TAA, or one temporal upscaler).
+/// Temporal upscalers clear `fsr1`; TAA only combines with Off/FSR 1.
+void ApplyUpscaling(bool fsr1, int upscaler);
+/// Launcher/config name and HLSL constant for an HdrToneMapper.
+const char* HdrToneMapperName(int mapper);
+float HdrToneMapType(int mapper);
 
 /// Guards the control maps (pad_map, key_map, mouse_map).
 std::mutex& ControlsMutex();
@@ -276,29 +294,29 @@ void ConfigureUpscalerSupport(bool fsr4, bool fsr411, const char* fsr4_reason = 
 void ConfigureDlssSupport(bool available, const char* problem, bool dlss45 = false);
 /// After device creation: Intel XeSS Super Resolution availability; falls back to FSR 3.1.
 void ConfigureXessSupport(bool available, const char* problem);
-/// Stores a unified Upscaling selection (Off/TAA/FSR 1/FSR 1 + TAA, or one temporal upscaler).
-/// Temporal upscalers clear `fsr1`; TAA only combines with Off/FSR 1.
-void ApplyUpscaling(bool fsr1, int upscaler);
+/// After device creation: DLSS Frame Generation availability.
+void ConfigureFrameGenSupport(bool available, const char* problem, int max_frames);
+/// After device creation: native AMD FSR 3.1.6 Frame Generation availability.
+void ConfigureFsr3FrameGenSupport(bool available, const char* problem);
 /// DLSS 4.5 is the selected upscaler on an installed 310.x nvngx_dlss.dll.
 bool Dlss45Active();
 /// Effective anti-aliasing sharpening: off/0 for DLSS 4.5, else the stored setting.
 bool SharpenActive();
 float EffectiveSharpness();
+/// True when either movie consumer needs shared movie-frame classification: optional FSR 1
+/// for movies or Movie AutoHDR with HDR output enabled.
+bool MovieDetectionActive();
 /// Effective RCAS: off/0 for DLSS 4.5, else the stored setting.
 bool RcasActive();
 int EffectiveRcasStrength();
-/// After device creation: DLSS Frame Generation availability.
-void ConfigureFrameGenSupport(bool available, const char* problem, int max_frames);
-/// After device creation: native AMD FSR 3.1.6 Frame Generation availability.
-void ConfigureFsr3FrameGenSupport(bool available, const char* problem);
-/// Startup-patched scene dimensions cannot change until run.sh prepares a new image.
+/// Startup-patched guest scene dimensions cannot change until run.sh prepares a new image;
+/// the HDR native-composite session (GOW3_COMPOSITE_NATIVE=1) keeps live host proxies and is
+/// not a fixed render session.
 bool FixedRenderSession();
 int RenderPreset();
 bool ResolutionNeedsRestart();
 /// A startup graphics option differs from the one this launch started with.
 bool GraphicsNeedRestart();
-/// True when the shared movie-frame detection is needed (the optional movie-only FSR 1 pass).
-bool MovieDetectionActive();
 /// Writes the file (menu changes).
 /// Key and value lines as the settings file holds them.
 using KeyValues = std::vector<std::pair<std::string, std::string>>;

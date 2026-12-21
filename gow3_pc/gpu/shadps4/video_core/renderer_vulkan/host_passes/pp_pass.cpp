@@ -8,6 +8,7 @@
 #include "video_core/host_shaders/fs_tri_vert.h"
 #include "video_core/host_shaders/overlay_hdr_frag.h"
 #include "video_core/host_shaders/post_process_frag.h"
+#include "video_core/host_shaders/post_process_sdr_frag.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -18,6 +19,9 @@ namespace Vulkan::HostPasses {
 
 void PostProcessingPass::Create(vk::Device device, const vk::Format surface_format,
                                 const vk::Format hdr_format) {
+    device_ = device;
+    hdr_format_ = hdr_format;
+
     boost::container::static_vector<vk::DescriptorSetLayoutBinding, 2> bindings{
         {
             .binding = 0,
@@ -46,13 +50,9 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
     ASSERT(vs_module);
     SetObjectName(device, vs_module, "fs_tri.vert");
 
-    const auto& fs_module = CompileSPV(POST_PROCESS_FRAG, device);
+    const auto& fs_module = CompileSPV(POST_PROCESS_SDR_FRAG, device);
     ASSERT(fs_module);
-    SetObjectName(device, fs_module, "post_process.frag");
-
-    const auto& overlay_module = CompileSPV(OVERLAY_HDR_FRAG, device);
-    ASSERT(overlay_module);
-    SetObjectName(device, overlay_module, "overlay_hdr.frag");
+    SetObjectName(device, fs_module, "post_process_sdr.frag");
 
     const vk::PipelineLayoutCreateInfo layout_info{
         .setLayoutCount = 1U,
@@ -64,6 +64,26 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
     pipeline_layout =
         Check<"create pp pipeline layout">(device.createPipelineLayoutUnique(layout_info));
 
+    pipeline = MakePipeline(surface_format, vs_module, fs_module, false);
+
+    // Once pipeline is compiled, we don't need the shader modules anymore. The HDR10 pipelines
+    // compile their modules on first use (EnsureHdrPipelines).
+    device.destroyShaderModule(vs_module);
+    device.destroyShaderModule(fs_module);
+
+    // Create sampler resource
+    const vk::SamplerCreateInfo sampler_ci{
+        .magFilter = vk::Filter::eLinear,
+        .minFilter = vk::Filter::eLinear,
+        .mipmapMode = vk::SamplerMipmapMode::eNearest,
+        .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+    };
+    sampler = Check<"create pp sampler">(device.createSamplerUnique(sampler_ci));
+}
+
+vk::UniquePipeline PostProcessingPass::MakePipeline(vk::Format format, vk::ShaderModule vertex,
+                                                    vk::ShaderModule fragment, bool blend) {
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info{
         .vertexBindingDescriptionCount = 0u,
         .vertexAttributeDescriptionCount = 0u,
@@ -118,79 +138,80 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
         .pDynamicStates = dynamic_states.data(),
     };
 
-    // gow3: the same pass for the SDR swapchain format and for HDR10 (A2B10G10R10), and the
-    // overlay composite, which blends the 8-bit menu image onto the HDR10 image.
-    const auto make_pipeline = [&](vk::Format format, vk::ShaderModule fragment, bool blend) {
-        const std::array shaders_ci{
-            vk::PipelineShaderStageCreateInfo{
-                .stage = vk::ShaderStageFlagBits::eVertex,
-                .module = vs_module,
-                .pName = "main",
-            },
-            vk::PipelineShaderStageCreateInfo{
-                .stage = vk::ShaderStageFlagBits::eFragment,
-                .module = fragment,
-                .pName = "main",
-            },
-        };
-        const vk::PipelineRenderingCreateInfo pipeline_rendering_ci{
-            .colorAttachmentCount = 1,
-            .pColorAttachmentFormats = &format,
-        };
-        const std::array attachments{
-            vk::PipelineColorBlendAttachmentState{
-                .blendEnable = blend,
-                .srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
-                .dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
-                .colorBlendOp = vk::BlendOp::eAdd,
-                .srcAlphaBlendFactor = vk::BlendFactor::eZero,
-                .dstAlphaBlendFactor = vk::BlendFactor::eOne,
-                .alphaBlendOp = vk::BlendOp::eAdd,
-                .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
-                                  vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA,
-            },
-        };
-        const vk::PipelineColorBlendStateCreateInfo color_blending{
-            .logicOpEnable = false,
-            .logicOp = vk::LogicOp::eCopy,
-            .attachmentCount = attachments.size(),
-            .pAttachments = attachments.data(),
-            .blendConstants = std::array{1.0f, 1.0f, 1.0f, 1.0f},
-        };
-        const vk::GraphicsPipelineCreateInfo pipeline_info{
-            .pNext = &pipeline_rendering_ci,
-            .stageCount = shaders_ci.size(),
-            .pStages = shaders_ci.data(),
-            .pVertexInputState = &vertex_input_info,
-            .pInputAssemblyState = &input_assembly,
-            .pViewportState = &viewport_info,
-            .pRasterizationState = &raster_state,
-            .pMultisampleState = &multisampling,
-            .pColorBlendState = &color_blending,
-            .pDynamicState = &dynamic_info,
-            .layout = *pipeline_layout,
-        };
-        return Check<"create post process pipeline">(device.createGraphicsPipelineUnique(
-            /*pipeline_cache*/ {}, pipeline_info));
+    const std::array shaders_ci{
+        vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eVertex,
+            .module = vertex,
+            .pName = "main",
+        },
+        vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eFragment,
+            .module = fragment,
+            .pName = "main",
+        },
     };
-    pipeline = make_pipeline(surface_format, fs_module, false);
-    hdr_pipeline = make_pipeline(hdr_format, fs_module, false);
-    overlay_pipeline = make_pipeline(hdr_format, overlay_module, true);
-
-    // Once pipeline is compiled, we don't need the shader module anymore
-    device.destroyShaderModule(vs_module);
-    device.destroyShaderModule(fs_module);
-    device.destroyShaderModule(overlay_module);
-
-    // Create sampler resource
-    const vk::SamplerCreateInfo sampler_ci{
-        .magFilter = vk::Filter::eLinear,
-        .minFilter = vk::Filter::eLinear,
-        .mipmapMode = vk::SamplerMipmapMode::eNearest,
-        .addressModeU = vk::SamplerAddressMode::eClampToEdge,
-        .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+    const vk::PipelineRenderingCreateInfo pipeline_rendering_ci{
+        .colorAttachmentCount = 1,
+        .pColorAttachmentFormats = &format,
     };
-    sampler = Check<"create pp sampler">(device.createSamplerUnique(sampler_ci));
+    const std::array attachments{
+        vk::PipelineColorBlendAttachmentState{
+            .blendEnable = blend,
+            .srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
+            .dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+            .colorBlendOp = vk::BlendOp::eAdd,
+            .srcAlphaBlendFactor = vk::BlendFactor::eZero,
+            .dstAlphaBlendFactor = vk::BlendFactor::eOne,
+            .alphaBlendOp = vk::BlendOp::eAdd,
+            .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                              vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA,
+        },
+    };
+    const vk::PipelineColorBlendStateCreateInfo color_blending{
+        .logicOpEnable = false,
+        .logicOp = vk::LogicOp::eCopy,
+        .attachmentCount = attachments.size(),
+        .pAttachments = attachments.data(),
+        .blendConstants = std::array{1.0f, 1.0f, 1.0f, 1.0f},
+    };
+    const vk::GraphicsPipelineCreateInfo pipeline_info{
+        .pNext = &pipeline_rendering_ci,
+        .stageCount = shaders_ci.size(),
+        .pStages = shaders_ci.data(),
+        .pVertexInputState = &vertex_input_info,
+        .pInputAssemblyState = &input_assembly,
+        .pViewportState = &viewport_info,
+        .pRasterizationState = &raster_state,
+        .pMultisampleState = &multisampling,
+        .pColorBlendState = &color_blending,
+        .pDynamicState = &dynamic_info,
+        .layout = *pipeline_layout,
+    };
+    return Check<"create post process pipeline">(device_.createGraphicsPipelineUnique(
+        /*pipeline_cache*/ {}, pipeline_info));
+}
+
+void PostProcessingPass::EnsureHdrPipelines() {
+    std::call_once(hdr_pipelines_once, [this] {
+        const vk::ShaderModule vs_module = CompileSPV(FS_TRI_VERT, device_);
+        ASSERT(vs_module);
+        SetObjectName(device_, vs_module, "fs_tri.vert");
+
+        const vk::ShaderModule fs_module = CompileSPV(POST_PROCESS_FRAG, device_);
+        ASSERT(fs_module);
+        SetObjectName(device_, fs_module, "post_process.frag");
+
+        const vk::ShaderModule overlay_module = CompileSPV(OVERLAY_HDR_FRAG, device_);
+        ASSERT(overlay_module);
+        SetObjectName(device_, overlay_module, "overlay_hdr.frag");
+
+        hdr_pipeline = MakePipeline(hdr_format_, vs_module, fs_module, false);
+        overlay_pipeline = MakePipeline(hdr_format_, vs_module, overlay_module, true);
+
+        device_.destroyShaderModule(vs_module);
+        device_.destroyShaderModule(fs_module);
+        device_.destroyShaderModule(overlay_module);
+    });
 }
 
 void PostProcessingPass::Draw(vk::CommandBuffer cmdbuf, vk::Pipeline target_pipeline,
@@ -266,8 +287,14 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
     };
 
     // The frame image has the swapchain's format: HDR10 whenever the swapchain is.
-    Draw(cmdbuf, frame.is_hdr ? *hdr_pipeline : *pipeline, input, frame.image_view,
-         {frame.width, frame.height}, vk::AttachmentLoadOp::eClear, settings);
+    if (frame.is_hdr) {
+        EnsureHdrPipelines();
+        Draw(cmdbuf, *hdr_pipeline, input, frame.image_view, {frame.width, frame.height},
+             vk::AttachmentLoadOp::eClear, settings);
+    } else {
+        Draw(cmdbuf, *pipeline, input, frame.image_view, {frame.width, frame.height},
+             vk::AttachmentLoadOp::eClear, settings);
+    }
 
     const auto post_barrier = vk::ImageMemoryBarrier2{
         .srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
@@ -293,6 +320,7 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
 void PostProcessingPass::RenderOverlay(vk::CommandBuffer cmdbuf, vk::ImageView overlay,
                                        vk::ImageView target, vk::Extent2D extent,
                                        const Settings& settings) {
+    EnsureHdrPipelines();
     Draw(cmdbuf, *overlay_pipeline, overlay, target, extent, vk::AttachmentLoadOp::eLoad, settings);
 }
 

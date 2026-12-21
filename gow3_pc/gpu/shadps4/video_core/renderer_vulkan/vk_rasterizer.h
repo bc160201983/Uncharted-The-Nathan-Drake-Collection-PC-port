@@ -406,7 +406,6 @@ private:
     float hud_aspect = 0.0f;   ///< GOW3_HUD_ASPECT (0: off)
     HudLayout::Tracker hud_tracker; ///< which draws are the HUD's
     bool hud_draw = false;     ///< the current draw is the HUD's
-    bool hud_phase_draw = false; ///< current draw is in the HUD/menu phase (tracked with layout off)
     bool hud_wide = false;     ///< GOW3_HUD_MODE=wide: side elements at the screen edges
     HudLayout::Anchor hud_anchor = HudLayout::Anchor::Centre; ///< where the current HUD draw goes
     HudLayout::Vertical hud_vertical = HudLayout::Vertical::Full; ///< vertical fitting of the draw
@@ -417,15 +416,10 @@ private:
     bool hud_split = false;    ///< wide mode: this draw is recorded once per anchor (a third each)
     u32 hud_height = 0;        ///< and height
     float hud_wide_aspect = 0.0f; ///< GOW3_HUD_WIDE_ASPECT: area of the side elements (0: screen)
-    // Cost of HudExtent scans for the GOW3_HUD_TRACE summary; reset when it is printed.
-    u64 hud_extent_scans = 0, hud_extent_vertices = 0, hud_extent_ns = 0;
     void NoteHudDraw(u64 ps_hash, bool indexed);
-    /// The extent of a draw's vertex positions (its lowest-semantic float position attribute);
-    /// typed_position is true when the extent came from typed float position data rather than
-    /// the raw-byte vertex-buffer heuristic.
+    /// The extent of a draw's vertex positions (its lowest-semantic float position attribute).
     bool HudExtent(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset,
-                   HudLayout::Extent& extent, std::string* detail = nullptr,
-                   bool* typed_position = nullptr) const;
+                   HudLayout::Extent& extent, std::string* detail = nullptr) const;
     void NoteHudTarget(const RenderState& state);
     /// Clip-disabled UI draws get their HUD placement through the vertex shader's push-constant
     /// viewport scale/offset instead of a Vulkan viewport.

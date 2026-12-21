@@ -368,7 +368,7 @@ bool Dlss::EvaluateFrameGen(vk::CommandBuffer command, const FrameGenFrame& fram
     evaluate.camera_far = frame.camera.far_plane;
     evaluate.camera_fov = frame.camera.fov;
     evaluate.camera_aspect_ratio = frame.camera.aspect_ratio;
-    evaluate.hdr = 0; // this renderer is SDR-only: no HDR10 output
+    evaluate.hdr = frame.camera.hdr ? 1 : 0;
     evaluate.depth_inverted = frame.camera.depth_inverted ? 1 : 0;
     evaluate.camera_motion_included = frame.camera.camera_motion_included ? 1 : 0;
     evaluate.reset = frame.reset ? 1 : 0;

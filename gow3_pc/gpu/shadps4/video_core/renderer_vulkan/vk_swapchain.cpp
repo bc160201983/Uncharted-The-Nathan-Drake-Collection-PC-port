@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -63,9 +64,12 @@ Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& windo
         FindPresentFormat();
         FindPresentMode();
     }
-    // Headless sessions have no HDR output either (supports_hdr stays false).
-    KeepNativeCompositeOnlyWithHdr(supports_hdr && Gow3Settings::Get().hdr);
     const auto raw_device = static_cast<VkDevice>(instance.GetDevice());
+    if (instance.IsHdrMetadataSupported()) {
+        set_hdr_metadata = reinterpret_cast<PFN_vkSetHdrMetadataEXT>(
+            VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(raw_device,
+                                                             "vkSetHdrMetadataEXT"));
+    }
     if (instance.IsLowLatency2Supported()) {
         set_latency_sleep_mode = reinterpret_cast<PFN_vkSetLatencySleepModeNV>(
             VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(raw_device,
@@ -101,6 +105,8 @@ Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& windo
         std::printf("Swapchain: AMD Anti-Lag unavailable (VK_AMD_anti_lag not offered)\n");
     }
     std::fflush(stdout);
+    // Headless sessions have no HDR output either (supports_hdr stays false).
+    KeepNativeCompositeOnlyWithHdr(supports_hdr.load() && Gow3Settings::Get().hdr);
 
     Create(window.GetWidth(), window.GetHeight());
     ImGui::Core::Initialize(instance, window, image_count, surface_format.format);
@@ -140,7 +146,8 @@ void Swapchain::Create(u32 width_, u32 height_) {
     const u32 queue_family_indices_count = exclusive ? 1u : 2u;
     const vk::SharingMode sharing_mode =
         exclusive ? vk::SharingMode::eExclusive : vk::SharingMode::eConcurrent;
-    const auto format = needs_hdr ? SURFACE_FORMAT_HDR : surface_format;
+    const bool hdr_now = needs_hdr.load();
+    const auto format = hdr_now ? SURFACE_FORMAT_HDR : surface_format;
     vk::SwapchainCreateInfoKHR swapchain_info = {
         .surface = surface,
         .minImageCount = image_count,
@@ -169,6 +176,20 @@ void Swapchain::Create(u32 width_, u32 height_) {
     }
 
     auto [swapchain_result, chain] = instance.GetDevice().createSwapchainKHR(swapchain_info);
+    if (swapchain_result != vk::Result::eSuccess && needs_hdr.load()) {
+        // Windows HDR can be switched off, a display swapped or the driver can refuse the HDR10
+        // swapchain while the game runs: fall back to SDR output instead of aborting. Remember
+        // the refusal until the surface stops offering HDR10, so a live HDR toggle cannot loop.
+        std::printf("HDR: HDR10 swapchain creation failed (%s); falling back to SDR output\n",
+                    vk::to_string(swapchain_result).c_str());
+        std::fflush(stdout);
+        needs_hdr.store(false);
+        supports_hdr.store(false);
+        hdr_create_failed = true;
+        Gow3Settings::Get().hdr_supported = false;
+        Create(width_, height_);
+        return;
+    }
     ASSERT_MSG(swapchain_result == vk::Result::eSuccess, "Failed to create swapchain: {}",
                vk::to_string(swapchain_result));
     swapchain = chain;
@@ -176,11 +197,14 @@ void Swapchain::Create(u32 width_, u32 height_) {
     SetupImages();
     RefreshSemaphores();
     SetupLatency();
+    if (needs_hdr.load()) {
+        UpdateHdrMetadata(float(Gow3Settings::Get().hdr_peak_nits.load()));
+    }
 }
 
 void Swapchain::Recreate(u32 width_, u32 height_) {
     LOG_DEBUG(Render_Vulkan, "Recreate the swapchain: width={} height={} HDR={}", width_, height_,
-              needs_hdr);
+              needs_hdr.load());
     // gow3: how often (a capture hook such as OBS's sets itself up per swapchain).
     static u32 recreations = 0;
     static auto last = std::chrono::steady_clock::now();
@@ -197,15 +221,29 @@ void Swapchain::Recreate(u32 width_, u32 height_) {
 
 void Swapchain::SetHDR(bool hdr) {
     if (headless) return; // Diagnostic target is SDR RGBA8.
-    if (needs_hdr == hdr) {
+    const auto now = std::chrono::steady_clock::now();
+    if (last_hdr_query == std::chrono::steady_clock::time_point{} ||
+        now - last_hdr_query >= std::chrono::milliseconds(500)) {
+        last_hdr_query = now;
+        RefreshHdrSupport();
+    }
+    if (!supports_hdr.load() || !EmulatorSettings.IsHdrAllowed()) {
+        hdr = false;
+    }
+    if (needs_hdr.load() == hdr) {
         return;
     }
 
-    needs_hdr = hdr;
+    needs_hdr.store(hdr);
+    Gow3Settings::Get().hdr_supported = supports_hdr.load();
     // Recreate's Destroy waits for idle while excluding concurrent queue submissions.
     Recreate(width, height);
-    ImGui::Core::OnSurfaceFormatChange(needs_hdr ? SURFACE_FORMAT_HDR.format
-                                                 : surface_format.format);
+    // Create() falls back to SDR when the HDR10 swapchain cannot be created.
+    ImGui::Core::OnSurfaceFormatChange(needs_hdr.load() ? SURFACE_FORMAT_HDR.format
+                                                        : surface_format.format);
+    Gow3Settings::Get().hdr_supported = supports_hdr.load();
+    std::printf("HDR: output %s\n", needs_hdr.load() ? "HDR10 (Rec. 2020 PQ)" : "SDR");
+    std::fflush(stdout);
 }
 
 bool Swapchain::AcquireNextImage() {
@@ -334,21 +372,100 @@ bool Swapchain::Present(bool latency_frame) {
     return !needs_recreation;
 }
 
+bool Swapchain::DetectHdrSupport(const std::vector<vk::SurfaceFormatKHR>& formats) {
+    // Check if the device supports HDR formats. Here we care of Rec.2020 PQ only as it is expected
+    // game output. Other variants as e.g. linear Rec.2020 will require additional color space
+    // rotation
+    bool supported =
+        HdrSession::HasHdr10Format(formats, SURFACE_FORMAT_HDR.format,
+                                   SURFACE_FORMAT_HDR.colorSpace);
+    // Also make sure that user allowed us to use HDR
+    supported &= EmulatorSettings.IsHdrAllowed();
+    // gow3: hybrid laptops present the dGPU's swapchain through the iGPU that owns the display.
+    // The selected dGPU then lists no HDR10 surface format (it has no display output of its
+    // own), while the display GPU does; the dGPU still accepts an HDR10 swapchain and presents
+    // it through the display GPU. Treat HDR as available when another physical device on this
+    // instance offers HDR10 on the surface and the selected GPU has the 10-bit format.
+    if (!supported && EmulatorSettings.IsHdrAllowed() &&
+        std::ranges::any_of(formats, [](const vk::SurfaceFormatKHR& format) {
+            return format.format == SURFACE_FORMAT_HDR.format;
+        })) {
+        const vk::PhysicalDevice selected = instance.GetPhysicalDevice();
+        for (const vk::PhysicalDevice physical : instance.GetPhysicalDevices()) {
+            if (physical == selected) {
+                continue;
+            }
+            bool can_present = false;
+            const auto families = physical.getQueueFamilyProperties();
+            for (u32 family = 0; family < families.size(); ++family) {
+                const auto [support_result, supported_here] =
+                    physical.getSurfaceSupportKHR(family, surface);
+                if (support_result == vk::Result::eSuccess && supported_here) {
+                    can_present = true;
+                    break;
+                }
+            }
+            if (!can_present) {
+                continue;
+            }
+            const auto [other_result, other_formats] = physical.getSurfaceFormatsKHR(surface);
+            if (other_result != vk::Result::eSuccess) {
+                continue;
+            }
+            if (HdrSession::HasHdr10Format(other_formats, SURFACE_FORMAT_HDR.format,
+                                           SURFACE_FORMAT_HDR.colorSpace)) {
+                supported = true;
+                static std::once_flag hybrid_log;
+                std::call_once(hybrid_log, [&] {
+                    std::printf(
+                        "Swapchain: HDR10 offered by the display GPU %s; %s presents through it\n",
+                        physical.getProperties().deviceName.data(),
+                        selected.getProperties().deviceName.data());
+                    std::fflush(stdout);
+                });
+                break;
+            }
+        }
+    }
+    return supported;
+}
+
+bool Swapchain::RefreshHdrSupport() {
+    if (headless || !surface) {
+        supports_hdr.store(false);
+        Gow3Settings::Get().hdr_supported = false;
+        return false;
+    }
+    const auto [formats_result, formats] =
+        instance.GetPhysicalDevice().getSurfaceFormatsKHR(surface);
+    if (formats_result != vk::Result::eSuccess) {
+        return supports_hdr.load();
+    }
+    const bool offered = DetectHdrSupport(formats);
+    // A refused HDR10 swapchain is not retried until the surface stops offering HDR10 and comes
+    // back (Windows HDR switched off and on): avoids a create-failure loop every refresh.
+    if (!offered) {
+        hdr_create_failed = false;
+    }
+    const bool supported = offered && !hdr_create_failed;
+    const bool before = supports_hdr.exchange(supported);
+    Gow3Settings::Get().hdr_supported = supported;
+    if (supported != before) {
+        std::printf("Swapchain: HDR10 output %s%s\n", supported ? "available" : "unavailable",
+                    offered && hdr_create_failed ? " (the HDR10 swapchain was refused)" : "");
+        std::fflush(stdout);
+    }
+    return supported;
+}
+
 void Swapchain::FindPresentFormat() {
     const auto [formats_result, formats] =
         instance.GetPhysicalDevice().getSurfaceFormatsKHR(surface);
     ASSERT_MSG(formats_result == vk::Result::eSuccess, "Failed to query surface formats: {}",
                vk::to_string(formats_result));
 
-    // Check if the device supports HDR formats. Here we care of Rec.2020 PQ only as it is expected
-    // game output. Other variants as e.g. linear Rec.2020 will require additional color space
-    // rotation
-    supports_hdr =
-        std::find_if(formats.begin(), formats.end(), [](const vk::SurfaceFormatKHR& format) {
-            return format == SURFACE_FORMAT_HDR;
-        }) != formats.end();
-    // Also make sure that user allowed us to use HDR
-    supports_hdr &= EmulatorSettings.IsHdrAllowed();
+    supports_hdr.store(DetectHdrSupport(formats));
+    Gow3Settings::Get().hdr_supported = supports_hdr.load();
 
     // If there is a single undefined surface format, the device doesn't care, so we'll just use
     // RGBA sRGB.
@@ -503,6 +620,7 @@ void Swapchain::Destroy() {
         latency_semaphore = nullptr;
     }
     latency_semaphore_value = 0;
+    hdr_metadata_peak = 0.0f;
     latency_mode_enabled = false;
 
     for (const auto& sem : image_acquired) {
@@ -743,6 +861,32 @@ void Swapchain::AntiLagPresentStage() {
     }
 }
 
+void Swapchain::UpdateHdrMetadata(float peak_nits) {
+    if (!swapchain ||
+        !HdrSession::HdrMetadataNeeded(needs_hdr.load(), set_hdr_metadata != nullptr, peak_nits,
+                                       hdr_metadata_peak)) {
+        return;
+    }
+    VkHdrMetadataEXT metadata{};
+    metadata.sType = VK_STRUCTURE_TYPE_HDR_METADATA_EXT;
+    metadata.displayPrimaryRed = {0.708f, 0.292f};   // Rec. 2020
+    metadata.displayPrimaryGreen = {0.170f, 0.797f};
+    metadata.displayPrimaryBlue = {0.131f, 0.046f};
+    metadata.whitePoint = {0.3127f, 0.3290f};        // D65
+    metadata.maxLuminance = peak_nits;
+    metadata.minLuminance = 0.0f;
+    metadata.maxContentLightLevel = peak_nits;
+    metadata.maxFrameAverageLightLevel = peak_nits * 0.5f;
+    const VkSwapchainKHR raw_swapchain = static_cast<VkSwapchainKHR>(swapchain);
+    set_hdr_metadata(static_cast<VkDevice>(instance.GetDevice()), 1, &raw_swapchain, &metadata);
+    static bool logged_metadata = false;
+    if (!logged_metadata) {
+        logged_metadata = true;
+        std::printf("HDR: VK_EXT_hdr_metadata set (peak %.0f nits, Rec.2020 D65 PQ)\n", peak_nits);
+    }
+    hdr_metadata_peak = peak_nits;
+}
+
 void Swapchain::CreateOffscreenImages() {
     const auto device = instance.GetDevice();
     image_count = 3;
@@ -834,7 +978,7 @@ void Swapchain::SetupImages() {
         auto [im_view_result, im_view] = device.createImageView(vk::ImageViewCreateInfo{
             .image = images[i],
             .viewType = vk::ImageViewType::e2D,
-            .format = needs_hdr ? SURFACE_FORMAT_HDR.format : surface_format.format,
+            .format = needs_hdr.load() ? SURFACE_FORMAT_HDR.format : surface_format.format,
             .subresourceRange =
                 {
                     .aspectMask = vk::ImageAspectFlagBits::eColor,

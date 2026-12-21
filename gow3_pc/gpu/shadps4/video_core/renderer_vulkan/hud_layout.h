@@ -91,13 +91,6 @@ inline Placement Centred() {
     return {Anchor::Centre, Vertical::Centre};
 }
 
-/// Whether an extent is in the game's 1280x720 UI space (any coordinate beyond the NDC range):
-/// UI quads use these coordinates; full-screen passes use clip or normalized space.
-inline bool UiSpace(const Extent& e) {
-    return std::max({std::fabs(e.min_x), std::fabs(e.max_x), std::fabs(e.min_y),
-                     std::fabs(e.max_y)}) > 4.0f;
-}
-
 /// The dimensions whose aspect decides the HUD correction: the final output image when the
 /// upscaler composes the frame there (output_width/output_height non-zero), otherwise the draw
 /// target (the game's own frame or display buffer). The aspect of the target the UI is drawn
@@ -140,7 +133,8 @@ inline Placement Classify(const Extent& e, bool wide) {
     if (!e.valid || !(e.min_x <= e.max_x) || !(e.min_y <= e.max_y)) {
         return {};
     }
-    const bool ui = UiSpace(e);
+    const bool ui = std::max({std::fabs(e.min_x), std::fabs(e.max_x), std::fabs(e.min_y),
+                              std::fabs(e.max_y)}) > 4.0f;
     const float min_x = ui ? e.min_x / 640.0f - 1.0f : e.min_x;
     const float max_x = ui ? e.max_x / 640.0f - 1.0f : e.max_x;
     // A [0, 1] x [0, 1] quad (not NDC's [-1, 1], not UI space) is a full-target fade/backdrop in
@@ -174,16 +168,6 @@ inline Placement Classify(const Extent& e, bool wide) {
         vertical = Vertical::Max;
     }
     return {anchor, vertical};
-}
-
-/// Placement of a non-indexed draw over the frame (after the tonemap draw, before the copy).
-/// Such a draw can be a post-process/full-screen pass rather than UI, so only a genuine UI quad
-/// is fitted: its position attribute is a typed float and its extent lies in the 1280x720 UI
-/// space. A full-screen pass in clip or normalized space, or a draw whose vertex layout is not
-/// a typed UI position, keeps the whole target and is not squeezed.
-inline Placement OverFramePlacement(const Extent& extent, bool typed_position) {
-    return typed_position && extent.valid && UiSpace(extent) ? Classify(extent, false)
-                                                              : Placement{};
 }
 
 /// Width of the area the Left and Right anchors fill: a centred area of `area_aspect` (clamped to
@@ -329,9 +313,8 @@ inline float AspectFromEnv(const char* name = "GOW3_HUD_ASPECT") {
 /// over that target, copies it into a display buffer (GOW3_HUD_COMPOSITE_PS, 749bbec9), and
 /// draws menus into the display buffer after the copy. HUD draws are therefore:
 /// - over the frame: draws into the tonemap target after the tonemap draw, until the copy
-///   (indexed HUD quads/text, and non-indexed candidates: the renderer fits a non-indexed draw
-///   only when it is a typed position attribute in the 1280x720 UI space (OverFramePlacement), so
-///   a full-screen/post-process pass keeps the whole target and is not squeezed);
+///   (indexed HUD quads/text, and non-indexed candidates: a full-screen pass classifies as the
+///   whole target and keeps the full width, a non-indexed HUD quad is fitted by its extent);
 /// - after the copy: draws into a display buffer, until the next tonemap draw.
 struct Tracker {
     uint64_t tonemap_ps = 0x484cdbf5ull;
@@ -343,8 +326,7 @@ struct Tracker {
     bool last_over_frame = false; ///< the last Draw was a HUD draw over the frame (not a menu)
     // Trace counters (GOW3_HUD_TRACE).
     /// over_frame_draws: indexed draws over the frame; over_frame_skipped: not indexed (both are
-    /// HUD candidates; the not-indexed ones are fitted only when OverFramePlacement accepts them,
-    /// otherwise they keep the whole target).
+    /// HUD candidates, the not-indexed ones keeping the whole target unless their extent is partial).
     uint64_t frames = 0, over_frame_draws = 0, over_frame_skipped = 0, after_copy_draws = 0;
 
     /// One draw: its pixel shader, colour target and whether it is indexed; true for a HUD draw.

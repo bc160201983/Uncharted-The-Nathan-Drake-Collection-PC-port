@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // gow3: AMD FSR 3.1.6 analytical Frame Generation (optical flow + frame interpolation)
 // through the bundled portable Vulkan module (gpu/third_party/fsr-vulkan). Two-frame
-// presentation only: one generated frame per real frame. SDR output only in this port.
+// presentation only: one generated frame per real frame.
 
 #pragma once
 
@@ -38,7 +38,9 @@ public:
         vk::ImageView motion_view{};
         u32 render_width{0}, render_height{0};
         Dlss::FrameGenCamera camera;
+        bool hdr{false};
         float frame_ms{16.6667f};
+        float max_luminance{1.0f};
     };
 
     Fsr3FrameGen(const Instance& instance, Scheduler& scheduler);

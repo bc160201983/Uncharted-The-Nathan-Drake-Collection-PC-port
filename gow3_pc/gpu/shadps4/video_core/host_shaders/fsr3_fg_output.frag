@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // gow3: AMD FSR 3 Frame Generation output conversion.
-// The generated frame is RGBA8 (SDR, SRGB transfer) at the display size; write it into the
-// swapchain-format frame image (RGBA8/BGRA8) for the presenter's blit and overlay.
+// The generated frame is RGBA8 (SDR, SRGB transfer) or RGBA16F (HDR10, PQ transfer) at the
+// display size; write it into the swapchain-format frame image (RGBA8/BGRA8 or A2B10G10R10)
+// for the presenter's blit and overlay.
 
 #version 450
 #extension GL_EXT_samplerless_texture_functions : require

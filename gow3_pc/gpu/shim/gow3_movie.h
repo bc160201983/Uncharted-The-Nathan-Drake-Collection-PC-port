@@ -14,10 +14,10 @@
 
 namespace Gow3Movie {
 
-// Shared movie-frame detection (VideoOut movie pacing and the presenter's optional movie-only
-// FSR 1 pass). The Videodec2 shim stamps each decoded frame in steady-clock nanoseconds; a
-// frame decoded within DecodeWindowNs is prerecorded movie content (300 ms, the same window as
-// VideoOut's 60 Hz movie pacing). 0 = no frame decoded yet.
+// Shared movie-frame detection (VideoOut movie pacing, the presenter's optional movie-only FSR1
+// pass and movie AutoHDR). The Videodec2 shim stamps each decoded frame in steady-clock
+// nanoseconds; a frame decoded within DecodeWindowNs is prerecorded movie content (300 ms, the
+// same window as VideoOut's 60 Hz movie pacing). 0 = no frame decoded yet.
 inline constexpr std::int64_t DecodeWindowNs = 300'000'000;
 
 inline bool MovieDecodeActiveAt(std::int64_t now_ns, std::int64_t last_decode_ns,
@@ -30,8 +30,8 @@ void NoteDecodedFrame(std::int64_t now_ns);
 std::int64_t LastDecodedFrameNs();
 // A movie frame was decoded within the window of now.
 bool MovieDecodeActive();
-// Movie-frame display buffer classification (shared by the movie-only FSR 1 pass): what the
-// last write to a display buffer held. MovieFramePresented prefers that classification and
+// Movie-frame display buffer classification (shared by movie FSR1 and movie AutoHDR): what
+// the last write to a display buffer held. MovieFramePresented prefers that classification and
 // falls back to decoder activity before any display write was seen.
 /// A movie conversion compute dispatch wrote the display buffer at `address`; `movie_shader`
 /// is true when the program is a recognized movie conversion shader (combined movie dispatches

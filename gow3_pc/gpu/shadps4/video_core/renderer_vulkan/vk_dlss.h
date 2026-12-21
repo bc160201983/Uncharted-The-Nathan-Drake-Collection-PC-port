@@ -86,7 +86,7 @@ public:
         std::array<float, 2> jitter{}, mvec_scale{1.0f, 1.0f}, pinhole_offset{};
         std::array<float, 3> pos{}, up{0.0f, 1.0f, 0.0f}, right{1.0f, 0.0f, 0.0f}, fwd{0.0f, 0.0f, 1.0f};
         float near_plane = 0.1f, far_plane = 10000.0f, fov = 1.0f, aspect_ratio = 16.0f / 9.0f;
-        bool depth_inverted = false, camera_motion_included = true;
+        bool hdr = false, depth_inverted = false, camera_motion_included = true;
         bool valid = false;
     };
     struct FrameGenFrame {

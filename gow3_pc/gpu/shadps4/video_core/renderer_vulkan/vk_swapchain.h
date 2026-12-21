@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <vector>
 #include <vulkan/vulkan.h>
@@ -92,14 +93,23 @@ public:
     }
 
     bool HasHDR() const {
-        return supports_hdr;
+        return supports_hdr.load(std::memory_order_acquire);
     }
 
+    /// Re-queries the surface formats: Windows HDR and the display behind the window can change
+    /// while the game runs. Returns whether HDR10 output is offered now.
+    bool RefreshHdrSupport();
+
+    /// Applies the requested output now (recreating the swapchain when it changes). When HDR10
+    /// is not offered or the HDR10 swapchain cannot be created, falls back to SDR output.
     void SetHDR(bool hdr);
 
     /// gow3: VSync from the in-game menu (Gow3Settings::vsync); recreates the swapchain when it
     /// changed. Present thread only.
     void UpdateVsync();
+
+    /// HDR10 static metadata (VK_EXT_hdr_metadata), updated live from the peak brightness.
+    void UpdateHdrMetadata(float peak_nits);
 
     /// NVIDIA Reflex through VK_NV_low_latency2: sleep before the next guest input/frame.
     void LatencySleep();
@@ -117,15 +127,20 @@ public:
     void SetAntiLagMode(bool enabled);
 
     bool GetHDR() const {
-        return needs_hdr;
+        return needs_hdr.load(std::memory_order_acquire);
     }
 
     /// gow3: the swapchain images' format now: HDR10 (A2B10G10R10, Rec. 2020 PQ) while HDR is on.
     vk::Format GetImageFormat() const {
-        return needs_hdr ? vk::Format::eA2B10G10R10UnormPack32 : surface_format.format;
+        return needs_hdr.load(std::memory_order_acquire) ? vk::Format::eA2B10G10R10UnormPack32
+                                                         : surface_format.format;
     }
 
 private:
+    /// HDR10 availability from the surface's format list (also checks the display GPU on hybrid
+    /// laptops, where the selected dGPU lists no display format of its own).
+    bool DetectHdrSupport(const std::vector<vk::SurfaceFormatKHR>& formats);
+
     /// Selects the best available swapchain image format
     void FindPresentFormat();
 
@@ -181,8 +196,12 @@ private:
     u32 frame_index = 0;
     bool needs_recreation = true;
     bool headless = false;
-    bool needs_hdr = false;    // The game requested HDR swapchain
-    bool supports_hdr = false; // SC supports HDR output
+    std::atomic<bool> needs_hdr{false};    // The output is an HDR10 swapchain
+    std::atomic<bool> supports_hdr{false}; // SC supports HDR output now
+    std::chrono::steady_clock::time_point last_hdr_query{};
+    bool hdr_create_failed = false; ///< HDR10 swapchain creation was refused; wait for a state change
+    PFN_vkSetHdrMetadataEXT set_hdr_metadata{};
+    float hdr_metadata_peak{};
     PFN_vkSetLatencySleepModeNV set_latency_sleep_mode{};
     PFN_vkLatencySleepNV latency_sleep{};
     PFN_vkSetLatencyMarkerNV set_latency_marker{};

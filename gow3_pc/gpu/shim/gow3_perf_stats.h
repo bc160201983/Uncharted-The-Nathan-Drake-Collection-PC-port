@@ -15,7 +15,7 @@
 // 17 Dec 2026: the frame rate comes from the presenter's real and generated presented frames
 // (RecordPresentedFrame), so with Frame Generation it splits into real and generated frames
 // instead of only showing the output rate. The overlay also shows the detected upscaler variant,
-// its render-to-output preset, Frame Generation and the active low-latency mode.
+// its render-to-output preset, Frame Generation, HDR10 and the active low-latency mode.
 
 #pragma once
 
@@ -41,11 +41,12 @@ enum Item : unsigned {
     Ram = 1u << 5,
     Vram = 1u << 6,
     FrameGen = 1u << 7,
-    Latency = 1u << 8,
-    AllItems = (1u << 9) - 1,
+    Hdr = 1u << 8,
+    Latency = 1u << 9,
+    AllItems = (1u << 10) - 1,
 };
 /// The new items default on: each only adds a line when that feature is active.
-inline constexpr unsigned DefaultItems = Fps | FrameTime | Upscaler | FrameGen | Latency;
+inline constexpr unsigned DefaultItems = Fps | FrameTime | Upscaler | FrameGen | Hdr | Latency;
 
 struct Sample {
     float fps = 0.0f, frame_ms = 0.0f;
@@ -57,6 +58,9 @@ struct Sample {
     /// Frame Generation: active, provider + multiplier ("DLSS FG 2x") and the frame-rate split.
     bool frame_gen_active = false;
     std::string frame_gen;
+    /// HDR10 output: requested, accepted by the display, and peak brightness in nits.
+    bool hdr_enabled = false, hdr_supported = false;
+    int hdr_peak_nits = 0;
     /// Active low-latency mode ("NVIDIA Reflex", "AMD Anti-Lag", ...), or empty.
     std::string latency;
     std::string gpu_name;
@@ -179,6 +183,16 @@ inline std::string Format(const Sample& s, unsigned mask, bool row) {
         } else {
             std::snprintf(part, sizeof(part), "%s (%.0f real + %.0f generated)",
                           s.frame_gen.c_str(), s.real_fps, s.generated_fps);
+        }
+        add();
+    }
+    if ((mask & Hdr) && s.hdr_enabled) {
+        if (!s.hdr_supported) {
+            std::snprintf(part, sizeof(part), "HDR10 unavailable");
+        } else if (s.hdr_peak_nits > 0) {
+            std::snprintf(part, sizeof(part), "HDR10 %d nits", s.hdr_peak_nits);
+        } else {
+            std::snprintf(part, sizeof(part), "HDR10");
         }
         add();
     }

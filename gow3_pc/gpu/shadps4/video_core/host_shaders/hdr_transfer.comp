@@ -3,13 +3,18 @@
 // blend in linear light) and the later draws into the display buffer through UNORM views (they
 // blend the stored values). With the float images of the HDR10 chain each keeps that domain:
 // MODE 0: the 8-bit upscaled frame (stored sRGB-encoded values) -> linear, for the HUD;
-// MODE 1: the linear frame with its HUD -> stored values, into the display buffer;
-// MODE 2: the upscaled HDR scene (linear, 1.0 = the game's white) -> the HUD's domain: equal up
-//         to 1.0 (the SDR frame's value there), above it the value the presenter's gamma 2.2
-//         decode of the stored value turns back into the scene's own. A source smaller than
-//         the target (TAA at the render size, the Scene shadow without an upscaler) is
-//         stretched bilinearly from its top-left source_width x source_height.
-// Values above 1.0 (HDR highlights) keep the curves' extension.
+// MODE 1: the linear frame with its HUD, in UI-white units -> sRGB stored values in the
+//         display buffer;
+// MODE 2: the upscaled HDR scene (linear, 1.0 = game white) -> linear in UI-white units
+//         before the HUD is blended. A source smaller than the target (TAA at the render
+//         size, the Scene shadow without an upscaler) is stretched bilinearly from its
+//         top-left source_width x source_height.
+// MODE 3: the float display buffer's stored sRGB-encoded values -> linear in UI-white units
+//         (no game/UI-white rebase: the display buffer already is in those units). Used by
+//         an sRGB-view draw into the display buffer (a menu 3D model): the guest target
+//         would encode its linear output, so the draw runs on the linear image and the
+//         result is encoded back with MODE 1.
+// Values above 1.0 (HDR highlights) stay linear until the final sRGB storage encode.
 #version 450
 
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -61,19 +66,18 @@ void main() {
         return;
     }
     vec4 color = Load(pixel, target_size);
-#if MODE == 0
+#if MODE == 0 || MODE == 3
     color.rgb = Decode(color.rgb);
 #elif MODE == 1
     color.rgb = Encode(color.rgb);
 #else
     color.rgb = max(color.rgb, 0.0);
-    color.rgb = mix(color.rgb, Decode(pow(color.rgb, vec3(1.0 / 2.2))), greaterThan(color.rgb, vec3(1.0)));
     color.a = 1.0;
 #endif
-#if MODE != 1
-    // Work in the game's stored-value domain so changing UI white cancels exactly
-    // at presentation for the scene. Native UI sources still use white = 1.
-    color.rgb = Decode(Encode(color.rgb) * settings.stored_scale);
+#if MODE != 1 && MODE != 3
+    // Scene linear values are rebased from game/paper white to UI white before the HUD is
+    // blended. The final display storage is sRGB-encoded; presentation decodes it again.
+    color.rgb *= settings.stored_scale;
 #endif
     imageStore(target, pixel, color);
 }

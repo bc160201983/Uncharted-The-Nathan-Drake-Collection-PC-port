@@ -306,8 +306,10 @@ std::array<std::array<float, 4>, 3> CameraMotion::TaaDepthParameters() const noe
                 {transform[8], transform[9], transform[10], transform[11]}};
 }
 
-Dlss::FrameGenCamera CameraMotion::FrameGenCameraState(u32 width, u32 height) const noexcept {
+Dlss::FrameGenCamera CameraMotion::FrameGenCameraState(u32 width, u32 height,
+                                                        bool hdr) const noexcept {
     Dlss::FrameGenCamera out{};
+    out.hdr = hdr;
     out.depth_inverted = false;
     out.camera_motion_included = true;
     out.jitter = jitter;
@@ -488,7 +490,7 @@ void CameraMotion::OnVelocityConstants(const float* c, u32 dwords) {
     }
     camera.uv_to_view = {c[0], c[1], c[2], c[3]};
     camera.depth_to_z = {c[8], c[9]};
-    // c[12..23] is the 3x4 view-to-world matrix [M|t] the velocity pass uses (p = M view + t).
+    // c[12..23] is the 3x4 view-to-world matrix [M|t] the velocity pass applies (p = M view + t).
     camera.right = {c[12], c[16], c[20]};
     camera.up = {c[13], c[17], c[21]};
     camera.fwd = {c[14], c[18], c[22]};

@@ -591,6 +591,7 @@ bool Instance::CreateDevice() {
                  image_2d_view_of_3d_features.sampler2DViewOf3D);
     }
     image_view_min_lod = add_extension(VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME);
+    hdr_metadata = add_extension(VK_EXT_HDR_METADATA_EXTENSION_NAME);
     // NVIDIA Reflex via the Vulkan extension when the driver exposes it. present_id is a
     // dependency of VK_NV_low_latency2's frame attribution rules.
     add_extension(VK_KHR_PRESENT_ID_EXTENSION_NAME);

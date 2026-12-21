@@ -55,7 +55,7 @@ typedef struct Gow3DlssgFeature {
     uint32_t height;        // output/backbuffer height
     uint32_t render_width;  // scene/depth/motion vector width
     uint32_t render_height; // scene/depth/motion vector height
-    VkFormat format;        // display-ready color format (SDR 8-bit)
+    VkFormat format;        // display-ready color format (SDR 8-bit or HDR10 10-bit)
     uint32_t multi_frame_count; // generated frames per rendered frame: 1=2x, 2=3x, 3=4x
 } Gow3DlssgFeature;
 

@@ -349,19 +349,45 @@ static void poll_exec_watch_file(void) {
 typedef struct { int deref; uint64_t offset, add; unsigned char value; } Poke;
 static Poke pokes[16];
 static int poke_count;
+static int parse_poke_entry(const char **p, Poke *k) {
+    const char *s=*p;
+    while (*s==' ' || *s=='\n' || *s=='\r') ++s;
+    if (!*s) return 0;
+    memset(k,0,sizeof(*k));
+    if (*s=='*') { k->deref=1; ++s; }
+    char *end=NULL;
+    k->offset=strtoull(s,&end,16);
+    if (end==s) return 0;
+    s=end;
+    if (k->deref && *s=='+') { k->add=strtoull(s+1,&end,16); s=end; }
+    k->value=1;
+    if (*s=='=') { k->value=(unsigned char)strtoul(s+1,&end,16); s=end; }
+    while (*s && *s!=',') ++s;
+    if (*s==',') ++s;
+    *p=s;
+    return 1;
+}
+static int resolve_poke(const HANDLE self, const Poke *k, uintptr_t *address) {
+    uintptr_t a=(uintptr_t)image+(uintptr_t)k->offset;
+    if (k->deref) {
+        uint64_t pointer=0;
+        SIZE_T got=0;
+        if (!ReadProcessMemory(self,(LPCVOID)a,&pointer,sizeof(pointer),&got) || got!=sizeof(pointer) || !pointer)
+            return 0;
+        a=(uintptr_t)pointer+(uintptr_t)k->add;
+    }
+    *address=a;
+    return 1;
+}
 static DWORD WINAPI poke_thread(LPVOID unused) {
     (void)unused;
     const HANDLE self=GetCurrentProcess();
     for (;;) {
         for (int i=0;i<poke_count;++i) {
-            uintptr_t address=(uintptr_t)image+(uintptr_t)pokes[i].offset;
-            SIZE_T got=0;
-            if (pokes[i].deref) {
-                uint64_t pointer=0;
-                if (!ReadProcessMemory(self,(LPCVOID)address,&pointer,sizeof(pointer),&got) || got!=sizeof(pointer) || !pointer) continue;
-                address=(uintptr_t)pointer+(uintptr_t)pokes[i].add;
-            }
+            uintptr_t address=0;
+            if (!resolve_poke(self,&pokes[i],&address)) continue;
             unsigned char current=0;
+            SIZE_T got=0;
             if (ReadProcessMemory(self,(LPCVOID)address,&current,1,&got) && got==1 && current!=pokes[i].value)
                 WriteProcessMemory(self,(LPVOID)address,&pokes[i].value,1,NULL);
         }
@@ -370,22 +396,12 @@ static DWORD WINAPI poke_thread(LPVOID unused) {
     return 0;
 }
 static void start_pokes(void) {
+    if (!image) return;
     const char *env=getenv("GOW3_POKE");
-    if (!env || !*env || !image) return;
+    if (!env || !*env) return;
     const char *p=env;
-    while (*p && poke_count<16) {
-        Poke k={0};
-        char *end;
-        if (*p=='*') { k.deref=1; ++p; }
-        k.offset=strtoull(p,&end,16);
-        p=end;
-        if (k.deref && *p=='+') { k.add=strtoull(p+1,&end,16); p=end; }
-        k.value=1;
-        if (*p=='=') { k.value=(unsigned char)strtoul(p+1,&end,16); p=end; }
-        pokes[poke_count++]=k;
-        while (*p && *p!=',') ++p;
-        if (*p==',') ++p;
-    }
+    Poke k;
+    while (*p && poke_count<16 && parse_poke_entry(&p,&k)) pokes[poke_count++]=k;
     printf("Runtime: %d memory switches kept set (GOW3_POKE: %s)\n",poke_count,env);
     CloseHandle(CreateThread(NULL,0,poke_thread,NULL,0,NULL));
 }
