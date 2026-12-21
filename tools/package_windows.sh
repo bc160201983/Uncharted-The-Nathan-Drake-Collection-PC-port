@@ -20,6 +20,84 @@ msys=${msys%/}
 [[ -d $msys/clang64/bin ]] && export PATH="$msys/clang64/bin:$PATH"
 [[ -f gow3_pc/out/gow3-probe.exe ]] || { echo 'Build the runtime first: gow3_pc/build.sh' >&2; exit 1; }
 
+# The package folder and archive. Everything a player keeps inside the package folder (saves,
+# settings in probe*.ini, logs, caches, vendor DLL state, game views and the extra-instance
+# folders) lives under analysis\; the launcher's own options are in %APPDATA%. Rebuilding the
+# package replaces the program files but keeps that folder; the zip never contains it.
+package=dist/Uncharted-windows
+archive=dist/Uncharted-windows.zip
+user_stow=dist/.Uncharted-windows-analysis
+stowed=
+
+# Moves the player's tree $1 into $2, creating folders as needed. Files the new package ships
+# (the defaults in analysis) give way to the player's files; a default the player lacks is kept.
+# Stops at the first error with the files not moved yet still in $1, so nothing is lost.
+move_user_tree() {
+    local source=$1 target=$2 item name dest
+    mkdir -p -- "$target" || return 1
+    for item in "$source"/* "$source"/.[!.]* "$source"/..?*; do
+        [[ -e $item || -L $item ]] || continue
+        name=${item##*/}
+        dest=$target/$name
+        if [[ -d $item && ! -L $item && -d $dest && ! -L $dest ]]; then
+            move_user_tree "$item" "$dest" || return 1
+        else
+            if [[ -e $dest || -L $dest ]]; then
+                rm -rf -- "$dest" || return 1
+            fi
+            mv -- "$item" "$dest" || return 1
+        fi
+    done
+    rmdir -- "$source" || return 1
+}
+
+# Puts the stowed analysis folder back into the package: into the new package after a successful
+# install (its fresh defaults give way to the player's files, missing new defaults stay), or into
+# a folder recreated for it if the build failed midway. On error the files not moved yet remain
+# in $user_stow.
+restore_user_data() {
+    [[ -n $stowed ]] || return 0
+    if [[ ! -d $user_stow ]]; then
+        echo "The preserved player data in $user_stow is missing." >&2
+        return 1
+    fi
+    mkdir -p -- "$package" || return 1
+    move_user_tree "$user_stow" "$package/analysis" || return 1
+    stowed=
+}
+
+cleanup() {
+    local status=$?
+    trap - EXIT INT TERM HUP
+    set +e
+    if [[ -n $stowed ]]; then
+        if restore_user_data; then
+            echo "Restored the player's files in $package/analysis after the failed build." >&2
+        else
+            echo "The player's files could not be fully restored; they are in $user_stow (nothing there was deleted)." >&2
+            status=1
+        fi
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# A build killed between stowing and restoring leaves the player's folder in $user_stow. Put it
+# back if the package has none; otherwise stop rather than merge two copies blindly.
+if [[ -e $user_stow || -L $user_stow ]]; then
+    if [[ -e $package/analysis || -L $package/analysis ]]; then
+        echo "Preserved player data is in $user_stow and $package/analysis also exists;" >&2
+        echo 'merge them by hand before rebuilding (nothing was deleted).' >&2
+        exit 1
+    fi
+    stowed=1
+    restore_user_data
+    echo "Recovered the player's files left in $user_stow by an interrupted build." >&2
+fi
+
 stage=dist/stage/Uncharted-windows
 rm -rf -- dist/stage
 mkdir -p "$stage/gow3_pc/out" "$stage/gow3_pc/scripts" "$stage/tools" "$stage/launcher/assets" \
@@ -144,8 +222,17 @@ if [[ -n $forbidden ]]; then
     exit 1
 fi
 
-rm -f dist/Uncharted-windows.zip
-"$python_home/python.exe" -m zipfile -c dist/Uncharted-windows.zip "$stage"
-rm -rf dist/Uncharted-windows
-mv "$stage" dist/Uncharted-windows
-du -sh dist/Uncharted-windows dist/Uncharted-windows.zip
+# Zip the clean stage before touching the existing package folder (the player's files never enter
+# the stage, so they cannot enter the archive).
+rm -f -- "$archive"
+"$python_home/python.exe" -m zipfile -c "$archive" "$stage"
+# Move the player's analysis folder out of the package folder before replacing its program files;
+# restore_user_data below (or cleanup, if anything fails) puts it back.
+if [[ -d $package/analysis ]]; then
+    mv -- "$package/analysis" "$user_stow"
+    stowed=1
+fi
+rm -rf -- "$package"
+mv -- "$stage" "$package"
+restore_user_data
+du -sh "$package" "$archive"

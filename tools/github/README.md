@@ -169,6 +169,10 @@ tools/package_windows.sh         # dist/Uncharted-windows(.zip); needs a Windows
                                  # with Pillow (PYTHON_HOME)
 ```
 
+Rebuilding replaces the program files in `dist/Uncharted-windows`; the player's saves, settings,
+logs, caches and vendor DLL state under `dist/Uncharted-windows/analysis/` are kept. The zip
+never contains them.
+
 To run from the source tree: `Start-Uncharted.cmd` (launcher), or
 `python tools/probe_uncharted.py --boot --seconds 0 --game <game folder>`.
 
