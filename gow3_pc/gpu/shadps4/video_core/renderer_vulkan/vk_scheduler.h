@@ -38,6 +38,11 @@ namespace Vulkan {
 
 class Instance;
 
+/* gow3: device-loss diagnostics and crash-time report (vk_scheduler.cpp). */
+void DumpGpuCheckpoints(const Instance& instance);
+void DumpDeviceFault(const Instance& instance);
+void ReportGraphicsFailure(const char* reason);
+
 struct RenderAttachment {
     vk::ImageView image_view;
     vk::ImageLayout image_layout;

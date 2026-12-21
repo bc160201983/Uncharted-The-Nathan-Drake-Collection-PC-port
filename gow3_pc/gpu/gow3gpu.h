@@ -28,6 +28,11 @@ void gow3gpu_dump_guest_writes(void *ucontext);
  * (a graphics driver crash building a cached pipeline) leaves a mark in the cache folder, and
  * the next start rebuilds the cache instead of crashing on the same pipeline again. */
 void gow3gpu_note_fatal_fault(void);
+/* Crash-time report for graphics failures (Vulkan device lost, GPU library assertions): the
+ * runtime registers its crash reporter here (probe.c); GPU code calls the report function with
+ * a short reason before the process stops. No reporter registered (unit tests): only the log. */
+void gow3gpu_set_crash_reporter(void (*reporter)(const char *reason));
+void gow3gpu_report_graphics_failure(const char *reason);
 /* Keyboard text entry through the game window (IME dialog). begin returns 0 when
  * no window exists; poll returns 0 typing, 1 confirmed, 2 cancelled (UTF-8 text). */
 int gow3gpu_text_input_begin(const char *initial_utf8, const char *prompt_utf8);

@@ -4379,6 +4379,7 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
     if (submit_result == vk::Result::eErrorDeviceLost) {
         Vulkan::DumpGpuCheckpoints(instance);
         Vulkan::DumpDeviceFault(instance);
+        Vulkan::ReportGraphicsFailure("Vulkan device lost during sparse buffer submit");
     }
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
 

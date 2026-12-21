@@ -42,6 +42,7 @@ void Semaphore::Refresh() {
         if (counter_result == vk::Result::eErrorDeviceLost) {
             DumpGpuCheckpoints(instance);
             DumpDeviceFault(instance);
+            ReportGraphicsFailure("Vulkan device lost (master semaphore counter)");
         }
         ASSERT_MSG(counter_result == vk::Result::eSuccess,
                    "Failed to get master semaphore value: {}", vk::to_string(counter_result));
@@ -94,6 +95,7 @@ void Semaphore::Wait(u64 tick) {
         if (result==vk::Result::eErrorDeviceLost) {
             DumpGpuCheckpoints(instance);
             DumpDeviceFault(instance);
+            ReportGraphicsFailure("Vulkan device lost (semaphore wait)");
         }
         ASSERT_MSG(result==vk::Result::eTimeout, "GPU semaphore wait failed: {}",vk::to_string(result));
         if (++seconds==1 || seconds%10==0) {

@@ -2206,6 +2206,16 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
             dumps.mkdir(parents=True, exist_ok=True)
             env.setdefault("GOW3_FRAME_DUMP_TRIGGER", str(dumps / "trigger"))
             env.setdefault("GOW3_DUMP_DIR", str(dumps))
+    # Crash-time reports (runtime_crash.c): beside boot.log, never overwriting earlier reports.
+    # GOW3_CRASH_REPORT=0 (passed through from the environment) turns the runtime's reporter off.
+    crash_dir = Path(env.get("GOW3_CRASH_DIR") or (out / "crashes"))
+    env["GOW3_CRASH_DIR"] = str(crash_dir)
+    before_crash = set()
+    try:
+        if crash_dir.is_dir():
+            before_crash = {path.name for path in crash_dir.iterdir() if path.is_file()}
+    except OSError:
+        pass
     window_icon = game_window_icon(game)
     if window_icon:
         env.setdefault("GOW3_WINDOW_ICON", str(window_icon))
@@ -2297,6 +2307,30 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     result["elapsed_seconds"] = round(time.monotonic() - start, 3)
     running.update(active=False, exit_code=result["exit_code"])
     (out / (name + ".running.json")).write_text(json.dumps(running, indent=2), encoding="utf-8")
+    # Crash reports/minidumps written by this run (the runtime also prints their paths as
+    # "Crash report:"/"Crash dump:" lines; the launcher looks for those and for our summary below).
+    crash_reports, crash_dumps = [], []
+    crash_error = None
+    try:
+        import crash_report
+        crash_reports, crash_dumps = crash_report.artifacts(crash_dir, before_crash)
+        crash_report.prune(crash_dir)
+    except Exception as error:  # the report scan must never take the launcher down
+        crash_error = str(error)
+    if crash_error:
+        result["crash_report_error"] = crash_error
+    else:
+        result["crash_reports"] = [str(path) for path in crash_reports]
+        result["crash_dumps"] = [str(path) for path in crash_dumps]
+    if crash_reports or crash_dumps:
+        try:
+            crash_report.append_log(out / (name + ".log"), crash_reports, crash_dumps)
+        except OSError as error:
+            result["crash_log_error"] = str(error)
+        for path in crash_reports:
+            print(f"Crash reporter: report {path}", flush=True)
+        for path in crash_dumps:
+            print(f"Crash reporter: dump {path}", flush=True)
     (out / (name + ".json")).write_text(json.dumps(result, indent=2), encoding="utf-8")
     # The game has ended: the log can take the freeze reports' names (the launcher looks there).
     if args.boot and hang_reports:
@@ -2309,6 +2343,11 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
         shutil.copy2(out / (name + suffix), attempt / (name + suffix))
     for report in hang_reports if args.boot else []:
         shutil.copy2(report, attempt / report.name)
+    for report in crash_reports:
+        try:
+            shutil.copy2(report, attempt / report.name)
+        except OSError:
+            pass
     print(json.dumps(result, indent=2))
     print(f"Log: {out / (name + '.log')}")
     return result

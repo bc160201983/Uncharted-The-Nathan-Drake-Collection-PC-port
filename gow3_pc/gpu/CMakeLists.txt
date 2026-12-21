@@ -228,6 +228,12 @@ if (WIN32)
     target_compile_options(clocks-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
     target_include_directories(clocks-test PRIVATE .. ../src)
     target_link_libraries(clocks-test PRIVATE onecore bcrypt -pthread)
+    # Crash-time diagnostics (src/runtime_crash.c): report, first-report-wins, minidump, sampling.
+    add_executable(crash-report-test EXCLUDE_FROM_ALL ../tests/test_crash_report.c ../src/runtime_crash.c)
+    set_target_properties(crash-report-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
+    target_compile_options(crash-report-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+    target_include_directories(crash-report-test PRIVATE .. ../src)
+    target_link_libraries(crash-report-test PRIVATE -pthread)
     # gow3 1 Nov 2026: runtime_isa.c (old-CPU instruction emulation) against the CPU.
     add_executable(isa-test EXCLUDE_FROM_ALL ../tests/test_isa.c ../src/runtime_isa.c)
     set_target_properties(isa-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)

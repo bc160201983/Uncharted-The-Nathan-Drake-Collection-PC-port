@@ -7,6 +7,7 @@
 #include <math.h>
 #include <inttypes.h>
 #include "runtime.h"
+#include "runtime_crash.h"
 #include "cpu_check.h"
 #include "orb_hook.h"
 #include "cheat_hook.h"
@@ -21,6 +22,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <tlhelp32.h>
+#include <signal.h>
 #else
 #include <sys/mman.h>
 #include <malloc.h>
@@ -139,19 +141,27 @@ static void describe_address(char *out, size_t size, uintptr_t address) {
     }
     snprintf(out,size,"%p",(void *)address);
 }
-static int fatal_reported;
 static LONG fatal_exception(EXCEPTION_POINTERS *info) {
-    if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) { Sleep(INFINITE); }
+    /* Crash diagnostics: the first fault writes the report/minidump; any later fault (another
+     * thread, or a fault inside the reporter) waits bounded for that first report and then ends
+     * the process instead of starting a second report or sleeping forever. */
+    if (gow3_crash_in_progress_or_done()) {
+        gow3_crash_report(GOW3_CRASH_FAULT, info, "additional fault while a crash report was already being written");
+        fflush(NULL);
+        TerminateProcess(GetCurrentProcess(),3);
+    }
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     const CONTEXT *c=info->ContextRecord;
     char where[MAX_PATH+64];
+    char reason[512];
     describe_address(where,sizeof(where),(uintptr_t)c->Rip);
     if (record->ExceptionCode==EXCEPTION_ACCESS_VIOLATION && record->NumberParameters>=2)
-        fprintf(stderr,"Fault: %s access to %p at %s (thread %lu)\n",
+        snprintf(reason,sizeof(reason),"Fault: %s access to %p at %s (thread %lu)",
                 record->ExceptionInformation[0]==1 ? "write" : record->ExceptionInformation[0]==8 ? "execute" : "read",
                 (void *)record->ExceptionInformation[1],where,GetCurrentThreadId());
     else
-        fprintf(stderr,"Fault: exception 0x%08lx at %s (thread %lu)\n",record->ExceptionCode,where,GetCurrentThreadId());
+        snprintf(reason,sizeof(reason),"Fault: exception 0x%08lx at %s (thread %lu)",record->ExceptionCode,where,GetCurrentThreadId());
+    fprintf(stderr,"%s\n",reason);
     fprintf(stderr,"  rax=%016llx rbx=%016llx rcx=%016llx rdx=%016llx\n  rsi=%016llx rdi=%016llx rbp=%016llx rsp=%016llx\n",
             c->Rax,c->Rbx,c->Rcx,c->Rdx,c->Rsi,c->Rdi,c->Rbp,c->Rsp);
     if (gpu_enabled) gow3gpu_dump_guest_writes(info);
@@ -188,9 +198,26 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
         rbp=frame[0];
     }
     if (gpu_enabled) gow3gpu_note_fatal_fault();
+    gow3_crash_report(GOW3_CRASH_FAULT, info, reason);
     fflush(NULL);
     TerminateProcess(GetCurrentProcess(),3);
     return EXCEPTION_CONTINUE_SEARCH;
+}
+static void crash_abort_signal(int sig) {
+    char reason[96];
+    snprintf(reason,sizeof(reason),"Host signal %d (abort or std::terminate)",sig);
+    gow3_crash_report(GOW3_CRASH_HOST, NULL, reason);
+    TerminateProcess(GetCurrentProcess(),3);
+}
+static void crash_invalid_parameter(const wchar_t *expression,const wchar_t *function,const wchar_t *file,
+                                    unsigned line,uintptr_t reserved) {
+    (void)expression; (void)function; (void)file; (void)line; (void)reserved;
+    gow3_crash_report(GOW3_CRASH_HOST, NULL, "Invalid CRT parameter (host crash)");
+    TerminateProcess(GetCurrentProcess(),3);
+}
+static void crash_pure_call(void) {
+    gow3_crash_report(GOW3_CRASH_HOST, NULL, "Pure virtual function call (host crash)");
+    TerminateProcess(GetCurrentProcess(),3);
 }
 /* Data watchpoints (diagnostics): tools/watch_write.py arms DR0-DR3 on the guest threads; each hit
  * is logged with the guest offset of the writing code (trap: RIP is after the store) and guest
@@ -594,17 +621,23 @@ static void fault(int sig, siginfo_t *info, void *context) {
     /* The process is terminating: dladdr/snprintf are acceptable here. */
     ucontext_t *uc = context;
     uintptr_t rip = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    void *address = info ? info->si_addr : NULL;
     char line[512];
     Dl_info where;
     if (rip - (uintptr_t)image < 0x10000000)
         snprintf(line, sizeof(line), "Guest fault (signal %d) at guest offset 0x%lx, address %p\n",
-                 sig, (unsigned long)(rip - (uintptr_t)image), info->si_addr);
+                 sig, (unsigned long)(rip - (uintptr_t)image), address);
     else if (dladdr((void *)rip, &where) && where.dli_fname)
         snprintf(line, sizeof(line), "Host fault (signal %d) in %s+0x%lx (%s), address %p\n", sig, where.dli_fname,
-                 (unsigned long)(rip - (uintptr_t)where.dli_fbase), where.dli_sname ? where.dli_sname : "?", info->si_addr);
+                 (unsigned long)(rip - (uintptr_t)where.dli_fbase), where.dli_sname ? where.dli_sname : "?", address);
     else
-        snprintf(line, sizeof(line), "Fault (signal %d) at RIP %p, address %p\n", sig, (void *)rip, info->si_addr);
+        snprintf(line, sizeof(line), "Fault (signal %d) at RIP %p, address %p\n", sig, (void *)rip, address);
     { ssize_t written_=write(2, line, strlen(line)); (void)written_; }
+    if (gow3_crash_in_progress_or_done()) {
+        line[strcspn(line, "\n")] = 0;
+        gow3_crash_report(GOW3_CRASH_FAULT, context, "additional fault while a crash report was already being written");
+        _exit(128 + sig);
+    }
     if (gpu_enabled) gow3gpu_dump_guest_writes(context);
     /* Host call chain (frames with unwind info; guest frames end it). */
     void *frames[32];
@@ -616,6 +649,19 @@ static void fault(int sig, siginfo_t *info, void *context) {
         else
             snprintf(line, sizeof(line), "  #%d %p\n", i, frames[i]);
         ssize_t written_=write(2, line, strlen(line)); (void)written_;
+    }
+    {
+        char reason[512];
+        /* Rebuild the first line's text without its newline for the crash report. */
+        if (rip - (uintptr_t)image < 0x10000000)
+            snprintf(reason, sizeof(reason), "Guest fault (signal %d) at guest offset 0x%lx, address %p",
+                     sig, (unsigned long)(rip - (uintptr_t)image), address);
+        else if (dladdr((void *)rip, &where) && where.dli_fname)
+            snprintf(reason, sizeof(reason), "Host fault (signal %d) in %s+0x%lx (%s), address %p", sig, where.dli_fname,
+                     (unsigned long)(rip - (uintptr_t)where.dli_fbase), where.dli_sname ? where.dli_sname : "?", address);
+        else
+            snprintf(reason, sizeof(reason), "Fault (signal %d) at RIP %p, address %p", sig, (void *)rip, address);
+        gow3_crash_report(GOW3_CRASH_FAULT, context, reason);
     }
     _exit(128 + sig);
 }
@@ -646,7 +692,11 @@ static void dump_frames(ucontext_t *uc) {
         rbp=frame[0]; rip=frame[1];
     }
 }
-static void thread_dump(int sig, siginfo_t *info, void *context) { (void)sig; (void)info; dump_frames(context); }
+static void thread_dump(int sig, siginfo_t *info, void *context) {
+    (void)sig; (void)info;
+    if (gow3_crash_note_thread(context)) return; /* sampled into the crash report being written */
+    dump_frames(context);
+}
 static void watchdog(int sig, siginfo_t *info, void *context) {
     (void)info;
     const char head[]="STOP: watchdog timeout; thread stacks:\n";
@@ -1247,6 +1297,11 @@ void runtime_restart(void) {
 #endif
 }
 
+static const char *crash_thread_name(void) { return runtime_thread_name_here(); }
+static void crash_graphics_report(const char *reason) {
+    gow3_crash_report(GOW3_CRASH_GRAPHICS, NULL, reason);
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
 #ifndef _WIN32
@@ -1347,10 +1402,22 @@ int main(int argc, char **argv) {
             runtime_savedata_configure(id);
     }
     gow3gpu_register_kernel();
+    {
+        char crash_dir[1024];
+        const char *env_dir = getenv("GOW3_CRASH_DIR");
+        if (env_dir && *env_dir) snprintf(crash_dir, sizeof(crash_dir), "%.*s", (int)sizeof(crash_dir) - 1, env_dir);
+        else snprintf(crash_dir, sizeof(crash_dir), "%s/crashes", user_dir ? user_dir : "user");
+        gow3_crash_configure(crash_dir);
+        gow3_crash_set_thread_name_provider(crash_thread_name);
+        gow3gpu_set_crash_reporter(crash_graphics_report);
+    }
 #ifdef _WIN32
     SYSTEM_INFO system_info; GetSystemInfo(&system_info); page_size = system_info.dwPageSize;
     AddVectoredExceptionHandler(1, vectored_fault);
     SetUnhandledExceptionFilter(unhandled_fault);
+    signal(SIGABRT, crash_abort_signal);
+    _set_invalid_parameter_handler(crash_invalid_parameter);
+    _set_purecall_handler(crash_pure_call);
     runtime_host_scheduling_init();
     if (getenv("GOW3_STRICT_HANDLES")) {
         PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY strict={0};
@@ -1365,10 +1432,12 @@ int main(int argc, char **argv) {
     struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL); sigaction(SIGABRT, &sa, NULL); sigaction(SIGTRAP, &sa, NULL);
     Dl_info self_info;
     if (dladdr((void *)main,&self_info)) exe_base=(uintptr_t)self_info.dli_fbase;
     struct sigaction dump = {0}; dump.sa_sigaction = thread_dump; dump.sa_flags = SA_SIGINFO|SA_RESTART;
     sigemptyset(&dump.sa_mask); sigaction(SIGUSR2, &dump, NULL);
+    gow3_crash_enable_thread_capture(1);
     struct sigaction alarm_action = {0}; alarm_action.sa_sigaction = watchdog; alarm_action.sa_flags = SA_SIGINFO;
     sigemptyset(&alarm_action.sa_mask); sigaction(SIGALRM, &alarm_action, NULL);
     alarm(timeout_seconds); /* 0 disables the watchdog */
@@ -1473,6 +1542,7 @@ int main(int argc, char **argv) {
     }
     image = low_image ? allocate_low_image(round_page(size)) : allocate(round_page(size));
     printf("Guest image base: %p (%s)\n",image,low_image ? "below 2 GiB" : "default range");
+    gow3_crash_set_guest_image(image,size);
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
     if (!cpu_only) {
@@ -1488,6 +1558,7 @@ int main(int argc, char **argv) {
         gpu_enabled=1; /* page tracking starts while the rasterizer registers guest memory */
         if (gow3gpu_init(&gpu)) fail("GPU initialization failed");
         printf("GPU: window and Vulkan presenter ready; SDK 0x%08x, %u HLE symbols\n",(unsigned)sdk,gow3gpu_symbol_count());
+        gow3_crash_refresh_modules();
     }
     unsigned char *traps = allocate(round_page((import_count + 1) * 32));
     unsigned char *data_traps = allocate((import_count + 1) * page_size);

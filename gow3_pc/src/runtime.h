@@ -115,4 +115,6 @@ int runtime_savedata_param(int32_t user, const char *dir, void *param);
 int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size);
 int runtime_savedata_trash(int32_t user, const char *dir);
 void runtime_thread_attach_host(const char *name);
+/* For crash reports (no allocation, any thread): the guest thread name here, or NULL. */
+const char *runtime_thread_name_here(void);
 #endif

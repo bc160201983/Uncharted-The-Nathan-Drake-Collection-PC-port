@@ -186,6 +186,9 @@ void runtime_thread_attach_host(const char *name) {
     GuestThread *t=runtime_thread_current();
     snprintf(t->name,sizeof(t->name),"%s",name ? name : "host");
 }
+/* For crash reports (no allocation, safe from a fault handler): this host thread's guest name
+ * ("main", "host", a guest thread's name), or NULL on a pure host thread. */
+const char *runtime_thread_name_here(void) { return current ? current->name : NULL; }
 #ifdef _WIN32
 /* gow3 diagnostics: GOW3_PROFILE_GUEST=<prefixes> (with GOW3_PROFILE=<s>) samples the guest
  * threads whose name starts with one of the comma-separated prefixes; "*" samples them all,

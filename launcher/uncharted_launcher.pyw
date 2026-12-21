@@ -4410,7 +4410,7 @@ class Launcher:
         if not log or log.stat().st_mtime < self.started_at:
             return None
         try:
-            tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]
+            tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-160:]
         except OSError:
             return None
         for line in reversed(tail):
@@ -4418,6 +4418,42 @@ class Launcher:
                 return ("The game froze. A report of where it stopped was saved:\n"
                         + line.split(" report ", 1)[-1] + "\n\nPlease attach it with the log folder's "
                         "boot.log to a GitHub issue.")
+        # Crash-time report/minidump (gow3_pc/src/runtime_crash.c): the runtime prints
+        # "Crash report: <file>" and "Crash dump: <file>"; tools/probe_uncharted.py appends
+        # "Crash reporter: report <file>" / "Crash reporter: dump <file>" after the process ends.
+        report = dump = None
+        for line in reversed(tail):
+            if report is None and line.startswith("Crash report: "):
+                report = line.split(": ", 1)[1].strip()
+            elif report is None and line.startswith("Crash reporter: report "):
+                report = line[len("Crash reporter: report "):].strip()
+            elif dump is None and line.startswith("Crash dump: "):
+                value = line.split(": ", 1)[1].strip()
+                if value and not value.startswith("not written"):
+                    dump = value
+            elif dump is None and line.startswith("Crash reporter: dump "):
+                dump = line[len("Crash reporter: dump "):].strip()
+        if report:
+            fault = ""
+            for i, line in enumerate(tail):
+                if line.startswith("Fault:"):
+                    where = next((l.strip() for l in tail[i + 1:i + 6]
+                                  if l.lstrip().startswith(("host #0", "#0"))), "")
+                    fault = "\n\n" + line.strip() + (f"\n{where}" if where else "")
+                    break
+            if not fault:
+                stop = next((line.strip() for line in reversed(tail)
+                             if line.startswith("STOP:") or "Device lost" in line or "device lost" in line), "")
+                if stop:
+                    fault = "\n\n" + stop
+            message = "The game crashed. A crash report was saved:\n" + report
+            if dump:
+                message += "\nCrash dump: " + dump
+            message += fault
+            message += ("\n\nPlease attach the crash report" + (" and crash dump" if dump else "") +
+                        " (and boot.log from the log folder, with your graphics card, game version and "
+                        "settings) to a GitHub issue.")
+            return message
         # A crash (exit code 3): the runtime's fault report names where it happened. Players
         # reported just "error code 3" (GitHub #24, #27); the report is what tells the cause.
         for i, line in enumerate(tail):
@@ -4511,13 +4547,15 @@ class Launcher:
         reason = self.crash_reason()
         # A freeze is reported however the game was closed (STOP, or Task Manager).
         froze = bool(reason) and reason.startswith("The game froze")
+        crashed = bool(reason) and reason.startswith("The game crashed")
         if (code in (0, None) or getattr(self, "stopping", False)) and not froze:
             self.stopping = False
             self.set_status("Game closed.", "Ready to play again.")
         else:
             self.stopping = False
-            self.set_status("The game froze." if froze else "The game stopped unexpectedly.",
-                            "A report was saved; see the log folder." if froze
+            self.set_status("The game froze." if froze else "The game crashed." if crashed
+                            else "The game stopped unexpectedly.",
+                            "A report was saved; see the log folder." if froze or crashed
                             else f"Exit code {code}. See the log for details.")
             if reason:
                 # 24 Oct 2026 (#148, #163, #172): crashes of a 1.00 game were reported as port bugs;

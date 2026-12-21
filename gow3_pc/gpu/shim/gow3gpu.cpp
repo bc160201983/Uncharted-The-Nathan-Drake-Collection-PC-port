@@ -556,6 +556,18 @@ extern "C" unsigned gow3gpu_symbol_count(void) {
     return unsigned(g_symbols.size());
 }
 
+// gow3 crash diagnostics: the runtime's crash reporter (runtime_crash.c), called on device-lost
+// paths and GPU assertions before the process stops. Unset in the GPU unit tests.
+static std::atomic<void (*)(const char *)> g_crash_reporter{nullptr};
+extern "C" void gow3gpu_set_crash_reporter(void (*reporter)(const char *reason)) {
+    g_crash_reporter.store(reporter, std::memory_order_release);
+}
+extern "C" void gow3gpu_report_graphics_failure(const char *reason) {
+    if (auto reporter = g_crash_reporter.load(std::memory_order_acquire)) {
+        reporter(reason ? reason : "graphics failure");
+    }
+}
+
 // Kernel service thread: runs boost::asio timers for equeue timer events.
 namespace Libraries::Kernel {
 boost::asio::io_context io_context;

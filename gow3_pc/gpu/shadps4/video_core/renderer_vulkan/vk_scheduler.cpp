@@ -33,6 +33,11 @@
 
 namespace Vulkan {
 
+extern "C" void gow3gpu_report_graphics_failure(const char* reason);
+void ReportGraphicsFailure(const char* reason) {
+    gow3gpu_report_graphics_failure(reason);
+}
+
 /// gow3 6 Nov 2026: schedulers with breadcrumbs, reported by DumpDeviceFault.
 static std::array<const Scheduler*, 8> g_crumb_schedulers{};
 static std::atomic<u32> g_crumb_scheduler_count{0};
@@ -918,7 +923,11 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
                     static_cast<unsigned long long>(images - last_images));
         last_images = images;
     }
-    if (submit_result==vk::Result::eErrorDeviceLost) { ReportCheckpoints(); DumpDeviceFault(instance); }
+    if (submit_result==vk::Result::eErrorDeviceLost) {
+        ReportCheckpoints();
+        DumpDeviceFault(instance);
+        ReportGraphicsFailure("Vulkan device lost during submit");
+    }
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
 
     work_semaphore.Refresh();
