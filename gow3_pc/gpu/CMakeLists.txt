@@ -465,6 +465,15 @@ add_executable(page-state-test EXCLUDE_FROM_ALL ../tests/test_page_state.cpp)
 target_include_directories(page-state-test PRIVATE ../tests/stubs shim shadps4)
 target_link_libraries(page-state-test PRIVATE Boost::headers)
 target_compile_options(page-state-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(copy-staging-test EXCLUDE_FROM_ALL ../tests/test_copy_staging.cpp)
+target_include_directories(copy-staging-test PRIVATE shadps4)
+target_compile_options(copy-staging-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_executable(runtime-registry-test EXCLUDE_FROM_ALL ../tests/test_runtime_registry.c
+    ../src/runtime_rwlock.c ../src/runtime_sema.c ../src/runtime_thread.c)
+set_target_properties(runtime-registry-test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
+target_include_directories(runtime-registry-test PRIVATE ../src)
+target_compile_options(runtime-registry-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_link_libraries(runtime-registry-test PRIVATE -pthread)
 
 add_executable(fsr4-bench EXCLUDE_FROM_ALL tools/fsr4_bench.cpp
     shadps4/video_core/renderer_vulkan/fsr411/fsr411.cpp)

@@ -10,6 +10,7 @@
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_copy_staging.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
@@ -85,21 +86,13 @@ static std::pair<u32, u32> SanitizeCopyLayers(const VideoCore::ImageInfo& src_in
     return std::make_pair(src_layers, dst_layers);
 }
 
-static u32 BufferImageCopySize(const vk::BufferImageCopy& copy, const vk::Format pixel_format) {
-    const u32 row_length = copy.bufferRowLength ? copy.bufferRowLength : copy.imageExtent.width;
-    const u32 height = copy.bufferImageHeight ? copy.bufferImageHeight : copy.imageExtent.height;
-
+static std::optional<u64> BufferImageCopySize(const vk::BufferImageCopy& copy,
+                                              const vk::Format pixel_format) {
     const auto block = vk::blockExtent(pixel_format);
-    const u32 block_size = vk::blockSize(pixel_format);
-    const u32 row_pitch = (row_length / block[0]) * block_size;
-    const u32 slice_pitch = (height / block[1]) * row_pitch;
-
-    const u32 width_in_blocks = (copy.imageExtent.width + block[0] - 1) / block[0];
-    const u32 height_in_blocks = (copy.imageExtent.height + block[1] - 1) / block[1];
-    const u32 num_slices = copy.imageExtent.depth * copy.imageSubresource.layerCount;
-
-    return (num_slices - 1) * slice_pitch + (height_in_blocks - 1) * row_pitch +
-           width_in_blocks * block_size;
+    return BufferImageCopyBytes(copy.imageExtent.width, copy.imageExtent.height,
+                                copy.imageExtent.depth, copy.imageSubresource.layerCount,
+                                block[0], block[1], vk::blockSize(pixel_format),
+                                copy.bufferRowLength, copy.bufferImageHeight);
 }
 
 Runtime::Runtime(const Instance& instance_, Scheduler& scheduler_)
@@ -266,7 +259,9 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
                 vk::AccessFlagBits2::eTransferWrite);
     for (const auto& copy : upload_copies) {
         const auto copy_size = BufferImageCopySize(copy, dst->info.pixel_format);
-        needs_flush |= IsBufferAccessed(src, copy.bufferOffset, copy_size);
+        if (copy_size) {
+            needs_flush |= IsBufferAccessed(src, copy.bufferOffset, *copy_size);
+        }
     }
     if (needs_flush) {
         FlushBarriers();
@@ -280,8 +275,10 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
 
     for (const auto& copy : upload_copies) {
         const auto copy_size = BufferImageCopySize(copy, dst->info.pixel_format);
-        AccessBuffer(src, copy.bufferOffset, copy_size, vk::PipelineStageFlagBits2::eCopy,
-                     vk::AccessFlagBits2::eTransferRead);
+        if (copy_size) {
+            AccessBuffer(src, copy.bufferOffset, *copy_size, vk::PipelineStageFlagBits2::eCopy,
+                         vk::AccessFlagBits2::eTransferRead);
+        }
     }
 
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
@@ -325,7 +322,9 @@ void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
                 vk::AccessFlagBits2::eTransferRead);
     for (const auto& copy : download_copies) {
         const auto copy_size = BufferImageCopySize(copy, src->info.pixel_format);
-        needs_flush |= IsBufferAccessed(dst, copy.bufferOffset, copy_size, true);
+        if (copy_size) {
+            needs_flush |= IsBufferAccessed(dst, copy.bufferOffset, *copy_size, true);
+        }
     }
     if (needs_flush) {
         FlushBarriers();
@@ -339,8 +338,10 @@ void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
 
     for (const auto& copy : download_copies) {
         const auto copy_size = BufferImageCopySize(copy, src->info.pixel_format);
-        AccessBuffer(dst, copy.bufferOffset, copy_size, vk::PipelineStageFlagBits2::eCopy,
-                     vk::AccessFlagBits2::eTransferWrite);
+        if (copy_size) {
+            AccessBuffer(dst, copy.bufferOffset, *copy_size, vk::PipelineStageFlagBits2::eCopy,
+                         vk::AccessFlagBits2::eTransferWrite);
+        }
     }
 }
 
@@ -450,17 +451,13 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
     dst->flags &= ~VideoCore::ImageFlagBits::Dirty;
 }
 
-void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
-                                  const VideoCore::Buffer* buffer, u64 offset) {
+void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst) {
     const u32 num_mips = std::min(src->info.resources.levels, dst->info.resources.levels);
     const u32 num_layers = std::min(src->info.resources.layers, dst->info.resources.layers);
     ASSERT(src->info.resources.layers == dst->info.resources.layers && num_mips == 1);
 
-    SetBackingSamples(dst, dst->info.num_samples, false);
-    SetBackingSamples(src, src->info.num_samples);
-
     vk::BufferImageCopy buffer_copy = {
-        .bufferOffset = offset,
+        .bufferOffset = 0,
         .bufferRowLength = 0,
         .bufferImageHeight = 0,
         .imageSubresource{
@@ -472,7 +469,54 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
         .imageOffset = {0, 0, 0},
         .imageExtent = {src->info.size.width, src->info.size.height, src->info.size.depth},
     };
-    const auto copy_size = BufferImageCopySize(buffer_copy, src->info.pixel_format);
+    const auto download_bytes = BufferImageCopySize(buffer_copy, src->info.pixel_format);
+    // The upload reads the destination format, which can have another block size when the
+    // images differ (D32S8 depth <-> RGBA16 colour); stage enough for either direction.
+    const auto upload_bytes = BufferImageCopySize(buffer_copy, dst->info.pixel_format);
+    if (!download_bytes || !upload_bytes) {
+        static std::atomic<u32> logged{0};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Render_Vulkan,
+                        "Depth/colour copy through staging skipped: size overflows 64 bits "
+                        "({}x{}x{}, {} layers, {} format)",
+                        src->info.size.width, src->info.size.height, src->info.size.depth,
+                        num_layers, vk::to_string(src->info.pixel_format));
+        }
+        return;
+    }
+    const u64 copy_size = std::max(*download_bytes, *upload_bytes);
+    if (copy_size == 0) {
+        return;
+    }
+    // gow3: bound the staging request; larger copies are skipped rather than asking for an
+    // unbounded DeviceLocal allocation or wrapping the size arithmetic.
+    static constexpr u64 MAX_COPY_STAGING_SIZE = 1_GB;
+    if (copy_size > MAX_COPY_STAGING_SIZE) {
+        static std::atomic<u32> logged{0};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Render_Vulkan,
+                        "Depth/colour copy through staging skipped: {} bytes exceeds {} bytes "
+                        "({}x{}x{}, {} layers, {} format)",
+                        copy_size, MAX_COPY_STAGING_SIZE, src->info.size.width,
+                        src->info.size.height, src->info.size.depth, num_layers,
+                        vk::to_string(src->info.pixel_format));
+        }
+        return;
+    }
+
+    // gow3 21 Dec 2026 (SpartanPort d698ec9, Felipe Prado, 2026-11-11; TLOU 31be05d, Caio
+    // Magalhaes): stage the copy's own byte count in every mode instead of a fixed 128 MiB.
+    // Most of these copies are one depth target (a few MiB); a fixed request wrapped the staging
+    // ring and waited on its fences, while a copy larger than 128 MiB wrote past the buffer.
+    // The 256-byte alignment also keeps bufferOffset valid on the small-copy ring path.
+    const auto staging =
+        staging_pool.Request(copy_size, VideoCore::MemoryType::DeviceLocal, 256);
+    const auto* buffer = staging.buffer;
+    const u64 offset = staging.offset;
+    buffer_copy.bufferOffset = offset;
+
+    SetBackingSamples(dst, dst->info.num_samples, false);
+    SetBackingSamples(src, src->info.num_samples);
 
     scheduler.EndRendering();
 
@@ -577,10 +621,10 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
             CopyImage(src, dst);
         } else {
             // Perform depth from/to color copy using the intermediate copy buffer.
-            static constexpr size_t COPY_BUFFER_SIZE = 128_MB;
-            const auto copy_ref =
-                staging_pool.Request(COPY_BUFFER_SIZE, VideoCore::MemoryType::DeviceLocal);
-            CopyImageWithBuffer(src, dst, copy_ref.buffer, copy_ref.offset);
+            // gow3 21 Dec 2026: the staging buffer is sized to the copy inside
+            // CopyImageWithBuffer (SpartanPort d698ec9, Felipe Prado, 2026-11-11; TLOU 31be05d,
+            // Caio Magalhaes), not a fixed 128 MiB request.
+            CopyImageWithBuffer(src, dst);
         }
     } else if (src->info.num_samples == 1 && dst->info.num_samples > 1 &&
                dst->info.props.is_depth) {
