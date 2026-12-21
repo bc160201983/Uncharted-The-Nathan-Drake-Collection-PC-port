@@ -46,7 +46,7 @@ Player-facing highlights are in [tools/release-notes/v0.8.7.md](tools/release-no
   files or failure. One game-folder module handles the per-game executables.
 - **Hardening from upstream ports**: texture authority/dirty-hash/eviction fixes (#5433, #5444,
   #5229, #1374 adapted with original authors); lazy page-watcher state and page-backed SlotVector
-  (measured ~590 MiB less private RAM in U2); registry move-to-front and exact-size copy staging;
+  (measured ~470-590 MiB less private RAM in U2 across runs); registry move-to-front and exact-size copy staging;
   MP3 mid-stream reset and ATRAC9 input fixes; FSR-Vulkan FSR 3.1.6 transient frees, UMA fallback
   and protected-memory policy; FSR history reset and compute-queue remap fix; 19 shadPS4
   correctness backports and Mevlock/Supermedo shader/runtime fixes with original credits.
