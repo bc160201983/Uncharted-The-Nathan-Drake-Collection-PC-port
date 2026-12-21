@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <chrono>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/vk_instance.h"
