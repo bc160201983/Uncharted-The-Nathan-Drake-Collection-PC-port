@@ -6,7 +6,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <thread>
@@ -29,6 +31,7 @@
 #include "shader_recompiler/info.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pipeline_binary_guard.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
@@ -260,6 +263,222 @@ std::optional<std::vector<PipelineBinaryCache::Binary>> LoadLegacyBinary(
     }
     return std::nullopt;
 }
+
+struct StoredBinaryFile {
+    std::filesystem::path path;
+    u64 size{};
+};
+
+std::string BinaryHex(const PipelineBinaryCache::Key& key) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string text(key.size() * 2, '0');
+    for (size_t i = 0; i < key.size(); ++i) {
+        text[2 * i] = digits[key[i] >> 4];
+        text[2 * i + 1] = digits[key[i] & 15];
+    }
+    return text;
+}
+
+/// The global driver key stored at the start of a new-format pipeline binary file.
+bool ReadStoredGlobalKey(const std::filesystem::path& file, PipelineBinaryCache::Key& key) {
+    std::ifstream stream(file, std::ios::binary);
+    if (!stream) {
+        return false;
+    }
+    u8 header[20]{};
+    if (!stream.read(reinterpret_cast<char*>(header), sizeof(header))) {
+        return false;
+    }
+    u32 magic{}, version{}, key_size{};
+    std::memcpy(&magic, header, sizeof(magic));
+    std::memcpy(&version, header + 4, sizeof(version));
+    std::memcpy(&key_size, header + 16, sizeof(key_size));
+    if (magic != 0x31425047 || version != 1 || !key_size || key_size > 32) {
+        return false;
+    }
+    key.resize(key_size);
+    return bool(stream.read(reinterpret_cast<char*>(key.data()), key_size));
+}
+
+/// Per-directory-and-driver state of the bounded pipeline binary store (vk_pipeline_binary_guard.h).
+struct PipelineBinaryGuard {
+    PipelineBinaryCache::GuardLimits limits{};
+    bool capture_enabled = true;
+    u64 stored_bytes{};
+    std::mutex mutex;
+};
+
+std::shared_ptr<PipelineBinaryGuard> GetBinaryGuard(const std::filesystem::path& directory,
+                                                    const PipelineBinaryCache::Key& global) {
+    static std::mutex guards_mutex;
+    static std::map<std::pair<std::string, std::string>, std::shared_ptr<PipelineBinaryGuard>>
+        guards;
+    std::scoped_lock lock{guards_mutex};
+    const auto key = std::pair{directory.string(), BinaryHex(global)};
+    auto& slot = guards[key];
+    if (slot) {
+        return slot;
+    }
+    auto guard = std::make_shared<PipelineBinaryGuard>();
+    guard->limits = PipelineBinaryCache::GuardLimitsFromEnvironment();
+    std::error_code error;
+    std::vector<StoredBinaryFile> stored;
+    for (std::filesystem::directory_iterator files(directory, error), end;
+         !error && files != end; files.increment(error)) {
+        std::error_code file_error;
+        if (!files->is_regular_file(file_error) || files->path().extension() != ".bin") {
+            continue;
+        }
+        PipelineBinaryCache::Key stored_global;
+        if (!ReadStoredGlobalKey(files->path(), stored_global) || stored_global != global) {
+            continue;
+        }
+        const auto size = files->file_size(file_error);
+        if (!file_error) {
+            stored.push_back({files->path(), u64(size)});
+        }
+    }
+    // Prune what an earlier build (or a larger GOW3_PIPELINE_BINARY_MAX_KB) left behind before
+    // using any of it: a pipeline restored from a large binary keeps that binary's size in RAM.
+    size_t oversized = 0;
+    u64 oversized_bytes = 0, largest = 0;
+    std::vector<StoredBinaryFile> kept;
+    kept.reserve(stored.size());
+    for (auto& file : stored) {
+        if (!PipelineBinaryCache::BinaryFitsFileLimit(guard->limits, file.size)) {
+            ++oversized;
+            oversized_bytes += file.size;
+            largest = std::max(largest, file.size);
+            std::filesystem::remove(file.path, error);
+        } else {
+            kept.push_back(std::move(file));
+        }
+    }
+    if (oversized) {
+        guard->capture_enabled = false;
+        LOG_WARNING(Render_Vulkan,
+                    "Pipeline binary cache: removed {} stored binaries over the {} KiB limit "
+                    "(largest {} KiB, {} KiB in all); capturing stops for this session",
+                    oversized, guard->limits.max_file_bytes / PipelineBinaryCache::KiB,
+                    largest / PipelineBinaryCache::KiB,
+                    oversized_bytes / PipelineBinaryCache::KiB);
+        std::printf("Pipeline binary cache: removed %zu stored binaries over the %llu KiB "
+                    "per-pipeline limit (largest %llu KiB, %llu KiB in all); capturing stops "
+                    "for this session\n",
+                    oversized,
+                    static_cast<unsigned long long>(guard->limits.max_file_bytes /
+                                                   PipelineBinaryCache::KiB),
+                    static_cast<unsigned long long>(largest / PipelineBinaryCache::KiB),
+                    static_cast<unsigned long long>(oversized_bytes / PipelineBinaryCache::KiB));
+        std::fflush(stdout);
+    }
+    u64 total = 0;
+    for (const auto& file : kept) {
+        total += file.size;
+    }
+    if (total > guard->limits.max_store_bytes) {
+        std::sort(kept.begin(), kept.end(),
+                  [](const StoredBinaryFile& a, const StoredBinaryFile& b) {
+                      return a.size > b.size;
+                  });
+        size_t removed = 0;
+        u64 removed_bytes = 0;
+        for (const auto& file : kept) {
+            if (total <= guard->limits.max_store_bytes) {
+                break;
+            }
+            std::error_code remove_error;
+            if (std::filesystem::remove(file.path, remove_error)) {
+                total -= file.size;
+                ++removed;
+                removed_bytes += file.size;
+            }
+        }
+        if (removed) {
+            LOG_WARNING(Render_Vulkan,
+                        "Pipeline binary cache: removed {} stored binaries ({} KiB) to stay "
+                        "within the {} MiB store limit",
+                        removed, removed_bytes / PipelineBinaryCache::KiB,
+                        guard->limits.max_store_bytes / PipelineBinaryCache::MiB);
+            std::printf("Pipeline binary cache: removed %zu stored binaries (%llu KiB) to stay "
+                        "within the %llu MiB store limit\n",
+                        removed,
+                        static_cast<unsigned long long>(removed_bytes /
+                                                       PipelineBinaryCache::KiB),
+                        static_cast<unsigned long long>(guard->limits.max_store_bytes /
+                                                       PipelineBinaryCache::MiB));
+            std::fflush(stdout);
+        }
+    }
+    guard->stored_bytes = total;
+    slot = std::move(guard);
+    return slot;
+}
+
+enum class BinarySaveResult {
+    Saved,
+    SkippedDisabled,
+    SkippedFileTooLarge,
+    SkippedStoreFull,
+    Failed,
+};
+
+BinarySaveResult SaveCapturedBinary(const std::shared_ptr<PipelineBinaryGuard>& guard,
+                                    const std::filesystem::path& file,
+                                    std::span<const u8> encoded) {
+    if (encoded.empty()) {
+        return BinarySaveResult::Failed;
+    }
+    bool file_too_large = false, store_full = false;
+    {
+        std::scoped_lock lock{guard->mutex};
+        if (!guard->capture_enabled) {
+            return BinarySaveResult::SkippedDisabled;
+        }
+        if (!PipelineBinaryCache::BinaryFitsFileLimit(guard->limits, encoded.size())) {
+            guard->capture_enabled = false;
+            file_too_large = true;
+        } else if (!PipelineBinaryCache::BinaryFitsStoreLimit(guard->limits, guard->stored_bytes,
+                                                             encoded.size())) {
+            guard->capture_enabled = false;
+            store_full = true;
+        } else {
+            guard->stored_bytes += encoded.size();
+        }
+    }
+    if (file_too_large) {
+        LOG_WARNING(Render_Vulkan,
+                    "Pipeline binary cache: captured binary is {} KiB, over the {} KiB "
+                    "per-pipeline limit; not saved and capturing stops for this session",
+                    encoded.size() / 1024, guard->limits.max_file_bytes / 1024);
+        std::printf("Pipeline binary cache: captured pipeline binary is %llu KiB, over the %llu "
+                    "KiB per-pipeline limit; not saved and capturing stops for this session "
+                    "(GOW3_PIPELINE_BINARY_MAX_KB raises the limit)\n",
+                    static_cast<unsigned long long>(encoded.size() / 1024),
+                    static_cast<unsigned long long>(guard->limits.max_file_bytes / 1024));
+        std::fflush(stdout);
+        return BinarySaveResult::SkippedFileTooLarge;
+    }
+    if (store_full) {
+        LOG_WARNING(Render_Vulkan,
+                    "Pipeline binary cache: store reached its {} MiB limit; capturing stops for "
+                    "this session",
+                    guard->limits.max_store_bytes / 1024 / 1024);
+        std::printf("Pipeline binary cache: store reached its %llu MiB limit; capturing stops "
+                    "for this session (GOW3_PIPELINE_BINARY_MAX_MB raises the limit)\n",
+                    static_cast<unsigned long long>(guard->limits.max_store_bytes / 1024 / 1024));
+        std::fflush(stdout);
+        return BinarySaveResult::SkippedStoreFull;
+    }
+    if (PipelineBinaryCache::Save(file, encoded)) {
+        return BinarySaveResult::Saved;
+    }
+    {
+        std::scoped_lock lock{guard->mutex};
+        guard->stored_bytes -= encoded.size();
+    }
+    return BinarySaveResult::Failed;
+}
 } // namespace
 
 void ReportPipelineBinaryCache() {
@@ -299,13 +518,19 @@ vk::ResultValue<vk::UniquePipeline> CreateCachedGraphicsPipeline(
     if (!enabled) {
         return create(cache, info, false);
     }
+    const auto global = BinaryKey(global_key);
+    if (!ValidKey(global)) {
+        ++binary_errors;
+        ++binary_misses;
+        return create(cache, info, false);
+    }
+    const auto guard = GetBinaryGuard(directory, global);
     SCOPE_EXIT {
         const auto count = binary_hits.load() + binary_misses.load();
         if (count && count % 256 == 0) {
             ReportPipelineBinaryCache();
         }
     };
-    const auto global = BinaryKey(global_key);
     vk::PipelineCreateFlags2CreateInfoKHR flags{
         .pNext = info.pNext,
         .flags = vk::PipelineCreateFlags2{static_cast<VkPipelineCreateFlags>(info.flags)} |
@@ -319,7 +544,7 @@ vk::ResultValue<vk::UniquePipeline> CreateCachedGraphicsPipeline(
     const auto key_result = device.getPipelineKeyKHR(&key_info, &pipeline_key);
     binary_key_ns += ElapsedNs(key_started);
     if (key_result != vk::Result::eSuccess ||
-        !ValidKey(global) || !ValidKey(BinaryKey(pipeline_key))) {
+        !ValidKey(BinaryKey(pipeline_key))) {
         ++binary_errors;
         ++binary_misses;
         return create(cache, info, false);
@@ -347,7 +572,8 @@ vk::ResultValue<vk::UniquePipeline> CreateCachedGraphicsPipeline(
         if (!binaries) {
             binaries = LoadLegacyBinary(directory, name, global, pipeline_id);
             if (binaries) {
-                Save(file, Encode(global, pipeline_id, 0, *binaries));
+                const auto encoded = Encode(global, pipeline_id, 0, *binaries);
+                SaveCapturedBinary(guard, file, encoded);
             }
         }
         binary_load_ns += ElapsedNs(load_started);
@@ -397,6 +623,14 @@ vk::ResultValue<vk::UniquePipeline> CreateCachedGraphicsPipeline(
         destroy();
     }
     ++binary_misses;
+    {
+        std::scoped_lock lock{guard->mutex};
+        if (!guard->capture_enabled) {
+            // Over the size limit (or the store is full): the driver's own pipeline cache, as
+            // when pipeline binaries are off, without paying for the capture path per pipeline.
+            return create(cache, info, false);
+        }
+    }
     flags.flags = vk::PipelineCreateFlags2{static_cast<VkPipelineCreateFlags>(info.flags)} |
                   vk::PipelineCreateFlagBits2::eCaptureDataKHR;
     auto result = create(nullptr, captured_info, false);
@@ -458,9 +692,12 @@ vk::ResultValue<vk::UniquePipeline> CreateCachedGraphicsPipeline(
             binaries.push_back(std::move(binary));
         }
         const auto encoded = Encode(global, pipeline_id, 0, binaries);
-        if (Save(file, encoded)) {
+        if (encoded.empty()) {
+            ++binary_errors;
+        } else if (const auto saved = SaveCapturedBinary(guard, file, encoded);
+                   saved == BinarySaveResult::Saved) {
             ++binary_saved;
-        } else {
+        } else if (saved == BinarySaveResult::Failed) {
             ++binary_errors;
         }
     } catch (const std::exception&) {
@@ -503,10 +740,11 @@ bool TakeWarmupMark() {
     return true;
 }
 
-// gow3: GOW3_PARALLEL_WARMUP=1. The cache store is still read and the shader modules created in
-// order on the calling thread (program_cache and its permutation checks are not thread-safe);
-// only the pipeline objects, the slow part, are built here. The runtime compiler builds
-// pipelines on worker threads the same way (vk_pipeline_cache.cpp).
+// gow3: GOW3_PARALLEL_WARMUP=1 (or 2..6 threads; see ParallelWarmupThreads). The cache store is
+// still read and the shader modules created in order on the calling thread (program_cache and its
+// permutation checks are not thread-safe); only the pipeline objects, the slow part, are built
+// here. The runtime compiler builds pipelines on worker threads the same way
+// (vk_pipeline_cache.cpp).
 struct PipelineCache::WarmupPool {
     explicit WarmupPool(u32 count, bool low_priority = false) {
         for (u32 i = 0; i < count; ++i) {
@@ -559,11 +797,8 @@ struct PipelineCache::WarmupPool {
     }
     static u32 Threads() {
         const char* env = std::getenv("GOW3_PARALLEL_WARMUP");
-        if (!env || !*env || *env == '0') {
-            return 0;
-        }
         const u32 cores = std::max(1u, std::thread::hardware_concurrency());
-        return std::clamp(cores > 2 ? cores - 2 : 1u, 1u, 6u);
+        return ParallelWarmupThreads(env, cores);
     }
 
     std::atomic<u32> built{0};

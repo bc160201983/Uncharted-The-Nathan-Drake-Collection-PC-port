@@ -15,6 +15,7 @@
 #include "common/assert.h"
 #include "common/debug.h"
 #include "common/types.h"
+#include "core/emulator_settings.h"
 #include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -331,10 +332,16 @@ std::string Instance::GetDriverVersionName() {
 
 namespace {
 // gow3 24 Oct 2026: off unless GOW3_PIPELINE_BINARIES=1. A pipeline made from a binary kept the
-// binary's ~2 MB in memory: Uncharted 2 used 15.5 GB of RAM with them, 7.0 GB without.
+// driver's copy of the binary (~2 MB on NVIDIA) in memory: Uncharted 2 used 15.5 GB of RAM with
+// them, 7.0 GB without; the handles and captured data are released here, so the retained memory
+// is the driver's. The store is now bounded per pipeline and in total (vk_pipeline_binary_guard.h:
+// 256 KiB and 256 MiB by default, GOW3_PIPELINE_BINARY_MAX_KB / _MAX_MB override), so drivers
+// with small binaries (AMD, ~4.5 KB) keep the startup benefit and large ones fall back to their
+// own shader cache instead of inflating RAM.
 bool PipelineBinaryCacheRequested() {
-    const char* setting = std::getenv("GOW3_PIPELINE_BINARIES");
-    return setting && *setting && *setting != '0';
+    // Same reading as the presenter's binary_cache flag (EmulatorSettingsImpl::Flag), so the
+    // device extension and the warm-up decision cannot disagree on "yes"/"true"/"0".
+    return EmulatorSettingsImpl::Flag("GOW3_PIPELINE_BINARIES", false);
 }
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))

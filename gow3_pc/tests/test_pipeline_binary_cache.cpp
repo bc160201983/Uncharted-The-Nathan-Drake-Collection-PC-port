@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdio>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -12,13 +13,15 @@
 #include <cassert>
 
 namespace {
-unsigned compiled{}, restored{}, destroyed{}, released{};
+unsigned compiled{}, restored{}, destroyed{}, released{}, captured{}, plain_creates{};
 bool reject_binary{}, reject_pipeline{}, fail_capture{}, fail_compile{};
+size_t binary_data_size = 2;
+u8 pipeline_key_first = 3;
 VKAPI_ATTR VkResult VKAPI_CALL GetKey(VkDevice, const VkPipelineCreateInfoKHR* info,
                                       VkPipelineBinaryKeyKHR* key) {
     assert(info && info->pNext);
     key->keySize = 2;
-    key->key[0] = 3;
+    key->key[0] = pipeline_key_first;
     key->key[1] = 4;
     return VK_SUCCESS;
 }
@@ -53,9 +56,9 @@ VKAPI_ATTR VkResult VKAPI_CALL GetData(VkDevice, const VkPipelineBinaryDataInfoK
                                        VkPipelineBinaryKeyKHR* key, size_t* size, void* data) {
     key->keySize = 1;
     key->key[0] = 5;
-    *size = 2;
+    *size = binary_data_size;
     if (data) {
-        std::memcpy(data, "ab", 2);
+        std::memset(data, 0x5a, binary_data_size);
     }
     return VK_SUCCESS;
 }
@@ -85,18 +88,50 @@ VKAPI_ATTR VkResult VKAPI_CALL CreatePipeline(VkDevice, VkPipelineCache cache, u
     } else {
         ++compiled;
         if (first && first->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR) {
+            ++captured;
             assert(!cache);
             const auto* flags = reinterpret_cast<const VkPipelineCreateFlags2CreateInfoKHR*>(first);
             assert(flags->flags & VK_PIPELINE_CREATE_2_CAPTURE_DATA_BIT_KHR);
             if (fail_compile) {
                 return VK_ERROR_UNKNOWN;
             }
+        } else {
+            ++plain_creates;
         }
     }
     *pipeline = reinterpret_cast<VkPipeline>(uintptr_t{21});
     return VK_SUCCESS;
 }
 VKAPI_ATTR void VKAPI_CALL DestroyPipeline(VkDevice, VkPipeline, const VkAllocationCallbacks*) {}
+
+void SetEnv(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    if (*value) {
+        setenv(name, value, 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
+}
+
+struct BinFile {
+    std::filesystem::path path;
+    u64 size;
+};
+
+std::vector<BinFile> BinFiles(const std::filesystem::path& directory) {
+    std::vector<BinFile> files;
+    std::error_code error;
+    for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end;
+         it.increment(error)) {
+        if (it->is_regular_file() && it->path().extension() == ".bin") {
+            files.push_back({it->path(), it->file_size()});
+        }
+    }
+    return files;
+}
 
 void TestDriverFallback(const std::filesystem::path& root) {
     auto& dispatch = VULKAN_HPP_DEFAULT_DISPATCHER;
@@ -178,6 +213,110 @@ void TestDriverFallback(const std::filesystem::path& root) {
         assert(result.result == vk::Result::eSuccess);
     }
     assert(compiled == 8 && released == 5 && destroyed == 13);
+    dispatch = original;
+}
+
+void ResetGuardCounters() {
+    compiled = restored = destroyed = released = captured = plain_creates = 0;
+    reject_binary = reject_pipeline = fail_capture = fail_compile = false;
+    binary_data_size = 2;
+    pipeline_key_first = 3;
+}
+
+void TestBinaryGuard(const std::filesystem::path& root) {
+    auto& dispatch = VULKAN_HPP_DEFAULT_DISPATCHER;
+    const auto original = dispatch;
+    dispatch.vkGetPipelineKeyKHR = GetKey;
+    dispatch.vkCreatePipelineBinariesKHR = CreateBinaries;
+    dispatch.vkDestroyPipelineBinaryKHR = DestroyBinary;
+    dispatch.vkGetPipelineBinaryDataKHR = GetData;
+    dispatch.vkReleaseCapturedPipelineDataKHR = ReleaseData;
+    dispatch.vkCreateGraphicsPipelines = CreatePipeline;
+    dispatch.vkDestroyPipeline = DestroyPipeline;
+    const vk::Device device{reinterpret_cast<VkDevice>(uintptr_t{1})};
+    const vk::PipelineCache cache{reinterpret_cast<VkPipelineCache>(uintptr_t{2})};
+    const vk::GraphicsPipelineCreateInfo info{};
+    const Vulkan::GraphicsPipelineKey key;
+    const vk::PipelineBinaryKeyKHR global{.keySize = 2, .key = std::array<u8, 32>{1, 2}};
+    const auto create = [&](const std::filesystem::path& directory) {
+        auto result = Vulkan::CreateCachedGraphicsPipeline(device, cache, info, key, global, directory);
+        assert(result.result == vk::Result::eSuccess && result.value);
+    };
+    SetEnv("GOW3_PIPELINE_BINARY_MAX_KB", "128");
+    SetEnv("GOW3_PIPELINE_BINARY_MAX_MB", "1");
+
+    // A captured binary over the per-pipeline limit is not stored; capturing stops for the
+    // session and the following pipeline takes the plain VkPipelineCache path.
+    ResetGuardCounters();
+    binary_data_size = 300 * 1024;
+    const auto over = root / "guard-over";
+    create(over);
+    assert(compiled == 1 && captured == 1 && plain_creates == 0);
+    assert(BinFiles(over).empty());
+    binary_data_size = 2;
+    create(over);
+    assert(compiled == 2 && captured == 1 && plain_creates == 1);
+    assert(BinFiles(over).empty());
+
+    // Files an older build stored over the limit are pruned at the first pipeline; small files
+    // of this driver and files of another driver stay. Pruning also stops capturing.
+    ResetGuardCounters();
+    const auto big_dir = root / "guard-big";
+    std::filesystem::create_directories(big_dir);
+    const auto big_blob = Vulkan::PipelineBinaryCache::Encode(
+        {1, 2}, {3, 4}, 0, {{{5}, std::vector<u8>(300 * 1024, 7)}});
+    const auto small_blob =
+        Vulkan::PipelineBinaryCache::Encode({1, 2}, {9, 9}, 0, {{{5}, {1, 2, 3}}});
+    const auto other_blob = Vulkan::PipelineBinaryCache::Encode(
+        {7, 7}, {9, 9}, 0, {{{5}, std::vector<u8>(300 * 1024, 6)}});
+    assert(Vulkan::PipelineBinaryCache::Save(big_dir / "aa.bin", big_blob));
+    assert(Vulkan::PipelineBinaryCache::Save(big_dir / "bb.bin", small_blob));
+    assert(Vulkan::PipelineBinaryCache::Save(big_dir / "cc.bin", other_blob));
+    create(big_dir);
+    assert(!std::filesystem::exists(big_dir / "aa.bin"));
+    assert(std::filesystem::exists(big_dir / "bb.bin"));
+    assert(std::filesystem::exists(big_dir / "cc.bin"));
+    assert(compiled == 1 && captured == 0 && plain_creates == 1);
+
+    // The total store limit trims the largest existing binaries at start, accepts captures
+    // while they fit, and stops capturing once the next one would exceed the limit.
+    ResetGuardCounters();
+    SetEnv("GOW3_PIPELINE_BINARY_MAX_KB", "256");
+    SetEnv("GOW3_PIPELINE_BINARY_MAX_MB", "1");
+    const auto full_dir = root / "guard-full";
+    std::filesystem::create_directories(full_dir);
+    const std::vector<u8> payload(190 * 1024, 0x33);
+    for (int i = 0; i < 6; ++i) {
+        const auto blob = Vulkan::PipelineBinaryCache::Encode(
+            {1, 2}, {u8(10 + i), 4}, 0, {{{5}, payload}});
+        assert(!blob.empty());
+        assert(Vulkan::PipelineBinaryCache::Save(
+            full_dir / ("f" + std::to_string(i) + ".bin"), blob));
+    }
+    create(full_dir); // 0304.bin: a small capture that still fits
+    assert(compiled == 1 && captured == 1 && plain_creates == 0);
+    auto files = BinFiles(full_dir);
+    assert(files.size() == 6);
+    u64 stored = 0;
+    for (const auto& file : files) {
+        stored += file.size;
+    }
+    assert(stored <= 1024ull * 1024);
+    pipeline_key_first = 10;
+    binary_data_size = 200 * 1024; // will not fit in the remaining budget
+    create(full_dir);
+    assert(compiled == 2 && captured == 2 && plain_creates == 0);
+    assert(BinFiles(full_dir).size() == 6);
+    assert(!std::filesystem::exists(full_dir / "0a04.bin"));
+    pipeline_key_first = 11;
+    binary_data_size = 2;
+    create(full_dir);
+    assert(compiled == 3 && captured == 2 && plain_creates == 1);
+    assert(BinFiles(full_dir).size() == 6);
+
+    SetEnv("GOW3_PIPELINE_BINARY_MAX_KB", "");
+    SetEnv("GOW3_PIPELINE_BINARY_MAX_MB", "");
+    ResetGuardCounters();
     dispatch = original;
 }
 
@@ -335,6 +474,7 @@ int main(int argc, char** argv) {
     }
     assert(!Load(file, global, pipeline, 42));
     TestDriverFallback(root / "driver");
+    TestBinaryGuard(root / "guard-root");
     std::filesystem::remove_all(root);
     std::puts("pipeline-binary-cache-test: passed");
 }

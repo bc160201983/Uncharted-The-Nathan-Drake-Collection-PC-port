@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <utility>
@@ -19,6 +21,25 @@ inline bool UseOnDemandPipelines(bool binary_cache, bool supported, bool capture
 /// Warm-up threads: one on four cores or fewer, otherwise all but two, at most six.
 inline unsigned WarmupThreadCount(unsigned cores) {
     return cores <= 4 ? 1u : std::min(cores - 2, 6u);
+}
+
+/// GOW3_PARALLEL_WARMUP: unset, empty or "0" keeps the serial warm-up. "1", "true", "yes", "on"
+/// and "auto" use WarmupThreadCount; 2..6 sets that many threads explicitly.
+inline unsigned ParallelWarmupThreads(const char* setting, unsigned cores) {
+    if (!setting || !*setting || setting[0] == '0') {
+        return 0;
+    }
+    if ((setting[0] == '1' && setting[1] == '\0') || std::strcmp(setting, "true") == 0 ||
+        std::strcmp(setting, "yes") == 0 || std::strcmp(setting, "on") == 0 ||
+        std::strcmp(setting, "auto") == 0) {
+        return WarmupThreadCount(std::max(1u, cores));
+    }
+    char* end = nullptr;
+    const unsigned long value = std::strtoul(setting, &end, 10);
+    if (end == setting || *end != '\0' || value == 0) {
+        return 0;
+    }
+    return static_cast<unsigned>(std::min<unsigned long>(value, 6u));
 }
 
 /// Items made on worker threads, handed to the GPU thread a few at a time so that a frame

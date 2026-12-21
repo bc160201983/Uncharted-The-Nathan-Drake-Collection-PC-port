@@ -20,6 +20,14 @@ int main() {
     assert(!UseOnDemandPipelines(true, true, true));
     assert(WarmupThreadCount(1) == 1 && WarmupThreadCount(2) == 1 && WarmupThreadCount(4) == 1);
     assert(WarmupThreadCount(6) == 4 && WarmupThreadCount(8) == 6 && WarmupThreadCount(32) == 6);
+    assert(ParallelWarmupThreads(nullptr, 8) == 0 && ParallelWarmupThreads("", 8) == 0);
+    assert(ParallelWarmupThreads("0", 8) == 0 && ParallelWarmupThreads("false", 8) == 0);
+    assert(ParallelWarmupThreads("abc", 8) == 0 && ParallelWarmupThreads("2x", 8) == 0);
+    assert(ParallelWarmupThreads("1", 8) == 6 && ParallelWarmupThreads("1", 4) == 1);
+    assert(ParallelWarmupThreads("true", 8) == 6 && ParallelWarmupThreads("yes", 6) == 4);
+    assert(ParallelWarmupThreads("auto", 8) == 6 && ParallelWarmupThreads("on", 8) == 6);
+    assert(ParallelWarmupThreads("2", 8) == 2 && ParallelWarmupThreads("6", 8) == 6);
+    assert(ParallelWarmupThreads("10", 8) == 6);
 
     // Batches: never more than asked, oldest first, nothing lost across threads.
     WarmupInbox<int> inbox;
