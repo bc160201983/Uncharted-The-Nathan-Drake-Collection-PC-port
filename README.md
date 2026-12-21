@@ -67,17 +67,48 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
   preset (FSR 1 Performance at 1080p); integrated GPUs: FSR 1 **Ultra Performance**.
 
 - **Display:** windowed, borderless or exclusive fullscreen; resolution 540p, 720p, 900p, 1080p,
-  1440p, 1620p or 4K; aspect ratio 16:10, 16:9, 21:9, 32:9; **upscaling** FSR 1, FSR 3.1, FSR 4
-  or NVIDIA DLSS: the game draws below the resolution (Quality 1/1.5, Balanced 1/1.7, Performance
-  1/2, Ultra Performance 1/3 of its width and height) and each frame is upscaled to it before the
-  HUD and menus, which stay sharp; FSR 3.1, FSR 4 and DLSS also at the resolution (Native AA,
-  DLAA); anti-aliasing TAA (with upscaling off or FSR 1); RCAS sharpening; FPS counter. Upscaling
+  1440p, 1620p or 4K; aspect ratio 16:10, 16:9, 21:9, 32:9; **Upscaling** picker with Off, FSR 1,
+  FSR 3.1, FSR 4, FSR 4.1.1, NVIDIA DLSS or Intel XeSS and the quality preset directly below it: the game
+  draws below the resolution (Quality 1/1.5, Balanced 1/1.7, Performance 1/2, Ultra Performance 1/3
+  of its width and height) and each frame is upscaled to it before the HUD and menus, which stay
+  sharp; FSR 3.1, FSR 4, FSR 4.1.1, DLSS and XeSS also at the resolution (Native AA; DLSS at
+  Native AA is DLAA). A separate **Anti-aliasing** picker (Off/TAA) is available only with
+  Off/FSR 1: TAA works with FSR 1, while temporal upscalers include their own anti-aliasing
+  and force TAA/game-native AA off. Sharpening: AA sharpening and RCAS (both off/0 while DLSS 4.5
+  is selected); FPS counter. XeSS uses the optional official libxess.dll, installed/updated by the
+  launcher or `tools/fetch_aa_files.sh xess`, with a version picker for installed libxess-*.dll
+  copies. XeSS is listed in the launcher and in-game pickers before the runtime is installed;
+  without a usable `libxess.dll` the log reports why and the game falls back to FSR 3.1 at start.
+  Upscaling
   saves GPU time only: where the CPU limits the frame rate (most PCs at 1080p and 1440p, Steam
   Deck) it changes little.
+  A separate **FSR 1 for movies** switch (launcher Display and in-game Image tab, off by default;
+  `movie_fsr1=1` in gow3.ini or `GOW3_MOVIE_FSR1=1`) runs a GPU FSR 1 pass at the presenter on
+  movie frames, independently of the game's Upscaling picker (FSR, DLSS, TAA, XeSS or off). When
+  the presented movie image is already at the window/output size (for example a 1080p movie in
+  a 2560x1600 window), the GPU first reduces it to an effective source whose fitted picture is
+  the native decoded movie size (2560x1600 -> 1920x1200, picture 1920x1080 with letterbox bars
+  kept), then the existing FSR pass EASUs that source to the window; a 4K presentation likewise
+  reduces to 1920x1080 first. Movie-only RCAS (Movie sharpening, on by default at 75%,
+  `movie_rcas` / `movie_rcas_strength` or `GOW3_MOVIE_RCAS` / `GOW3_MOVIE_RCAS_STRENGTH`) is
+  independent of the gameplay/final-image Sharpening setting and not disabled by DLSS 4.5. If
+  the presented movie image is already smaller than the window, that image is upscaled directly.
+  The pass runs before HDR post-processing so Movie AutoHDR still follows, uses no CPU pixel
+  processing or thread pool, and does nothing when off or on non-movie frames. Frame Generation
+  never generates movie frames. Embedded UI/subtitles in the movie frame are resampled with the
+  movie (no separate UI layer is extracted). FSR 1 is an edge-directed spatial upscale/sharpen;
+  it cannot restore detail lost to a low-bitrate source.
   At 16:10 all three games fit their 16:9 UI, HUD and title/menu screens into a centred 16:9
-  area while the 3D view fills the screen (launcher **Display -> HUD**: **Stretched** keeps the
-  game's own vertical stretch there, **Wide** is the same as 16:9); past 16:9 Uncharted 2's HUD
-  and menus can stay in the 16:9 area or move their side elements to the screen edges.
+  area while the 3D view fills the screen; past 16:9 Uncharted 2's HUD and menus can stay in the
+  16:9 area or move their side elements to the screen edges (launcher **Display -> HUD**).
+- **HDR10 output** (in-game menu **Image -> HDR**, with HDR on in Windows): RenoDX-style scene
+  tone mapping (Peak brightness, Paper white, Game brightness, UI brightness and tone mapper)
+  with Rec.2020 PQ HDR metadata. Pre-rendered cutscene movies (SDR video) get RenoDX's video
+   AutoHDR automatically: BT.2446a inverse tone mapping with SDR video white at 500 nits, capped
+   at Peak brightness; SDR output, non-movie frames and HUD brightness are unchanged. Toggle
+   **Movie AutoHDR** (`hdr_movie_autohdr`) and **Movie brightness** (`hdr_movie_nits`) are in
+   the in-game Image tab and the launcher HDR page. HDR switches itself off automatically
+   when HDR10 is not available on the current display/system.
 - **Performance:** frame rate limit 30 / 40 / 45 / 50 / 55 / 60 / 75 / 90 / 100 / 120 (60 is the
   PS4's; above 60 is experimental, and faster than 120 breaks the games' movement, so it is not
   offered; with VSync a limit at or above the monitor's refresh rate follows the monitor); frames
@@ -86,6 +117,12 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
 - **Keyboard and mouse:** mouse look (sensitivity, invert Y), right mouse aim, left mouse fire, WASD,
   and every action remappable per game in the **Controls** tab (two bindings per action, keys or
   mouse buttons). Controllers (DualSense, DualShock 4, Xbox) work at the same time.
+- **Gyro aiming** (controllers with a gyro sensor; off by default, Controls tab): tilt the controller
+  to aim, only while aiming with a gun (holding the aim action, L2/LT by default or its binding in
+  Controls); the gyro adds to the right stick, which keeps working. Sensitivity (25-500%; 100% is
+  four times the controller's own turn, the old 400%), up/down speed (25-300%), invert Y, noise
+  threshold (0-30 deg/s) and smoothing (0-90%). Controllers without a gyro (most Xbox pads) are
+  unaffected; if SDL cannot enable the sensor, the log says so and the other controls keep working.
 - **Language** (Advanced tab): any of the 22 languages the games have text for; each game's main
   menu then offers it next to English (Square). Voices: the languages in your copy of the game.
 - **Unlock all chapters** (Advanced tab, off by default): every chapter and the Brutal difficulty
@@ -94,7 +131,7 @@ plan and test list: [analysis/PLAN.md](analysis/PLAN.md).
 - Log and save folders, desktop shortcut, shader cache reset, game folder selection, links to the
   author's [YouTube](https://www.youtube.com/@BilalReloaded/videos) and GitHub.
 
-**In game:** `Insert` or `LT + R3` opens the menu (display, anti-aliasing, draw distance, frame rate,
+**In game:** `Insert` or `LT + R3` opens the menu (display, upscaling/anti-aliasing, draw distance, frame rate,
 overlay, controls). Both shortcuts can be changed in its Controls tab (any key; any one or two
 controller buttons).
 
@@ -172,6 +209,10 @@ gow3_pc/build.sh                 # the runtime: gow3_pc/out/gow3-probe.exe
 tools/package_windows.sh         # dist/Uncharted-windows(.zip); needs a Windows Python 3.10+
                                  # with Pillow (PYTHON_HOME)
 ```
+
+Rebuilding replaces the program files in `dist/Uncharted-windows`; the player's saves, settings,
+logs, caches and vendor DLL state under `dist/Uncharted-windows/analysis/` are kept. The zip
+never contains them.
 
 To run from the source tree: `Start-Uncharted.cmd` (launcher), or
 `python tools/probe_uncharted.py --boot --seconds 0 --game <game folder>`.

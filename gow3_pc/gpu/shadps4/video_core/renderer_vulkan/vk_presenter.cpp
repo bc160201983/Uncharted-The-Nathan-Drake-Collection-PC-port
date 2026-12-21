@@ -724,8 +724,10 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // gow3: FSR 1, RCAS and its strength come from the in-game menu, every frame.
     const auto& graphics = Gow3Settings::Get();
     fsr_settings.enable = graphics.fsr1;
-    fsr_settings.use_rcas = graphics.rcas;
-    fsr_settings.rcas_attenuation = Gow3Graphics::RcasAttenuation(graphics.rcas_strength);
+    // DLSS 4.5's model already sharpens its output: RCAS is off/0 while it is selected.
+    fsr_settings.use_rcas = Gow3Settings::RcasActive();
+    fsr_settings.rcas_attenuation =
+        Gow3Graphics::RcasAttenuation(Gow3Settings::EffectiveRcasStrength());
     Gow3Settings::Get().image_width = int(image_size.width);
     Gow3Settings::Get().image_height = int(image_size.height);
     Gow3Settings::Get().window_width = int(frame->width);

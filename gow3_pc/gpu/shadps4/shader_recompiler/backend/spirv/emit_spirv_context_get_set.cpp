@@ -123,18 +123,20 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
             ctx.OpAccessChain(ctx.input_f32, ctx.frag_coord, ctx.ConstU32(comp)));
         if (comp >= 2) return value;
         // Guest shaders still address native-sized textures and constants. Convert the
-        // reduced framebuffer's pixel coordinates back to that logical coordinate space.
+        // reduced framebuffer's pixel coordinates back to that logical coordinate space
+        // with the fixed-point proxy/native ratio per axis (zero: native).
         const Id packed = ctx.OpLoad(ctx.U32[1], ctx.OpAccessChain(
             ctx.TypePointer(spv::StorageClass::PushConstant, ctx.U32[1]),
             ctx.push_data_block, ctx.ConstU32(PushData::SceneSizeIndex)));
-        const Id dimension = comp == 0
+        const Id ratio = comp == 0
             ? ctx.OpBitwiseAnd(ctx.U32[1], packed, ctx.ConstU32(65535u))
             : ctx.OpShiftRightLogical(ctx.U32[1], packed, ctx.ConstU32(16u));
-        const Id native = ctx.ConstU32(comp == 0 ? 1920u : 1080u);
-        const Id safe = ctx.OpSelect(ctx.U32[1],
-            ctx.OpIEqual(ctx.U1[1], dimension, ctx.u32_zero_value), native, dimension);
-        return ctx.OpFMul(ctx.F32[1], value, ctx.OpFDiv(ctx.F32[1],
-            ctx.OpConvertUToF(ctx.F32[1], native), ctx.OpConvertUToF(ctx.F32[1], safe)));
+        const Id native = ctx.OpSelect(
+            ctx.F32[1], ctx.OpIEqual(ctx.U1[1], ratio, ctx.u32_zero_value), value,
+            ctx.OpFMul(ctx.F32[1], value,
+                       ctx.OpFDiv(ctx.F32[1], ctx.Constant(ctx.F32[1], 65536.0f),
+                                  ctx.OpConvertUToF(ctx.F32[1], ratio))));
+        return native;
     }
     case IR::Attribute::TessellationEvaluationPointU:
         return ctx.OpLoad(ctx.F32[1],

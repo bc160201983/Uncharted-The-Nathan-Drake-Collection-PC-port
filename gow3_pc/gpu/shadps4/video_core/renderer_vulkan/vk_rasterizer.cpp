@@ -1488,6 +1488,11 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
             (depth.info.pixel_format == vk::Format::eD32SfloatS8Uint ||
              depth.info.pixel_format == vk::Format::eD32Sfloat)) {
             camera_motion->OnGBufferPass(db_desc.first);
+            // The Uncharted scene has no 5-target G-buffer: its scene starts at this pass,
+            // so the live preset's host scene proxies cover its draws and later passes too.
+            if (db_desc.first == camera_motion->Depth() && scene_targets->EligibleScene(depth)) {
+                scene_started = true;
+            }
         }
     }
     if (upscaler->Enabled() && cb_descs[0].first) {
@@ -7175,7 +7180,8 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         }
         std::printf("Scene pass: reduced %d %s\n", reduced, why.c_str());
     }
-    push_data.scene_size = reduced ? SceneResolution::Pack(scene_targets->Size()) : 0;
+    push_data.scene_size =
+        reduced ? SceneResolution::PackScale(scene_targets->Size(), scene_targets->Base()) : 0;
     if (Gow3Stats::enabled) {
         Gow3Stats::reduced_draws.fetch_add(reduced, std::memory_order_relaxed);
         Gow3Stats::scene_draws.fetch_add(scene_started, std::memory_order_relaxed);
@@ -7444,12 +7450,16 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     }
 
     if (reduced) {
-        // Half-resolution passes keep the scene's factor (proxy / native = scene / 1920).
+        // Half-resolution passes keep the scene's factor; the viewport/scissor and clip-space
+        // constants are relative to the guest's native scene size, which is the target
+        // resolution in the live path (not always 1920x1080).
         const auto size = scene_targets->Size();
         const auto proxy = pass_size.value_or(size);
+        const auto base = scene_targets->Base();
         state.width = proxy.width;
         state.height = proxy.height;
-        target_scale = {float(size.width) / 1920.0f, float(size.height) / 1080.0f};
+        target_scale = {float(size.width) / float(std::max(1u, base.width)),
+                        float(size.height) / float(std::max(1u, base.height))};
     }
     if (FrameCapture::Active()) {
         std::array<const VideoCore::ImageInfo*, AmdGpu::NUM_COLOR_BUFFERS> colors{};

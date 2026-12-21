@@ -27,20 +27,24 @@ How to play
 
 Notes
 - Upscaler DLLs: the package ships the port's DLSS bridge (gow3_dlss.dll) but not NVIDIA's
-  vendor DLLs. When DLSS/DLAA is selected, the launcher checks the installed nvngx_dlss.dll
-  (and nvngx_dlssg.dll for DLSS Frame Generation where the runtime supports it); if they are
-  missing or out of date it shows a single warning in the footer with an Update/Download
-  button. The automatic startup check runs only for the DLL role(s) the selected upscaler
-  needs and checks only those components. Advanced -> Upscaler DLLs has one Check for DLL
-  updates button and one short status line; a manual check covers every DLL this launcher can
-  load (NVIDIA DLSS and Frame Generation), never the inactive XeSS entry. The DLLs come from
-  NVIDIA's official DLSS SDK files on GitHub, are size/SHA-256 verified when published, and
-  are replaced atomically with rollback. No download or online check is required to open the
-  launcher; it falls back to the built-in catalog, and failures are reported. Close the game
-  while updating. AMD FSR (FSR 1, FSR 3.1 and FSR 4) is compiled into the runtime and needs
-  no AMD DLLs. This build does not use NVIDIA Streamline (sl.*). The manifest also carries
-  Intel's official XeSS SDK libxess.dll entry for the separate XeSS runtime PR; this build's
-  launcher does not offer XeSS, so it never checks, downloads or warns about libxess.dll.
+  vendor DLLs. When DLSS/DLAA or DLSS Frame Generation is selected, the launcher checks the
+  installed nvngx_dlss.dll and nvngx_dlssg.dll; if they are missing or out of date it shows a
+  single warning in the footer with an Update/Download button. The automatic startup check
+  only checks the DLL role(s) the selected setting needs: NVIDIA DLSS/Frame Generation when
+  DLSS or DLSS Frame Generation is selected, Intel XeSS when XeSS is selected, and nothing
+  for Off/FSR selections. Advanced -> Upscaler DLLs has one Check for DLL updates button and
+  one short status line; a manual check covers every DLL this build can load (NVIDIA DLSS/
+  Frame Generation and Intel XeSS). The DLLs come from NVIDIA's official DLSS SDK files on
+  GitHub, are size/SHA-256 verified when published, and are replaced atomically with rollback.
+  No download or online check is required to open the launcher; it falls back to the
+  built-in catalog, and failures are reported. Close the game while updating.
+  AMD FSR (FSR 1, FSR 3.1, FSR 4 and FSR 4.1.1) is compiled into the runtime and needs no AMD
+  DLLs. Intel XeSS Super Resolution is loaded from libxess.dll (official Intel XeSS SDK 2.x/3.x):
+  the launcher downloads/updates the default libxess.dll from Intel's official release and shows
+  a missing/outdated warning when XeSS is selected. Other installed XeSS SDK versions stored as
+  libxess-<version>.dll can be selected in the XeSS version picker (applied on the next restart);
+  tools/fetch_aa_files.sh xess installs them. This build does not use NVIDIA Streamline (sl.*).
+  The footer warning or Advanced -> Upscaler DLLs shows the check status.
 - The first start of each game prepares files and compiles shaders: expect a slow first load
   and some stutter until the shader cache has filled.
 - Settings are kept per game. Saves and logs are kept in analysis\ next to the launcher.
@@ -75,15 +79,92 @@ Known issues
   -> Uncharted.exe -> Vulkan/OpenGL present method: Prefer native, or use OBS Window Capture.
 - Uncharted 1 renders at most 2880x1620 and upscales to 4K (turn on FSR 1).
 - Frame rates above 120 are not offered: the games' movement breaks.
+- Frame Generation is experimental and off by default: it generates in-between frames from
+  the final HDR/SDR picture, depth and camera motion, so the HUD and menus can shimmer in
+  generated frames. The launcher and in-game Image tab choose Off, NVIDIA DLSS, AMD FSR 3
+  and a separate multiplier (2x-8x; clamped to what the selected provider supports).
+  * NVIDIA DLSS Frame Generation needs an RTX 40/50 GPU and NVIDIA DLSS selected as
+    Upscaling; 2x is available on RTX 40/50 and higher multipliers need an RTX 50-series GPU
+    (Multi Frame Generation) as supported by the driver.
+  * AMD FSR 3 Frame Generation is the built-in native Vulkan optical-flow/frame-interpolation
+    path (2x only: one generated frame per rendered frame). It works with FSR 3.1, FSR 4,
+    TAA or DLSS selected as the upscaler/anti-aliasing (not Off) on Vulkan GPUs supporting
+    compute derivative groups and formatless storage-image writes. SDR and HDR10 output
+    are supported.
+  The port enables NVIDIA Reflex low latency (VK_NV_low_latency2) when the driver offers it,
+  paces generated frames between rendered frames, and leaves VSync available while Frame
+  Generation is on (VSync can be chosen on or off). While a Frame Generation provider is
+  selected, NVIDIA Reflex is forced on and its control is locked; turn Frame Generation off
+  to toggle Reflex. Reflex low latency can also be enabled or disabled on its own in the
+  launcher and in-game Image tab for regular non-Frame-Generation play.
+- Latency: one row in the launcher and in-game Image tab shows the GPU vendor's API only:
+  NVIDIA cards offer NVIDIA Reflex (VK_NV_low_latency2), AMD cards offer AMD Anti-Lag
+  (VK_AMD_anti_lag, off by default, when the driver exposes the extension and its antiLag
+  feature). Frame Generation forces Reflex on automatically when available.
+- Upscaling: the launcher and in-game Image tab have one Upscaling picker (Off, FSR 1,
+  FSR 3.1, FSR 4, FSR 4.1.1, DLSS, XeSS), with the Quality preset directly below it.
+  The launcher writes its Quality preset to the runtime `preset` setting; for SDR and HDR
+  temporal upscalers the in-game Image tab changes the scene render resolution live at frame
+  boundaries and the GUI stays synced with the launcher. In HDR the live scene proxies also
+  drive the HDR10 tone/scene shadows, upscale and float HUD chain. FSR 1's preset applies at
+  launch; Off/FSR 1/TAA under HDR keep the fixed composite path.
+  A separate Anti-aliasing picker (Off/TAA) is enabled only with Off/FSR 1. Temporal
+  upscalers include their own anti-aliasing (DLSS at Native AA quality is DLAA) and force
+  TAA and game-native AA off. AA sharpening and RCAS are off/0 while DLSS 4.5 (DLSS SDK
+  310.x) is selected. Intel XeSS Super Resolution uses the optional official libxess.dll
+  (XeSS SDK 2.x/3.x). XeSS stays in the launcher and in-game picker before the runtime is
+  installed; without libxess.dll (or the selected libxess-<version>.dll) the log reports why
+  and the game falls back to FSR 3.1 at start.
+  FSR 1 for movies (launcher Display and in-game Image tab, off by default; gow3.ini
+  movie_fsr1=1 or GOW3_MOVIE_FSR1=1) runs a GPU FSR 1 pass on movie frames independently of
+  the game's Upscaling picker. A movie frame already at window size is first reduced on the GPU
+  to an effective source matching the native decoded movie picture (e.g. 2560x1600 -> 1920x1200
+  with the fitted 1080p picture and bars kept), then EASU-upscaled to the window; a 4K
+  presentation reduces to 1920x1080 first. Movie-only RCAS (Movie sharpening, on by default at
+  75%, gow3.ini movie_rcas / movie_rcas_strength or GOW3_MOVIE_RCAS / GOW3_MOVIE_RCAS_STRENGTH)
+  is separate from gameplay/final-image Sharpening and not disabled by DLSS 4.5. If the
+  presented movie image is already smaller than the window, it is upscaled directly; the pass
+  runs before HDR Movie AutoHDR, does nothing when off, and Frame Generation never generates
+  movie frames. Embedded subtitles/UI in the movie frame are resampled with it. FSR 1 is an
+  edge-directed upscale/sharpen and cannot restore detail lost to a low-bitrate source.
+  The XeSS version picker selects installed libxess-<version>.dll copies (each official SDK
+  version carries its own model); Default uses libxess.dll, kept current by the launcher.
+  GOW3_XESS=0 disables XeSS; GOW3_XESS_DLL=<file> overrides the selected runtime for a run.
+- HDR10 output uses the RenoDX-style scene tone mapping (Peak brightness, Paper white,
+  Game brightness and UI brightness; 203 nits is the BT.2408 HDR reference/paper white)
+  with a selectable Tone mapper (RenoDX RenoDRT, ACES or Vanilla), and sends Rec.2020
+  PQ HDR10 metadata to the display when VK_EXT_hdr_metadata is available. HDR can be
+  toggled on and off live in the in-game Image tab (no restart): the SDR/HDR10 swapchain,
+  HDR metadata, scene HDR chain and HUD switch at frame boundaries. It needs HDR turned
+  on in Windows display settings and an HDR10 display; the display state is re-checked
+  while the game runs and HDR10 falls back to SDR when it is not offered or refused.
+  HDR also switches itself off (and saves that setting) when HDR10 is unavailable, rather
+  than staying enabled; it does not turn itself back on automatically.
+  Pre-rendered cutscene movies (SDR video) get RenoDX's video AutoHDR automatically while
+  HDR10 output is on: BT.2446a inverse tone mapping in the final HDR10 encode with SDR
+  video white at 500 nits, capped at Peak brightness; black stays black, and SDR output,
+  non-movie frames, HUD brightness and the port's own overlay are unchanged. It applies
+  while the movie decoder has produced a frame in the last 300 ms (a paused/held frame
+  without decoding returns to the SDR mapping). **Movie AutoHDR** (`hdr_movie_autohdr`,
+  default on) and **Movie brightness** (`hdr_movie_nits`, 100-4000, default 500; env
+  `GOW3_HDR_MOVIE_AUTOHDR`, `GOW3_HDR_MOVIE_NITS`) are on the launcher HDR page and in the
+  in-game Image tab.
+- 16:10 displays: the games' 16:9 UI, HUD and title/menu screens are fitted to a centred
+  16:9 area instead of being stretched vertically, while the 3D rendering fills 16:10
+   and shows more above and below.
 
 Credits
 - Port, launcher and game fixes: BilalReloaded.
-- DLAA uses NVIDIA DLSS technology (DLSS SDK 310.9.16). NVIDIA, RTX and DLSS are trademarks
-  of NVIDIA Corporation. nvngx_dlss.dll and nvngx_dlssg.dll are downloaded by the launcher
-  from NVIDIA's official DLSS SDK release, not bundled here; NVIDIA's license for them:
-  licenses\nvidia-dlss\LICENSE.txt.
-- AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4) by AMD; the FSR 4 model as built by
-  Q2RTX from AMD's MIT-licensed source.
+- DLAA and DLSS Frame Generation use NVIDIA DLSS technology (DLSS SDK 310.9.16). NVIDIA, RTX
+  and DLSS are trademarks of NVIDIA Corporation. nvngx_dlss.dll and nvngx_dlssg.dll are
+  downloaded by the launcher from NVIDIA's official DLSS SDK release, not bundled here;
+  NVIDIA's license for them: licenses\nvidia-dlss\LICENSE.txt.
+- AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4, FSR 3 Frame Generation) by AMD;
+  the FSR 3 Frame Generation and FSR 4 providers use the MIT-licensed ffx-vulkan portable
+  module by Q2RTX/FSR-Vulkan, built from AMD's MIT-licensed source.
+- Intel XeSS Super Resolution uses Intel's optional libxess.dll from the XeSS SDK (headers
+  from SDK 3.0.2, MIT; see gow3_pc/gpu/third_party/xess/LICENSE.txt). Intel, Intel Arc and
+  XeSS are trademarks of Intel Corporation. The port bundles no Intel runtime DLL.
 - Uncharted's camera motion for anti-aliasing: after SuperMedo's Uncharted port.
 - Runtime from the gow3_pc project and the shadPS4 video core.
 

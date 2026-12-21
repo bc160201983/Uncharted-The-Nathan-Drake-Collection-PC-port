@@ -166,16 +166,26 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
     : instance{instance_}, scheduler{scheduler_}, texture_cache{texture_cache_},
       runtime{runtime_}, camera_motion{camera_motion_}, scene_targets{scene_targets_} {
     // Reject unsupported shaders before allocating resources or recording a frame.
-    Gow3Settings::ConfigureUpscalerSupport(
-        instance.IsFsr4Int8Supported() && Fsr4Upscaler::AssetsPresent(),
-        instance.IsFsr411Supported());
+    const bool fsr4_gpu = instance.IsFsr4Int8Supported();
+    const bool fsr4_assets = Fsr4Upscaler::AssetsPresent();
+    const bool fsr411_gpu = instance.IsFsr411Supported();
+    const bool fsr411_assets = Fsr4Upscaler::Fsr411AssetsPresent();
+    const char* fsr4_reason = !fsr4_gpu
+        ? "the GPU lacks INT8 dot-product support"
+        : !fsr4_assets ? "model files not installed (run tools/fetch_aa_files.sh fsr4)" : nullptr;
+    const char* fsr411_reason = !fsr411_gpu
+        ? "needs INT8 dot products and VK_VALVE_shader_mixed_float_dot_product"
+        : !fsr411_assets ? "captured asset sets not installed (tools/fsr4cap)" : nullptr;
+    Gow3Settings::ConfigureUpscalerSupport(fsr4_gpu && fsr4_assets, fsr411_gpu && fsr411_assets,
+                                           fsr4_reason, fsr411_reason);
     fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
     {
         const Dlss* dlss = Dlss::Get();
         static std::string problem;
         problem = !dlss ? "not installed (DLSS files missing)"
                         : dlss->Problem();
-        Gow3Settings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str());
+        Gow3Settings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str(),
+                                           dlss && dlss->IsDlss45());
     }
     // Available unless GOW3_UPSCALER=none; on/off and the parameters are the menu's settings.
     const char* env = std::getenv("GOW3_UPSCALER");
@@ -330,25 +340,31 @@ bool TemporalUpscaler::OnFrameStart() {
         }
     }
     const auto& settings = Gow3Settings::Get();
-    // The guest's startup resolution patch remains in effect until restart. Keep the FSR
-    // model at the applied preset while the menu saves the requested one for run.sh.
-    // Velocity mode (Uncharted) runs at the game's own (patched) size: anti-aliasing (Native AA)
-    // only, as in the reference port; below the output size the preset (FSR 4's model) follows
-    // the scale: 1.5 Quality, 1.7 Balanced, 2 Performance, more Ultra Performance.
-    // By the height: ultrawide widths are rounded to steps of 8.
+    // The explicit GOW3_RENDER_RES compatibility path keeps the guest's startup resolution
+    // patch until restart: in its composite frames the preset follows the fixed render/target
+    // ratio (1.5 Quality, 1.7 Balanced, 2 Performance, 3 Ultra Performance); its equal-size
+    // velocity frames stay Native AA as in the reference port. Without GOW3_RENDER_RES the
+    // scene proxies follow the live RenderPreset() at frame boundaries for every game.
     const float scale = float(target_height) / float(std::max(1u, render_height));
     const int preset = composite_frames ? (scale <= 1.01f ? 0 : scale <= 1.51f ? 1 : scale <= 1.71f ? 2
                                                           : scale <= 2.01f ? 3 : 4)
-                       : camera_motion.VelocityMode() ? 0 : Gow3Settings::RenderPreset();
+                       : scaled_session ? (camera_motion.VelocityMode() ? 0
+                                                                        : Gow3Settings::RenderPreset())
+                                        : Gow3Settings::RenderPreset();
     if (applied_preset != preset || settings.upscaler == Gow3Settings::UpscalerOff) failed = false;
     const bool active = Active();
     const bool jitter_on = active && settings.jitter && !Gow3Toggle::Disabled(1u << 25);
     const int upscaler = settings.upscaler.load();
-    // Velocity mode keeps the native output (Scaled() false); the game's patched render size
-    // (1440p, ultrawide) reaches the native path through the images' own sizes.
+    // Velocity mode keeps the native guest/display targets; the game's patched resolution
+    // (1080p, 1440p, 16:10, ultrawide) reaches the live scene-proxy path through the images'
+    // own sizes.
     const int output =
         camera_motion.VelocityMode() ? Gow3Settings::OutputDefault : settings.output_res.load();
-    const bool output_changed = !scaled_session && applied_output != output;
+    // Uncharted's guest resolution is fixed at launch: the output target comes from
+    // GOW3_OUTPUT_RES (the guest's native size in the live scene-proxy path), not from the
+    // menu's output_res setting.
+    const bool output_changed = !scaled_session && !camera_motion.VelocityMode() &&
+                                applied_output != output;
     if (output_changed) {
         target_width = Gow3Settings::OutputWidths[output];
         target_height = Gow3Settings::OutputHeights[output];
@@ -365,11 +381,15 @@ bool TemporalUpscaler::OnFrameStart() {
         if (Gow3Settings::IsFsr4(upscaler)) Gow3Settings::Get().fsr4_problem = nullptr;
     }
     if (applied_upscaler != upscaler) fsr4_failed = false; // retry after a menu change
-    // Dynamic scene resolution scaling (live preset switching) works on all GPUs.
-    // On GPUs without D32S8 blit support, UI depth is cleared instead of copied from scene.
+    // Dynamic scene resolution scaling (live preset switching) works on all GPUs and for
+    // native guest resolutions/aspects: the guest renders at the output size and the host
+    // scene targets are reduced by the live preset.
     if (!scaled_session) {
+        base_width = target_width;
+        base_height = target_height;
         scene_targets.SetSize(SceneResolution::ForPreset(active ? preset : 0,
-                                                        {target_width, target_height}));
+                                                        {base_width, base_height}),
+                              {base_width, base_height});
         render_width = scene_targets.Size().width;
         render_height = scene_targets.Size().height;
     }
@@ -411,8 +431,7 @@ bool TemporalUpscaler::OnFrameStart() {
     }
     // CameraMotion::OnDisplayPass has already cleared Depth(). Use the context's render
     // size, which survives the frame boundary (Performance 960 -> 1920 needs 32 phases).
-    const u32 phases = Scaled() ? Motion::JitterPhases(render_width, target_width)
-        : Motion::JitterPhases(scene_targets.Size().width, 1920);
+    const u32 phases = Motion::JitterPhases(render_width, target_width);
     jitter_index = jitter_index % phases + 1;
     jitter = {Halton(jitter_index, 2) - 0.5f, Halton(jitter_index, 3) - 0.5f};
     return changed;
@@ -770,8 +789,8 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
                          sizeof(params), &params);
     cmdbuf.dispatch((out_width + 7) / 8, (out_height + 7) / 8, 1);
     const auto& settings = Gow3Settings::Get();
-    const float strength = std::clamp(settings.sharpness.load(), 0.0f, 2.0f);
-    if (settings.sharpen && strength > 0.0f && !(params.pad & 0xffu)) {
+    const float strength = std::clamp(Gow3Settings::EffectiveSharpness(), 0.0f, 2.0f);
+    if (Gow3Settings::SharpenActive() && strength > 0.0f && !(params.pad & 0xffu)) {
         const vk::MemoryBarrier2 resolved{
             .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
             .srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
@@ -799,8 +818,8 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
 void TemporalUpscaler::ExtraSharpen(vk::CommandBuffer cmdbuf, vk::Image target, bool ldr, u32 w,
                                     u32 h) {
     const auto& settings = Gow3Settings::Get();
-    const float extra = std::clamp(settings.sharpness.load(), 0.0f, 2.0f) - 1.0f;
-    if (!settings.sharpen || extra <= 0.0f) {
+    const float extra = std::clamp(Gow3Settings::EffectiveSharpness(), 0.0f, 2.0f) - 1.0f;
+    if (!Gow3Settings::SharpenActive() || extra <= 0.0f) {
         return;
     }
     const auto device = instance.GetDevice();
@@ -1211,8 +1230,8 @@ void TemporalUpscaler::Run() {
         info.viewSpaceToMeters = 1.0f;
         // RCAS strength 0..1 (menu, GOW3_FSR_SHARPNESS); jitter at 1:1 softens the image slightly.
         // AMD's RCAS ends at 1; ExtraSharpen adds the rest of the menu's 0..2.
-        info.sharpness = std::min(Gow3Settings::Get().sharpness.load(), 1.0f);
-        info.enableSharpening = Gow3Settings::Get().sharpen ? VK_TRUE : VK_FALSE;
+        info.sharpness = std::min(Gow3Settings::EffectiveSharpness(), 1.0f);
+        info.enableSharpening = Gow3Settings::SharpenActive() ? VK_TRUE : VK_FALSE;
         info.reset = reset ? VK_TRUE : VK_FALSE;
         info.frameId = frame_id++;
     
@@ -1366,12 +1385,12 @@ std::array<u32, 2> TemporalUpscaler::SceneSize(u32 w, u32 h) const {
 float TemporalUpscaler::SceneMipBias() const {
     if (!Active() || Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa) return 0.0f;
     const float render = float(Gow3Settings::Get().active_render_width.load());
-    const float output = float(Scaled() ? target_width : 1920u);
+    const float output = float(target_width);
     return render > 0.0f && render < output ? std::log2(render / output) : 0.0f;
 }
 
 bool TemporalUpscaler::Scaled() const {
-    return scaled_session || target_width != 1920 || target_height != 1080;
+    return scaled_session;
 }
 
 std::array<u32, 2> TemporalUpscaler::OutputSize() const {
@@ -1932,8 +1951,8 @@ void TemporalUpscaler::RunScaled() {
     info.cameraFar = 3000.0f;
     info.cameraVerticalFovRadians = camera_motion.VerticalFov();
     info.viewSpaceToMeters = 1.0f;
-    info.sharpness = std::min(settings.sharpness.load(), 1.0f);
-    info.enableSharpening = settings.sharpen ? VK_TRUE : VK_FALSE;
+    info.sharpness = std::min(Gow3Settings::EffectiveSharpness(), 1.0f);
+    info.enableSharpening = Gow3Settings::SharpenActive() ? VK_TRUE : VK_FALSE;
     info.reset = reset ? VK_TRUE : VK_FALSE;
     info.frameId = frame_id++;
 
@@ -2778,10 +2797,11 @@ bool TemporalUpscaler::DisplayOverride(VAddr address, Display& display) {
 namespace Vulkan {
 
 bool TemporalUpscaler::UseFsr4() const {
-    const int selected = Gow3Settings::Get().upscaler;
+    const auto& settings = Gow3Settings::Get();
+    const int selected = settings.upscaler;
     const bool supported = selected == Gow3Settings::UpscalerFsr411
-                               ? instance.IsFsr411Supported()
-                               : instance.IsFsr4Int8Supported();
+                               ? settings.fsr411_supported.load()
+                               : settings.fsr4_supported.load();
     return Gow3Settings::IsFsr4(selected) && supported && !fsr4_failed;
 }
 
@@ -2806,8 +2826,8 @@ bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image 
         .near_plane = camera_motion.Near(),
         .far_plane = 3000.0f,
         .vertical_fov = camera_motion.VerticalFov(),
-        .sharpness = std::min(settings.sharpness.load(), 1.0f),
-        .sharpen = settings.sharpen,
+        .sharpness = std::min(Gow3Settings::EffectiveSharpness(), 1.0f),
+        .sharpen = Gow3Settings::SharpenActive(),
         .reset = reset,
         .auto_exposure = settings.fsr4_auto_exposure,
     });
@@ -2867,7 +2887,7 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
             .jitter_y = sign * jitter[1],
             .reset = reset,
             .frame_ms = frame_ms,
-            .sharpness = settings.sharpen ? std::min(settings.sharpness.load(), 1.0f) : 0.0f,
+            .sharpness = std::min(Gow3Settings::EffectiveSharpness(), 1.0f),
         });
     }
     if (!ok) {

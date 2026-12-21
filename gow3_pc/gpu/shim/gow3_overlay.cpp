@@ -367,15 +367,130 @@ void SliderRow(const char* label, std::atomic<int>& value, int lo, int hi, const
     ImGui::PopID();
 }
 
-const char* UpscalerLabel(int upscaler) {
+std::string UpscalerLabel(const Gow3Settings::Values& s) {
+    const int upscaler = s.upscaler.load();
+    std::string label;
     switch (upscaler) {
     case Gow3Settings::UpscalerFsr3: return "FSR 3.1";
     case Gow3Settings::UpscalerFsr4: return "FSR 4";
     case Gow3Settings::UpscalerFsr411: return "FSR 4.1.1";
-    case Gow3Settings::UpscalerTaa: return "TAA";
+    case Gow3Settings::UpscalerTaa: label = "TAA"; break;
     case Gow3Settings::UpscalerDlss: return "DLSS";
-    default: return "";
+    default: break;
     }
+    if (s.fsr1.load() && !Gow3Settings::IsTemporalUpscaler(upscaler)) {
+        label = label.empty() ? "FSR 1" : label + " + FSR 1";
+    }
+    return label;
+}
+
+// The unified Upscaling picker: Off, FSR 1 and the temporal upscalers. TAA lives in the
+// separate Anti-aliasing picker below.
+void UpscalingPickerRow(const char* help) {
+    auto& s = Gow3Settings::Get();
+    const char* labels[8];
+    int values[8];
+    int count = 0;
+    const auto add = [&](const char* text, int upscaler, bool fsr1) {
+        labels[count] = text;
+        values[count++] = (upscaler << 1) | (fsr1 ? 1 : 0);
+    };
+    add("Off", Gow3Settings::UpscalerOff, false);
+    add("FSR 1", Gow3Settings::UpscalerOff, true);
+    add("FSR 3.1", Gow3Settings::UpscalerFsr3, false);
+    if (s.fsr4_supported) add("FSR 4", Gow3Settings::UpscalerFsr4, false);
+    if (s.fsr411_supported) add("FSR 4.1.1", Gow3Settings::UpscalerFsr411, false);
+    if (s.dlss_supported) add("DLSS", Gow3Settings::UpscalerDlss, false);
+    const int current_upscaler = s.upscaler.load();
+    const int shown_upscaler =
+        current_upscaler == Gow3Settings::UpscalerTaa ? Gow3Settings::UpscalerOff : current_upscaler;
+    const int current = (shown_upscaler << 1) | (s.fsr1.load() ? 1 : 0);
+    int selected = 0;
+    for (int i = 0; i < count; ++i) {
+        if (values[i] == current) selected = i;
+    }
+    Row("Upscaling");
+    if (ImGui::Combo("##value", &selected, labels, count)) {
+        const int chosen = values[selected];
+        const int upscaler = chosen >> 1;
+        const bool fsr1 = (chosen & 1) != 0;
+        if (upscaler != Gow3Settings::UpscalerOff) {
+            // Temporal upscalers include TAA/AA: force TAA and FSR 1 off.
+            Gow3Settings::ApplyUpscaling(false, upscaler);
+        } else {
+            const bool keep_taa = s.upscaler.load() == Gow3Settings::UpscalerTaa;
+            Gow3Settings::ApplyUpscaling(fsr1, keep_taa ? Gow3Settings::UpscalerTaa
+                                                        : Gow3Settings::UpscalerOff);
+            if (fsr1 && s.preset.load() == Gow3Settings::NativeAA) {
+                // FSR 1 has no Native AA quality preset.
+                Store(s.preset, int(Gow3Settings::Quality), true);
+            }
+        }
+        dirty = true;
+    }
+    Help(help);
+    ImGui::PopID();
+}
+
+// Directly below Upscaling: Native AA/DLAA and the live scene quality presets.
+void QualityPresetRow() {
+    auto& s = Gow3Settings::Get();
+    const int upscaler = s.upscaler.load();
+    const bool temporal = Gow3Settings::IsTemporalUpscaler(upscaler);
+    const bool fsr1 = s.fsr1.load();
+    if (!temporal && !fsr1) {
+        return;
+    }
+    const bool fsr1_only = fsr1 && !temporal;
+    const char* labels[5];
+    int values[5];
+    int count = 0;
+    if (!fsr1_only) {
+        labels[count] = upscaler == Gow3Settings::UpscalerDlss ? "Native AA / DLAA" : "Native AA";
+        values[count++] = Gow3Settings::NativeAA;
+    }
+    labels[count] = "Quality";
+    values[count++] = Gow3Settings::Quality;
+    labels[count] = "Balanced";
+    values[count++] = Gow3Settings::Balanced;
+    labels[count] = "Performance";
+    values[count++] = Gow3Settings::Performance;
+    labels[count] = "Ultra Performance";
+    values[count++] = Gow3Settings::UltraPerformance;
+    int current = 0;
+    for (int i = 0; i < count; ++i) {
+        if (values[i] == s.preset.load()) current = i;
+    }
+    Row("Quality preset");
+    if (ImGui::Combo("##value", &current, labels, count)) {
+        Store(s.preset, values[current], true);
+    }
+    Help(fsr1_only ? "FSR 1 quality preset: Quality 1/1.5, Balanced 1/1.7, Performance 1/2, "
+                     "Ultra Performance 1/3 of the width and height. Applied on next launch."
+                   : "Applied live: Native AA draws the scene at the output resolution. "
+                     "Quality 1/1.5, Balanced 1/1.7, Performance 1/2, Ultra Performance 1/3 "
+                     "of the width and height; the upscaler restores the output size.");
+    ImGui::PopID();
+}
+
+// Separate Anti-aliasing picker (Off/TAA); disabled and forced Off with temporal upscalers.
+void AntiAliasingPickerRow() {
+    auto& s = Gow3Settings::Get();
+    const bool locked = Gow3Settings::IsTemporalUpscaler(s.upscaler.load());
+    static const char* const labels[] = {"Off", "TAA"};
+    int current = s.upscaler.load() == Gow3Settings::UpscalerTaa ? 1 : 0;
+    Row("Anti-aliasing");
+    ImGui::BeginDisabled(locked);
+    if (ImGui::Combo("##value", &current, labels, 2)) {
+        Gow3Settings::ApplyUpscaling(s.fsr1.load(), current == 1 ? Gow3Settings::UpscalerTaa
+                                                               : Gow3Settings::UpscalerOff);
+        dirty = true;
+    }
+    ImGui::EndDisabled();
+    Help(locked ? "Controlled by the selected temporal upscaler (it includes TAA/anti-aliasing)."
+                : "Off or TAA. TAA works with Off and FSR 1; temporal upscalers include their own "
+                  "anti-aliasing.");
+    ImGui::PopID();
 }
 
 const Vulkan::Instance* overlay_instance = nullptr; // for the overlay's measurements
@@ -391,7 +506,7 @@ std::string OverlayText() {
     P::Sample sample = P::Latest();
     sample.fps = frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f;
     sample.frame_ms = frame_ms_avg;
-    sample.upscaler = UpscalerLabel(s.upscaler);
+    sample.upscaler = UpscalerLabel(s);
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
@@ -423,74 +538,73 @@ void ImageTab() {
     const int iw = s.image_width, ih = s.image_height, ww = s.window_width, wh = s.window_height;
     const bool upscaling = iw < ww && ih < wh;
     const bool downscaling = iw > ww || ih > wh;
-    const bool rcas_blocked = s.rcas && !s.rcas_applied;
+    const int upscaler = s.upscaler.load();
+    const bool dlss45 = Gow3Settings::Dlss45Active();
     if (s.temporal_aa_available) {
-        // Temporal anti-aliasing at the game's render size (Native AA; the launcher's Render
-        // resolution sets the size). Applied on the next frame.
-        ImGui::SeparatorText("Anti-aliasing");
-        if (BeginRows("##aa")) {
-            const char* labels[5];
-            int values[5];
-            int count = 0;
-            labels[count] = "Off (the game's own)";
-            values[count++] = Gow3Settings::UpscalerOff;
-            labels[count] = "TAA";
-            values[count++] = Gow3Settings::UpscalerTaa;
-            labels[count] = "AMD FSR 3.1 Native AA";
-            values[count++] = Gow3Settings::UpscalerFsr3;
-            if (s.fsr4_supported) {
-                labels[count] = "AMD FSR 4 Native AA";
-                values[count++] = Gow3Settings::UpscalerFsr4;
+        ImGui::SeparatorText("Upscaling");
+        if (BeginRows("##upscaling")) {
+            UpscalingPickerRow("Off, FSR 1 or a temporal upscaler (FSR 3.1, FSR 4, FSR 4.1.1, "
+                               "DLSS). Temporal upscalers include TAA/anti-aliasing and draw the "
+                               "scene below the output size by the live Quality preset.");
+            QualityPresetRow();
+            AntiAliasingPickerRow();
+            if (const char* problem = s.fsr4_problem.load()) {
+                InfoRow("FSR", problem);
             }
-            if (s.dlss_supported) {
-                labels[count] = "NVIDIA DLAA";
-                values[count++] = Gow3Settings::UpscalerDlss;
-            }
-            ChoiceRow("Anti-aliasing", s.upscaler, labels, values, count,
-                      "Smooths jagged and flickering edges using earlier frames. TAA is the lightest; FSR "
-                      "and DLAA keep more detail. Costs a little GPU time.");
-            if (!s.dlss_supported) {
-                const char* problem = s.dlss_problem.load();
-                InfoRow("NVIDIA DLAA", problem ? problem : "needs an NVIDIA RTX graphics card");
-            } else {
-                // NVIDIA's DLSS license asks for its attribution where DLSS is offered.
-                InfoRow("NVIDIA DLAA", "uses NVIDIA DLSS");
-                Help("NVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation.");
-            }
-            const int upscaler = s.upscaler;
-            const bool sharpens = upscaler == Gow3Settings::UpscalerFsr3 ||
-                                  Gow3Settings::IsFsr4(upscaler) ||
-                                  upscaler == Gow3Settings::UpscalerDlss;
-            ImGui::BeginDisabled(!sharpens);
-            CheckRow("Anti-aliasing sharpening", s.sharpen,
-                     "Sharpens the anti-aliased image (FSR and DLAA; TAA has none).");
-            ImGui::BeginDisabled(!s.sharpen);
-            Row("Anti-aliasing sharpness");
-            int sharpness = int(std::lround(s.sharpness.load() * 100.0f));
-            const bool moved =
-                ImGui::SliderInt("##value", &sharpness, 0, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp);
-            Store(s.sharpness, std::clamp(sharpness, 0, 200) / 100.0f, moved);
-            Help("How strong the sharpening is (30% by default).");
-            ImGui::PopID();
-            ImGui::EndDisabled();
-            ImGui::EndDisabled();
             ImGui::EndTable();
         }
     }
-    ImGui::SeparatorText("Scaling and sharpening");
-    if (BeginRows("##scaling")) {
-        CheckRow("Upscale with FSR 1", s.fsr1,
-                 "Upscales the game's image: before the HUD with the launcher's Upscaling (FSR 1), else a "
-                 "smaller image to the window.");
-        ImGui::BeginDisabled(rcas_blocked);
-        CheckRow("Sharpening (RCAS)", s.rcas,
-                 rcas_blocked && downscaling ? "No effect: the game's image is larger than the window."
-                 : rcas_blocked              ? "Needs FSR 1: the game's image is smaller than the window."
-                                             : "Sharpens the final image.");
+    ImGui::SeparatorText("Sharpening");
+    if (BeginRows("##sharpening")) {
+        const bool aa_sharpens = upscaler == Gow3Settings::UpscalerFsr3 ||
+                                 Gow3Settings::IsFsr4(upscaler) ||
+                                 upscaler == Gow3Settings::UpscalerDlss;
+        Row("Anti-aliasing sharpening");
+        bool aa_sharpen = Gow3Settings::SharpenActive();
+        ImGui::BeginDisabled(!aa_sharpens || dlss45);
+        if (ImGui::Checkbox("##value", &aa_sharpen)) {
+            Store(s.sharpen, aa_sharpen, true);
+        }
         ImGui::EndDisabled();
-        ImGui::BeginDisabled(!s.rcas || rcas_blocked);
-        SliderRow("Sharpening strength", s.rcas_strength, 0, 100, "%d%%", "How strong the sharpening is.");
+        Help(dlss45 ? "Off for DLSS 4.5: sharpness is fixed at 0%."
+                    : aa_sharpens ? "Sharpens the anti-aliased image (FSR and DLSS; TAA has none)."
+                                  : "Available with FSR 3.1/4/4.1.1 and DLSS.");
+        ImGui::PopID();
+        Row("Anti-aliasing sharpness");
+        int sharpness = int(std::lround(Gow3Settings::EffectiveSharpness() * 100.0f));
+        ImGui::BeginDisabled(!aa_sharpens || dlss45 || !Gow3Settings::SharpenActive());
+        if (ImGui::SliderInt("##value", &sharpness, 0, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
+            Store(s.sharpness, std::clamp(sharpness, 0, 200) / 100.0f, true);
+        }
         ImGui::EndDisabled();
+        Help(dlss45 ? "DLSS 4.5: sharpness is 0%."
+                    : "How strong the sharpening is (30% by default).");
+        ImGui::PopID();
+        const bool rcas_active = Gow3Settings::RcasActive();
+        const bool rcas_blocked = rcas_active && !s.rcas_applied;
+        Row("Sharpening (RCAS)");
+        bool rcas = rcas_active;
+        ImGui::BeginDisabled(dlss45 || rcas_blocked);
+        if (ImGui::Checkbox("##value", &rcas)) {
+            Store(s.rcas, rcas, true);
+        }
+        ImGui::EndDisabled();
+        Help(dlss45 ? "Not applied with DLSS 4.5 (off / 0%)."
+                    : rcas_blocked && downscaling
+                          ? "No effect: the game's image is larger than the window."
+                      : rcas_blocked ? "Needs FSR 1: the game's image is smaller than the window."
+                                     : "Sharpens the final image.");
+        ImGui::PopID();
+        Row("Sharpening strength");
+        int rcas_strength = Gow3Settings::EffectiveRcasStrength();
+        ImGui::BeginDisabled(dlss45 || !rcas_active || rcas_blocked);
+        if (ImGui::SliderInt("##value", &rcas_strength, 0, 100, "%d%%",
+                             ImGuiSliderFlags_AlwaysClamp)) {
+            Store(s.rcas_strength, std::clamp(rcas_strength, 0, 100), true);
+        }
+        ImGui::EndDisabled();
+        Help(dlss45 ? "Off (0%) for DLSS 4.5." : "How strong the sharpening is.");
+        ImGui::PopID();
         ImGui::EndTable();
     }
     ImGui::SeparatorText("Draw distance (experimental)");

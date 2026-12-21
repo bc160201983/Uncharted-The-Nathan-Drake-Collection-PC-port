@@ -4,7 +4,7 @@
 // motion vectors in render pixels (previous - current) and the jitter offset.
 //
 // The model is per preset (native, quality, balanced, performance, ultraperf) and per output
-// tier; its SPIR-V passes and weights come from tools/fetch_fsr4_assets.sh (GOW3_FSR4_DIR overrides
+// tier; its SPIR-V passes and weights come from gow3_pc/tools/fetch_fsr4_assets.sh (GOW3_FSR4_DIR overrides
 // the fsr4_shaders directory). A preset change rebuilds the model graph.
 
 #pragma once
@@ -23,9 +23,11 @@ class Fsr4Upscaler {
 public:
     Fsr4Upscaler(const Instance& instance, Scheduler& scheduler);
     ~Fsr4Upscaler();
-    /// gow3: the FSR 4 v07 native model (tools/fetch_fsr4_assets.sh) is installed; the menu
+    /// gow3: the FSR 4 v07 native model (gow3_pc/tools/fetch_fsr4_assets.sh) is installed; the menu
     /// offers FSR 4 only then.
     static bool AssetsPresent();
+    /// gow3: the FSR 4.1.1 asset sets (gow3_pc/fsr4_411; tools/fsr4cap captures them) are installed.
+    static bool Fsr411AssetsPresent();
 
     /// An image in layout General, written/read by compute shaders.
     struct Image {

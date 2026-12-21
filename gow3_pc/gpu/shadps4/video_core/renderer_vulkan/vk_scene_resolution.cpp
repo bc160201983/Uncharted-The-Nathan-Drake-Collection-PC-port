@@ -68,19 +68,19 @@ bool SceneTargets::ShaderResampled(const VideoCore::Image& image) const {
             instance.IsShaderStencilExportSupported() || force_stencil_bits);
 }
 // 1 for the scene size, 2 for half resolution (the game's post-processing chain), else 0.
-// Half resolution needs a scene size that halves exactly: the proxy keeps the scene's factor,
-// so the shaders' FragCoord conversion (1920 / scene width) stays correct for it.
-static u32 SizeDivisor(const VideoCore::ImageInfo& i, SceneResolution::Size scene) {
-    if (i.size.width == 1920 && i.size.height == 1080) return 1;
-    if (i.size.width == 960 && i.size.height == 540 && scene.width % 2 == 0 &&
-        scene.height % 2 == 0 && !Gow3Toggle::Disabled(Gow3Toggle::SceneHalfRes)) {
+// Half resolution needs a native size that halves exactly: the proxy keeps the scene's factor,
+// so the shaders' FragCoord conversion stays correct for it.
+u32 SceneTargets::SizeDivisor(const VideoCore::ImageInfo& i) const {
+    if (i.size.width == base.width && i.size.height == base.height) return 1;
+    if (base.width % 2 == 0 && base.height % 2 == 0 && i.size.width == base.width / 2 &&
+        i.size.height == base.height / 2 && !Gow3Toggle::Disabled(Gow3Toggle::SceneHalfRes)) {
         return 2;
     }
     return 0;
 }
 bool SceneTargets::Eligible(const VideoCore::Image& image) const {
     const auto& i = image.info;
-    const u32 div = SizeDivisor(i, size);
+    const u32 div = SizeDivisor(i);
     if (!div || i.size.depth != 1 || i.resources.layers != 1 || i.num_samples != 1 ||
         i.props.is_block || !image.backing || image.backing->num_samples != 1) {
         return false;
@@ -93,14 +93,15 @@ bool SceneTargets::Eligible(const VideoCore::Image& image) const {
     return Blittable(image.backing->image.image_ci.format) || ShaderResampled(image);
 }
 bool SceneTargets::EligibleScene(const VideoCore::Image& image) const {
-    return image.info.size.width == 1920 && image.info.size.height == 1080 && Eligible(image);
+    return image.info.size.width == base.width && image.info.size.height == base.height &&
+           Eligible(image);
 }
 SceneResolution::Size SceneTargets::ProxySize(const VideoCore::Image& image, u32 level) const {
-    const u32 div = std::max(1u, SizeDivisor(image.info, size));
+    const u32 div = std::max(1u, SizeDivisor(image.info));
     return {std::max(1u, size.width / div >> level), std::max(1u, size.height / div >> level)};
 }
-bool SceneTargets::SetSize(SceneResolution::Size next) {
-    if (next == size) return false;
+bool SceneTargets::SetSize(SceneResolution::Size next, SceneResolution::Size next_base) {
+    if (next == size && next_base == base) return false;
     ResolveAll();
     scheduler.Finish();
     entries.clear(); // no command buffer can still reference these images/views
@@ -108,8 +109,10 @@ bool SceneTargets::SetSize(SceneResolution::Size next) {
     ++generation;
     recent = {};
     size = next;
-    std::printf("Scene resolution: raster %ux%u, half-resolution targets %ux%u, UI 1920x1080 "
-                "(live)\n", size.width, size.height, size.width / 2, size.height / 2);
+    base = next_base;
+    std::printf("Scene resolution: raster %ux%u (native %ux%u), half-resolution targets %ux%u "
+                "(live)\n", size.width, size.height, base.width, base.height, size.width / 2,
+                size.height / 2);
     return true;
 }
 void SceneTargets::ResolveAll() {
