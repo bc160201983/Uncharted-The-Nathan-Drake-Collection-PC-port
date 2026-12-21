@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../../src/cheat_hook.h"
+#include "gow3_perf_stats.h"
 
 #include <atomic>
 #include <cstdint>
@@ -19,6 +20,10 @@ namespace Gow3Settings {
 
 enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, UpscalerFsr411 = 3,
                       UpscalerTaa = 4, UpscalerDlss = 5, UpscalerXess = 6, UpscalerCount };
+/// Frame Generation provider setting (the `frame_gen` ini key): 0 off (default), 1 NVIDIA
+/// DLSS, 2 AMD FSR 3. Old `frame_gen=1` configs therefore mean enabled with DLSS.
+enum FrameGenProvider : int { FrameGenOff = 0, FrameGenDlss = 1, FrameGenFsr3 = 2,
+                              FrameGenProviderCount };
 /// FSR 4 v07 or FSR 4.1.1: the same inputs, settings and placement in the frame.
 inline bool IsFsr4(int upscaler) {
     return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr411;
@@ -77,7 +82,7 @@ struct Values {
     /// Performance overlay (gow3_perf_stats.h): items shown, font size and background opacity
     /// in percent, corner (0 top left, 1 top right, 2 bottom left, 3 bottom right), layout
     /// (0 one line, 1 one item per line). menu_tab: the menu's last tab.
-    std::atomic<unsigned> overlay_items{7};
+    std::atomic<unsigned> overlay_items{Gow3PerfStats::DefaultItems};
     std::atomic<int> overlay_scale{100}, overlay_corner{1}, overlay_opacity{50}, overlay_layout{0};
     std::atomic<int> menu_tab{0};
     std::atomic<float> red_orb_multiplier{1.0f};
@@ -95,6 +100,17 @@ struct Values {
     // Graphics (gow3_graphics.h). Live: applied on the next frame.
     std::atomic<int> display_mode{0};
     std::atomic<bool> vsync{true};
+    /// NVIDIA Reflex low-latency sleep (VK_NV_low_latency2), also usable with Frame Generation off.
+    /// While a Frame Generation provider is selected Reflex is forced on (ReflexActive), and its
+    /// control is locked until Frame Generation is turned off.
+    std::atomic<bool> reflex{true};
+    /// Set by the renderer when the swapchain has VK_NV_low_latency2 and its entry points.
+    std::atomic<bool> reflex_supported{false};
+    /// AMD Anti-Lag (VK_AMD_anti_lag) through the driver extension. Off by default and never
+    /// enabled automatically by Frame Generation, unlike Reflex.
+    std::atomic<bool> anti_lag{false};
+    /// Set by the renderer when VK_AMD_anti_lag, its antiLag feature and the entry point exist.
+    std::atomic<bool> anti_lag_supported{false};
     std::atomic<int> fps_limit{60};
     std::atomic<bool> async_shaders{true};
     std::atomic<bool> fsr1{false};
@@ -155,6 +171,17 @@ struct Values {
     /// libxess-<version>.dll beside gow3-probe.exe (official XeSS SDK 2.x/3.x DLLs).
     std::string xess_dll;
     std::string startup_xess_dll;
+    /// Frame Generation provider (FrameGenProvider enum; off by default): NVIDIA DLSS
+    /// (nvngx_dlssg.dll, RTX 40/50, DLSS upscaler) or AMD FSR 3.1.6 native Vulkan.
+    std::atomic<int> frame_gen{FrameGenOff};
+    std::atomic<int> frame_gen_multiplier{2}; // total output multiplier: 2..8 (FSR 3: 2 only)
+    std::atomic<bool> dlss_frame_gen_supported{false};
+    std::atomic<int> dlss_frame_gen_max_multiplier{2};
+    std::atomic<const char*> dlss_frame_gen_problem{nullptr};
+    /// AMD FSR 3.1.6 analytical Frame Generation (built-in Vulkan compute; needs an upscaler/AA
+    /// other than Off so the temporal inputs are captured).
+    std::atomic<bool> fsr3_frame_gen_supported{false};
+    std::atomic<const char*> fsr3_frame_gen_problem{nullptr};
     /// Set by the renderer: temporal anti-aliasing can run in this game (Uncharted: the camera
     /// from the motion blur's velocity pass; off with UNCHARTED_TEMPORAL_AA=0).
     std::atomic<bool> temporal_aa_available{false};
@@ -195,6 +222,16 @@ struct Values {
 
 Values& Get();
 
+/// The provider that will run for the current settings and upscaler: FrameGenDlss or
+/// FrameGenFsr3, or -1 when Frame Generation is off or the selected provider cannot run.
+int ActiveFrameGenProvider();
+/// Whether Frame Generation is actually requested and available this frame.
+bool FrameGenActive();
+/// Whether a Frame Generation provider is selected (not Off), regardless of current availability.
+bool FrameGenSelected();
+/// Whether Reflex low latency should be active (manual toggle, or forced by Frame Generation).
+bool ReflexActive();
+
 /// Guards the control maps (pad_map, key_map, mouse_map).
 std::mutex& ControlsMutex();
 /// After a change to the controls: the pad reapplies them on its next read.
@@ -223,6 +260,10 @@ float EffectiveSharpness();
 /// Effective RCAS: off/0 for DLSS 4.5, else the stored setting.
 bool RcasActive();
 int EffectiveRcasStrength();
+/// After device creation: DLSS Frame Generation availability.
+void ConfigureFrameGenSupport(bool available, const char* problem, int max_frames);
+/// After device creation: native AMD FSR 3.1.6 Frame Generation availability.
+void ConfigureFsr3FrameGenSupport(bool available, const char* problem);
 /// Startup-patched scene dimensions cannot change until run.sh prepares a new image.
 bool FixedRenderSession();
 int RenderPreset();
@@ -240,5 +281,7 @@ void Save();
 float PresetScale(int preset);
 const char* PresetName(int preset);
 const char* UpscalerName(int upscaler);
+const char* FrameGenProviderName(int provider);
+int ParseFrameGenProvider(const std::string& value);
 
 } // namespace Gow3Settings

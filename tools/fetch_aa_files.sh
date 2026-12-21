@@ -2,7 +2,8 @@
 # The files for NVIDIA DLAA and AMD FSR 4 Native AA (in-game menu -> Image -> Anti-aliasing), which
 # are not part of this repository:
 #   - NVIDIA DLSS SDK v310.9.16 (github.com/NVIDIA/DLSS, NVIDIA's license: LICENSE.txt): headers,
-#     nvsdk_ngx_s.lib and nvngx_dlss.dll into downloads/dlss-sdk-<version>; with MSVC (Visual
+#     nvsdk_ngx_s.lib, nvngx_dlss.dll and nvngx_dlssg.dll (Frame Generation) into
+#     downloads/dlss-sdk-<version>; with MSVC (Visual
 #     Studio 2022 or its Build Tools) builds gow3_pc/gpu/dlss_bridge -> gow3_dlss.dll and puts
 #     the bridge plus nvngx_dlss.dll in gow3_pc/out for local testing. The packaged launcher
 #     ships only gow3_dlss.dll: it downloads the vendor DLLs itself
@@ -41,7 +42,8 @@ if [[ $want == *dlss* ]]; then
         nvsdk_ngx_standalone_cuda.h nvsdk_ngx_vk.h; do
         fetch "$base/include/$header" "$sdk/include/$header"
     done
-    for file in LICENSE.txt lib/Windows_x86_64/x64/nvsdk_ngx_s.lib lib/Windows_x86_64/rel/nvngx_dlss.dll; do
+    for file in LICENSE.txt lib/Windows_x86_64/x64/nvsdk_ngx_s.lib \
+        lib/Windows_x86_64/rel/nvngx_dlss.dll lib/Windows_x86_64/rel/nvngx_dlssg.dll; do
         fetch "$base/$file" "$sdk/$file"
     done
     # The bridge: MSVC through CMake's Visual Studio generator. Vulkan headers from the MSYS2
@@ -72,8 +74,9 @@ if [[ $want == *dlss* ]]; then
         -G "$generator" -A x64 -DDLSS_SDK_ROOT="$root\\downloads\\dlss-sdk-$version" \
         -DVULKAN_INCLUDE="$root\\downloads\\vulkan-include" > /dev/null
     "$cmake_exe" --build "$root\\gow3_pc\\out\\dlss-bridge" --config Release > /dev/null
-    cp gow3_pc/out/dlss-bridge/Release/gow3_dlss.dll "$sdk/lib/Windows_x86_64/rel/nvngx_dlss.dll" gow3_pc/out/
-    echo "DLSS: gow3_pc/out/gow3_dlss.dll and nvngx_dlss.dll ($version)"
+    cp gow3_pc/out/dlss-bridge/Release/gow3_dlss.dll "$sdk/lib/Windows_x86_64/rel/nvngx_dlss.dll" \
+        "$sdk/lib/Windows_x86_64/rel/nvngx_dlssg.dll" gow3_pc/out/
+    echo "DLSS: gow3_pc/out/gow3_dlss.dll, nvngx_dlss.dll and nvngx_dlssg.dll ($version)"
 fi
 
 if [[ $want == *fsr4* ]]; then

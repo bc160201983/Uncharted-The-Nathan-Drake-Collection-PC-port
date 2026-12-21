@@ -65,12 +65,49 @@ Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& windo
     }
     // Headless sessions have no HDR output either (supports_hdr stays false).
     KeepNativeCompositeOnlyWithHdr(supports_hdr && Gow3Settings::Get().hdr);
+    const auto raw_device = static_cast<VkDevice>(instance.GetDevice());
+    if (instance.IsLowLatency2Supported()) {
+        set_latency_sleep_mode = reinterpret_cast<PFN_vkSetLatencySleepModeNV>(
+            VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(raw_device,
+                                                             "vkSetLatencySleepModeNV"));
+        latency_sleep = reinterpret_cast<PFN_vkLatencySleepNV>(
+            VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(raw_device, "vkLatencySleepNV"));
+        set_latency_marker = reinterpret_cast<PFN_vkSetLatencyMarkerNV>(
+            VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(raw_device,
+                                                             "vkSetLatencyMarkerNV"));
+        if (set_latency_sleep_mode && latency_sleep && set_latency_marker) {
+            Gow3Settings::Get().reflex_supported = true;
+            std::printf("Swapchain: NVIDIA Reflex low latency available (VK_NV_low_latency2)\n");
+        } else {
+            set_latency_sleep_mode = nullptr;
+            latency_sleep = nullptr;
+            set_latency_marker = nullptr;
+            Gow3Settings::Get().reflex_supported = false;
+        }
+    }
+    // gow3: AMD Anti-Lag (VK_AMD_anti_lag) is a device-level extension with no swapchain
+    // resources. It is independent of NVIDIA Reflex and only offered when the driver exposes
+    // both the extension and its antiLag feature (enabled in vk_instance.cpp). Resolve its
+    // entry point once; the setting is disabled in the UI otherwise.
+    if (instance.IsAntiLagSupported()) {
+        anti_lag_update = reinterpret_cast<PFN_vkAntiLagUpdateAMD>(
+            VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(raw_device, "vkAntiLagUpdateAMD"));
+    }
+    if (anti_lag_update) {
+        Gow3Settings::Get().anti_lag_supported = true;
+        std::printf("Swapchain: AMD Anti-Lag available (VK_AMD_anti_lag)\n");
+    } else {
+        Gow3Settings::Get().anti_lag_supported = false;
+        std::printf("Swapchain: AMD Anti-Lag unavailable (VK_AMD_anti_lag not offered)\n");
+    }
+    std::fflush(stdout);
 
     Create(window.GetWidth(), window.GetHeight());
     ImGui::Core::Initialize(instance, window, image_count, surface_format.format);
 }
 
 Swapchain::~Swapchain() {
+    SetAntiLagMode(false);
     Destroy();
     if (surface) instance.GetInstance().destroySurfaceKHR(surface);
 }
@@ -104,7 +141,7 @@ void Swapchain::Create(u32 width_, u32 height_) {
     const vk::SharingMode sharing_mode =
         exclusive ? vk::SharingMode::eExclusive : vk::SharingMode::eConcurrent;
     const auto format = needs_hdr ? SURFACE_FORMAT_HDR : surface_format;
-    const vk::SwapchainCreateInfoKHR swapchain_info = {
+    vk::SwapchainCreateInfoKHR swapchain_info = {
         .surface = surface,
         .minImageCount = image_count,
         .imageFormat = format.format,
@@ -122,6 +159,14 @@ void Swapchain::Create(u32 width_, u32 height_) {
         .clipped = true,
         .oldSwapchain = nullptr,
     };
+    VkSwapchainLatencyCreateInfoNV latency_info{
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV,
+        .pNext = nullptr,
+        .latencyModeEnable = VK_TRUE,
+    };
+    if (!headless && instance.IsLowLatency2Supported() && set_latency_sleep_mode) {
+        swapchain_info.pNext = &latency_info;
+    }
 
     auto [swapchain_result, chain] = instance.GetDevice().createSwapchainKHR(swapchain_info);
     ASSERT_MSG(swapchain_result == vk::Result::eSuccess, "Failed to create swapchain: {}",
@@ -130,6 +175,7 @@ void Swapchain::Create(u32 width_, u32 height_) {
 
     SetupImages();
     RefreshSemaphores();
+    SetupLatency();
 }
 
 void Swapchain::Recreate(u32 width_, u32 height_) {
@@ -231,7 +277,7 @@ bool Swapchain::AcquireNextImage() {
     return !needs_recreation;
 }
 
-bool Swapchain::Present() {
+bool Swapchain::Present(bool latency_frame) {
     if (headless) {
         image_index = (image_index + 1) % image_count;
         frame_index = image_index;
@@ -245,10 +291,36 @@ bool Swapchain::Present() {
         .pImageIndices = &image_index,
     };
 
+    const uint64_t present_id = ++latency_present_id;
+    if (set_latency_marker && latency_mode_enabled.load(std::memory_order_relaxed)) {
+        const VkSetLatencyMarkerInfoNV marker{
+            .sType = VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV,
+            .pNext = nullptr,
+            .presentID = present_id,
+            .marker = VK_LATENCY_MARKER_PRESENT_START_NV,
+        };
+        set_latency_marker(static_cast<VkDevice>(instance.GetDevice()),
+                           static_cast<VkSwapchainKHR>(swapchain), &marker);
+    }
+    // gow3: AMD Anti-Lag PRESENT stage, immediately before vkQueuePresentKHR, with the same
+    // frameIndex the input hook sent before the game sampled input for this frame.
+    if (latency_frame) {
+        AntiLagPresentStage();
+    }
     vk::Result result;
     {
         Gow3Stats::WaitTimer timer{Gow3Stats::present_ns};
         result = instance.GetPresentQueue().presentKHR(present_info);
+    }
+    if (set_latency_marker && latency_mode_enabled.load(std::memory_order_relaxed)) {
+        const VkSetLatencyMarkerInfoNV marker{
+            .sType = VK_STRUCTURE_TYPE_SET_LATENCY_MARKER_INFO_NV,
+            .pNext = nullptr,
+            .presentID = present_id,
+            .marker = VK_LATENCY_MARKER_PRESENT_END_NV,
+        };
+        set_latency_marker(static_cast<VkDevice>(instance.GetDevice()),
+                           static_cast<VkSwapchainKHR>(swapchain), &marker);
     }
     if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
         needs_recreation = true;
@@ -315,7 +387,8 @@ void Swapchain::FindPresentMode() {
                    : has(vk::PresentModeKHR::eMailbox) ? vk::PresentModeKHR::eMailbox
                    : has(vk::PresentModeKHR::eImmediate) ? vk::PresentModeKHR::eImmediate
                                                          : vk::PresentModeKHR::eFifo;
-    std::printf("Swapchain: VSync %s (%s)\n", vsync ? "on" : "off", vk::to_string(present_mode).c_str());
+    std::printf("Swapchain: VSync %s (%s)\n", vsync ? "on" : "off",
+                vk::to_string(present_mode).c_str());
 }
 
 void Swapchain::UpdateVsync() {
@@ -399,6 +472,7 @@ void Swapchain::SetSurfaceProperties() {
 }
 
 void Swapchain::Destroy() {
+    std::scoped_lock latency_lock{latency_mutex};
     vk::Device device = instance.GetDevice();
     // vkDeviceWaitIdle requires host synchronization with queue submissions. The game
     // scheduler can submit on another thread while the presentation thread resizes.
@@ -424,6 +498,12 @@ void Swapchain::Destroy() {
         device.destroySwapchainKHR(swapchain);
         swapchain = nullptr;
     }
+    if (latency_semaphore) {
+        device.destroySemaphore(latency_semaphore);
+        latency_semaphore = nullptr;
+    }
+    latency_semaphore_value = 0;
+    latency_mode_enabled = false;
 
     for (const auto& sem : image_acquired) {
         device.destroySemaphore(sem);
@@ -446,6 +526,221 @@ void Swapchain::Destroy() {
     }
     acquire_fences.clear();
     acquire_armed.clear();
+}
+
+void Swapchain::SetupLatency() {
+    if (headless || !swapchain || !set_latency_sleep_mode || !latency_sleep ||
+        !set_latency_marker) {
+        return;
+    }
+    std::scoped_lock latency_lock{latency_mutex};
+    const vk::Device device = instance.GetDevice();
+    const vk::SemaphoreTypeCreateInfo timeline{
+        .semaphoreType = vk::SemaphoreType::eTimeline,
+        .initialValue = 0,
+    };
+    const auto [result, semaphore] =
+        device.createSemaphore(vk::SemaphoreCreateInfo{.pNext = &timeline});
+    if (result != vk::Result::eSuccess) {
+        std::printf("Reflex: could not create the latency sleep semaphore\n");
+        Gow3Settings::Get().reflex_supported = false;
+        return;
+    }
+    latency_semaphore = semaphore;
+    latency_semaphore_value = 0;
+    const bool active = Gow3Settings::ReflexActive();
+    const VkLatencySleepModeInfoNV mode{
+        .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
+        .pNext = nullptr,
+        .lowLatencyMode = active ? VK_TRUE : VK_FALSE,
+        .lowLatencyBoost = VK_FALSE,
+        .minimumIntervalUs = 0,
+    };
+    if (set_latency_sleep_mode(static_cast<VkDevice>(device),
+                               static_cast<VkSwapchainKHR>(swapchain), &mode) != VK_SUCCESS) {
+        std::printf("Reflex: vkSetLatencySleepModeNV failed; low latency off\n");
+        if (active) {
+            device.destroySemaphore(latency_semaphore);
+            latency_semaphore = nullptr;
+        }
+        latency_mode_enabled = false;
+        Gow3Settings::Get().reflex_supported = false;
+        return;
+    }
+    latency_mode_enabled = active;
+}
+
+void Swapchain::SetLatencyMode(bool enabled) {
+    if (headless || !swapchain || !set_latency_sleep_mode || !latency_sleep || !latency_semaphore) {
+        return;
+    }
+    std::scoped_lock latency_lock{latency_mutex};
+    if (enabled == latency_mode_enabled) {
+        return;
+    }
+    const VkLatencySleepModeInfoNV mode{
+        .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
+        .pNext = nullptr,
+        .lowLatencyMode = enabled ? VK_TRUE : VK_FALSE,
+        .lowLatencyBoost = VK_FALSE,
+        .minimumIntervalUs = 0,
+    };
+    if (set_latency_sleep_mode(static_cast<VkDevice>(instance.GetDevice()),
+                               static_cast<VkSwapchainKHR>(swapchain), &mode) != VK_SUCCESS) {
+        static bool logged_mode_failure = false;
+        if (!logged_mode_failure) {
+            logged_mode_failure = true;
+            std::printf("Reflex: vkSetLatencySleepModeNV failed; low latency unavailable\n");
+        }
+        Gow3Settings::Get().reflex_supported = false;
+        latency_mode_enabled = false;
+        return;
+    }
+    latency_mode_enabled = enabled;
+    std::printf("Reflex: low latency %s\n", enabled ? "on" : "off");
+    std::fflush(stdout);
+}
+
+void Swapchain::LatencySleep() {
+    if (!latency_sleep || !latency_semaphore || !latency_mode_enabled) {
+        return;
+    }
+    std::scoped_lock latency_lock{latency_mutex};
+    if (!latency_sleep || !latency_semaphore || !latency_mode_enabled || headless || !swapchain) {
+        return;
+    }
+    const uint64_t value = ++latency_semaphore_value;
+    const VkLatencySleepInfoNV sleep{
+        .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV,
+        .pNext = nullptr,
+        .signalSemaphore = static_cast<VkSemaphore>(latency_semaphore),
+        .value = value,
+    };
+    const VkDevice device = static_cast<VkDevice>(instance.GetDevice());
+    if (latency_sleep(device, static_cast<VkSwapchainKHR>(swapchain), &sleep) != VK_SUCCESS) {
+        static bool logged_sleep_failure = false;
+        if (!logged_sleep_failure) {
+            logged_sleep_failure = true;
+            std::printf("Reflex: vkLatencySleepNV failed\n");
+        }
+        return;
+    }
+    const vk::SemaphoreWaitInfo wait{
+        .flags = {},
+        .semaphoreCount = 1,
+        .pSemaphores = &latency_semaphore,
+        .pValues = &value,
+    };
+    // The driver signals when the next frame should start; bounded so a driver that never
+    // signals cannot freeze the game.
+    const auto wait_start = std::chrono::steady_clock::now();
+    const auto wait_result = instance.GetDevice().waitSemaphores(wait, 1'000'000'000ULL);
+    static bool logged_active = false;
+    if (!logged_active) {
+        logged_active = true;
+        std::printf("Reflex: latency sleep active (input gating)\n");
+        std::fflush(stdout);
+    }
+    static const bool trace = [] {
+        const char* env = std::getenv("GOW3_REFLEX_TRACE");
+        return env && env[0] == '1';
+    }();
+    if (trace) {
+        static u64 calls = 0, total_us = 0, max_us = 0;
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - wait_start)
+                            .count();
+        ++calls;
+        total_us += u64(us);
+        max_us = std::max(max_us, u64(us));
+        if (calls % 120 == 0) {
+            std::printf("Reflex: %llu sleeps, avg wait %.2f ms, max %.2f ms, last result %s\n",
+                        static_cast<unsigned long long>(calls), double(total_us) / double(calls) / 1000.0,
+                        double(max_us) / 1000.0, vk::to_string(wait_result).c_str());
+            std::fflush(stdout);
+        }
+    }
+}
+
+void Swapchain::SetAntiLagMode(bool enabled) {
+    if (headless || !anti_lag_update) {
+        return;
+    }
+    std::scoped_lock lock{anti_lag_mutex};
+    if (enabled == anti_lag_mode_on) {
+        return;
+    }
+    // Mode changes carry no presentation stage; the per-frame calls carry INPUT/PRESENT.
+    const VkAntiLagDataAMD data{
+        .sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD,
+        .pNext = nullptr,
+        .mode = enabled ? VK_ANTI_LAG_MODE_ON_AMD : VK_ANTI_LAG_MODE_OFF_AMD,
+        .maxFPS = 0, // the game's own FPS limit / present mode paces frames
+        .pPresentationInfo = nullptr,
+    };
+    anti_lag_update(static_cast<VkDevice>(instance.GetDevice()), &data);
+    anti_lag_mode_on = enabled;
+    anti_lag_input_sent = false;
+    std::printf("Anti-Lag: AMD Anti-Lag %s\n", enabled ? "on" : "off");
+    std::fflush(stdout);
+}
+
+void Swapchain::AntiLagInputStage() {
+    if (headless || !anti_lag_update) {
+        return;
+    }
+    std::scoped_lock lock{anti_lag_mutex};
+    if (!anti_lag_mode_on || anti_lag_input_sent) {
+        return;
+    }
+    const VkAntiLagPresentationInfoAMD presentation{
+        .sType = VK_STRUCTURE_TYPE_ANTI_LAG_PRESENTATION_INFO_AMD,
+        .pNext = nullptr,
+        .stage = VK_ANTI_LAG_STAGE_INPUT_AMD,
+        .frameIndex = anti_lag_frame_index,
+    };
+    const VkAntiLagDataAMD data{
+        .sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD,
+        .pNext = nullptr,
+        .mode = VK_ANTI_LAG_MODE_ON_AMD,
+        .maxFPS = 0,
+        .pPresentationInfo = &presentation,
+    };
+    anti_lag_update(static_cast<VkDevice>(instance.GetDevice()), &data);
+    anti_lag_input_sent = true;
+}
+
+void Swapchain::AntiLagPresentStage() {
+    if (headless || !anti_lag_update) {
+        return;
+    }
+    std::scoped_lock lock{anti_lag_mutex};
+    if (!anti_lag_mode_on || !anti_lag_input_sent) {
+        return;
+    }
+    const uint64_t frame_index = anti_lag_frame_index;
+    const VkAntiLagPresentationInfoAMD presentation{
+        .sType = VK_STRUCTURE_TYPE_ANTI_LAG_PRESENTATION_INFO_AMD,
+        .pNext = nullptr,
+        .stage = VK_ANTI_LAG_STAGE_PRESENT_AMD,
+        .frameIndex = frame_index,
+    };
+    const VkAntiLagDataAMD data{
+        .sType = VK_STRUCTURE_TYPE_ANTI_LAG_DATA_AMD,
+        .pNext = nullptr,
+        .mode = VK_ANTI_LAG_MODE_ON_AMD,
+        .maxFPS = 0,
+        .pPresentationInfo = &presentation,
+    };
+    anti_lag_update(static_cast<VkDevice>(instance.GetDevice()), &data);
+    anti_lag_input_sent = false;
+    ++anti_lag_frame_index;
+    if (!anti_lag_logged_stages) {
+        anti_lag_logged_stages = true;
+        std::printf("Anti-Lag: input/present stages active (frameIndex %llu)\n",
+                    static_cast<unsigned long long>(frame_index));
+        std::fflush(stdout);
+    }
 }
 
 void Swapchain::CreateOffscreenImages() {

@@ -175,6 +175,15 @@ public:
         return maintenance_8;
     }
 
+    bool IsLowLatency2Supported() const {
+        return low_latency_2;
+    }
+
+    /// Returns true if VK_AMD_anti_lag and its antiLag feature are enabled.
+    bool IsAntiLagSupported() const {
+        return amd_anti_lag;
+    }
+
     /// Returns true if VK_EXT_attachment_feedback_loop_layout is supported
     bool IsAttachmentFeedbackLoopLayoutSupported() const {
         return attachment_feedback_loop;
@@ -348,6 +357,13 @@ public:
     /// gow3: FSR 4.1.1 (INT8 model passes and VK_VALVE_shader_mixed_float_dot_product).
     bool IsFsr411Supported() const {
         return IsFsr4Int8Supported() && mixed_float_dot_product;
+    }
+
+    /// gow3: AMD FSR 3.1.6 analytical Frame Generation (bundled ffx-vulkan module): its
+    /// compute shaders need compute derivative groups and formatless storage-image writes.
+    bool IsFsr3FrameGenSupported() const {
+        return IsStorageImageWriteWithoutFormatEnabled() && compute_shader_derivatives &&
+               compute_shader_derivatives_features.computeDerivativeGroupLinear;
     }
 
     /// VK_KHR_shader_clock is supported.
@@ -648,6 +664,8 @@ private:
     vk::PipelineBinaryKeyKHR pipeline_binary_global_key{};
     bool maintenance_8{};
     bool attachment_feedback_loop{};
+    bool low_latency_2{};
+    bool amd_anti_lag{}; // gow3: VK_AMD_anti_lag (AMD Anti-Lag)
     bool image_2d_view_of_3d{};
     bool image_view_min_lod{};
     bool shader_clock{};

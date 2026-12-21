@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -66,6 +67,43 @@ public:
     bool CreateFeature(vk::CommandBuffer command, const FeatureDesc& desc);
     bool Evaluate(vk::CommandBuffer command, const Frame& frame);
     void ReleaseFeature();
+
+    /// DLSS Frame Generation (nvngx_dlssg.dll, RTX 40/50): intermediate frames between the
+    /// final display-ready frames.
+    struct FrameGenDesc {
+        u32 width, height;
+        u32 render_width, render_height;
+        vk::Format format;
+        u32 multi_frame_count; // generated frames per rendered frame: 1=2x, 2=3x, 3=4x
+        bool operator==(const FrameGenDesc&) const = default;
+    };
+    struct FrameGenCamera {
+        std::array<std::array<float, 4>, 4> view_to_clip{};
+        std::array<std::array<float, 4>, 4> clip_to_view{};
+        std::array<std::array<float, 4>, 4> clip_to_lens_clip{};
+        std::array<std::array<float, 4>, 4> clip_to_prev_clip{};
+        std::array<std::array<float, 4>, 4> prev_clip_to_clip{};
+        std::array<float, 2> jitter{}, mvec_scale{1.0f, 1.0f}, pinhole_offset{};
+        std::array<float, 3> pos{}, up{0.0f, 1.0f, 0.0f}, right{1.0f, 0.0f, 0.0f}, fwd{0.0f, 0.0f, 1.0f};
+        float near_plane = 0.1f, far_plane = 10000.0f, fov = 1.0f, aspect_ratio = 16.0f / 9.0f;
+        bool depth_inverted = false, camera_motion_included = true;
+        bool valid = false;
+    };
+    struct FrameGenFrame {
+        Resource color, depth, motion, output;
+        FrameGenCamera camera;
+        bool reset = false;
+        u32 frame_count = 1;
+        u32 frame_index = 1;
+        bool not_rendering_game_frames = false;
+        u64 backbuffer_frame_id = 0;
+    };
+    [[nodiscard]] bool FrameGenAvailable() const;
+    [[nodiscard]] int FrameGenMaxFrames() const;
+    [[nodiscard]] bool HasFrameGen(const FrameGenDesc& desc) const;
+    bool CreateFrameGen(vk::CommandBuffer command, const FrameGenDesc& desc);
+    bool EvaluateFrameGen(vk::CommandBuffer command, const FrameGenFrame& frame);
+    void ReleaseFrameGen();
 
 private:
     Dlss();

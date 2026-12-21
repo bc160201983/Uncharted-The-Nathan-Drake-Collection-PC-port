@@ -857,6 +857,7 @@ static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
     UC2MP_THREAD_OBSERVE(UC2MP_DIAG_PAD_READ_STATE);
     if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     if (!data) return ERR_INVALID_ARG;
+    gow3gpu_reflex_sleep();
     pthread_mutex_lock(&lock);
     sample(data); ++reads;
     pthread_mutex_unlock(&lock);
@@ -877,6 +878,7 @@ static ABI int32_t pad_read(int32_t handle, PadData *data, int32_t count) {
     UC2MP_THREAD_OBSERVE(UC2MP_DIAG_PAD_READ);
     if (handle!=PAD_HANDLE || !opened) return ERR_INVALID_HANDLE;
     if (!data || count<1 || count>64) return ERR_INVALID_ARG;
+    gow3gpu_reflex_sleep();
     pthread_mutex_lock(&lock);
     PadData sampled;
     sample(&sampled); ++reads;

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <mutex>
 #include <vector>
+#include <vulkan/vulkan.h>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include <vk_mem_alloc.h>
@@ -33,8 +34,9 @@ public:
     /// Acquires the next image in the swapchain.
     bool AcquireNextImage();
 
-    /// Presents the current image and move to the next one
-    bool Present();
+    /// Presents the current image and move to the next one. `latency_frame` marks a real game
+    /// frame for AMD Anti-Lag's PRESENT stage; generated/loading/blank frames leave it false.
+    bool Present(bool latency_frame = false);
 
     bool IsHeadless() const { return headless; }
     vk::ImageLayout FinalLayout() const {
@@ -99,6 +101,21 @@ public:
     /// changed. Present thread only.
     void UpdateVsync();
 
+    /// NVIDIA Reflex through VK_NV_low_latency2: sleep before the next guest input/frame.
+    void LatencySleep();
+    /// Enable/disable low-latency sleep mode for the current swapchain.
+    void SetLatencyMode(bool enabled);
+
+    /// AMD Anti-Lag through VK_AMD_anti_lag. The extension is device-level and independent of
+    /// the swapchain and NVIDIA Reflex. Called from the guest input hook immediately before the
+    /// game samples input: marks the INPUT stage of the current frame with the monotonic
+    /// frame index the matching PRESENT stage will use. No-op unless the extension, antiLag
+    /// feature and anti_lag toggle are active.
+    void AntiLagInputStage();
+    /// Enable/disable AMD Anti-Lag (mode ON/OFF, no presentation stage). No-op without the
+    /// extension/entry point or in headless mode.
+    void SetAntiLagMode(bool enabled);
+
     bool GetHDR() const {
         return needs_hdr;
     }
@@ -124,6 +141,10 @@ private:
     /// Performs creation of image views and framebuffers from the swapchain images
     void SetupImages();
     void CreateOffscreenImages();
+    void SetupLatency();
+    /// AMD Anti-Lag PRESENT stage: called immediately before vkQueuePresentKHR for a real game
+    /// frame, with the same frameIndex as the preceding AntiLagInputStage, then advances it.
+    void AntiLagPresentStage();
 
     /// Creates the image acquired and present ready semaphores
     void RefreshSemaphores();
@@ -162,6 +183,20 @@ private:
     bool headless = false;
     bool needs_hdr = false;    // The game requested HDR swapchain
     bool supports_hdr = false; // SC supports HDR output
+    PFN_vkSetLatencySleepModeNV set_latency_sleep_mode{};
+    PFN_vkLatencySleepNV latency_sleep{};
+    PFN_vkSetLatencyMarkerNV set_latency_marker{};
+    vk::Semaphore latency_semaphore{};
+    uint64_t latency_semaphore_value{};
+    uint64_t latency_present_id{};
+    std::mutex latency_mutex;
+    std::atomic<bool> latency_mode_enabled{false};
+    PFN_vkAntiLagUpdateAMD anti_lag_update{};
+    std::mutex anti_lag_mutex;
+    bool anti_lag_mode_on = false;
+    bool anti_lag_input_sent = false;
+    bool anti_lag_logged_stages = false;
+    uint64_t anti_lag_frame_index{};
 };
 
 } // namespace Vulkan

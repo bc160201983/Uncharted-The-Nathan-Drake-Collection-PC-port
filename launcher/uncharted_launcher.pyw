@@ -34,6 +34,7 @@ except ImportError:
 import updater  # launcher/updater.py: updates from the GitHub releases
 import vendor_dlls as dlls  # launcher/vendor_dlls.py: vendor upscaler DLL downloads/updates
 import display_options as display  # launcher/display_options.py: unified Upscaling/TAA/sharpening rules
+import latency_options  # launcher/latency_options.py: the vendor low-latency row
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "launcher" / "assets"
@@ -148,10 +149,10 @@ CONFIG_FILE = (WINE and shared_config_file()) or PREFIX_CONFIG_FILE
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 APP_TITLE = "Uncharted: The Nathan Drake Collection"
 # Credits shown on the Advanced page: the anti-aliasing technologies.
-CREDITS = ("Credits: DLSS and DLAA use NVIDIA DLSS technology. NVIDIA, RTX and DLSS are trademarks of "
-           "NVIDIA Corporation. AMD FidelityFX Super Resolution (FSR 3.1, FSR 4) by AMD. Intel XeSS Super "
-           "Resolution uses Intel XeSS technology; Intel, Intel Arc and XeSS are trademarks of Intel "
-           "Corporation. Uncharted camera "
+CREDITS = ("Credits: DLSS, DLAA and DLSS Frame Generation use NVIDIA DLSS technology. NVIDIA, RTX and DLSS are trademarks of "
+           "NVIDIA Corporation. AMD FidelityFX Super Resolution (FSR 3.1, FSR 4, FSR 3 Frame Generation) by AMD. Intel XeSS "
+           "Super Resolution uses Intel XeSS technology; Intel, Intel Arc and XeSS are trademarks of Intel Corporation. Uncharted "
+           "camera motion for anti-aliasing after SuperMedo's Uncharted port.")
            "motion for anti-aliasing after SuperMedo's Uncharted port.")
 # The author's links in the launcher header: label, address, color, hover color.
 LINKS = (("Patreon", "https://www.patreon.com/c/bilalreloaded", "#f96854", "#ff7f6e"),
@@ -234,15 +235,19 @@ FPS_LIMITS = [(30, "30"), (40, "40"), (45, "45"), (50, "50"), (55, "55"), (60, "
 
 # Runtime options in probe.ini (key -> default) and launcher-only ones.
 INI_DEFAULTS = {
-    "display_mode": "windowed", "vsync": "1", "fps_limit": "60", "frames_queued": "1",
+    "display_mode": "windowed", "vsync": "1", "reflex": "1", "anti_lag": "0", "fps_limit": "60",
+    "frames_queued": "1",
     "async_shaders": "1", "fsr1": "0", "rcas": "1", "rcas_strength": "75", "show_fps": "1",
-    "upscaler": "off", "sharpen": "1", "sharpness": "0.30", "xess_dll": "",
+    "upscaler": "off", "sharpen": "1", "sharpness": "0.30", "frame_gen": "0", "frame_gen_multiplier": "2",
+    "xess_dll": "",
     # The performance counter (Display tab): the items on its line, its corner, layout, text size
     # and background opacity. The runtime's defaults; the in-game Overlay tab writes them too.
-    # Items as the runtime starts (DefaultItems: FPS, frame time, upscaler) until the game has
-    # written its ini once.
+    # Items as the runtime starts (DefaultItems: FPS, frame time, upscaler, frame generation and
+    # low latency) until the game has written its ini once. The new feature items only add a line
+    # when that feature is active.
     "overlay_fps": "1", "overlay_frametime": "1", "overlay_gpu": "0", "overlay_cpu": "0",
-    "overlay_ram": "0", "overlay_vram": "0", "overlay_upscaler": "1", "overlay_corner": "1",
+    "overlay_ram": "0", "overlay_vram": "0", "overlay_upscaler": "1", "overlay_frame_gen": "1",
+    "overlay_latency": "1", "overlay_corner": "1",
     "overlay_layout": "0", "overlay_scale": "100", "overlay_opacity": "50",
 }
 # Cheats (Advanced page): name, title, hint. tools/probe_uncharted.py turns on the games' own
@@ -1749,6 +1754,8 @@ class Launcher:
             if self.config.get("gpu") != name:
                 self.config["gpu"] = name
                 write_config(self.config)
+            if hasattr(self, "refresh_latency_row"):
+                self.refresh_latency_row()
             if hasattr(self, "preset_cards"):
                 self.redraw_presets()
         self.root.after(200, done)
@@ -1992,6 +1999,8 @@ class Launcher:
         if hasattr(self, "binding_slots"):
             self.refresh_bindings()
         self.sync_sharpening()
+        if hasattr(self, "refresh_latency_row"):
+            self.refresh_latency_row()
         if hasattr(self, "preset_cards"):
             self.redraw_presets()
         self.update_fps_note()
@@ -2290,6 +2299,8 @@ class Launcher:
             if isinstance(self.widgets.get("multithreaded"), Toggle):
                 self.widgets["multithreaded"].set(settings["multithreaded"])
         self.sync_sharpening()
+        if hasattr(self, "refresh_latency_row"):
+            self.refresh_latency_row()
         settings["preset"] = name
         self.ini["preset"] = display.upscale_preset_value(upscale)
         write_config(self.config)
@@ -2402,7 +2413,19 @@ class Launcher:
                         "A normal window, a borderless window (quick Alt+Tab) or fullscreen.",
                         [("windowed", "Windowed"), ("borderless", "Borderless"), ("fullscreen", "Fullscreen")])
         self.ini_toggle(page, "vsync", "VSync", "Stops tearing (a line across the picture when the camera turns). "
-                                               "Recommended on.")
+                                               "Recommended on. Can be used with Frame Generation on or off.")
+
+        # One latency row: NVIDIA Reflex on NVIDIA cards, AMD Anti-Lag on AMD cards.
+        def latency(parent):
+            box = tk.Frame(parent, bg=BG)
+            self.latency_toggle = Toggle(box, self.s, False, self.change_latency)
+            self.latency_toggle.pack(side="top", anchor="e")
+            return box
+        self.latency_control = self.row(page, "Low latency",
+                                        "Vendor low-latency mode for the detected graphics card.",
+                                        latency)
+        self.latency_key = None
+        self.refresh_latency_row()
 
         # Anti-aliasing sharpening and RCAS next to each other.
         def aa_sharpen(parent):
@@ -2432,17 +2455,35 @@ class Launcher:
             page, "Sharpening (RCAS)",
             "Makes the final picture crisper (AMD FidelityFX RCAS). Not applied with DLSS 4.5.",
             sharpening)
+
+        self.ini_choice(page, "frame_gen", "Frame Generation (experimental)",
+                        "Off by default. Generates in-between frames for smoother motion from the "
+                        "final frame, depth and camera motion (the HUD/menus are interpolated with "
+                        "the picture). NVIDIA DLSS needs DLSS selected, an RTX 40/50 GPU and "
+                        "nvngx_dlssg.dll; AMD FSR 3 is the built-in native Vulkan path (2x only) and "
+                        "needs an anti-aliasing/upscaler other than Off (FSR 3.1, FSR 4, TAA or DLSS). "
+                        "For extra frames above the display rate, raise the frame limit above 60. "
+                        "VSync can be on or off. Also in the in-game menu.",
+                        [("0", "Off"), ("1", "NVIDIA DLSS"), ("2", "AMD FSR 3")], recommended="0")
+        self.ini_choice(page, "frame_gen_multiplier", "Frame Generation multiplier",
+                        "Total output multiplier: 2x presents one generated frame per rendered frame. "
+                        "AMD FSR 3 is 2x only; NVIDIA DLSS uses what the GPU/driver supports (up to "
+                        "4x currently; higher needs Multi Frame Generation). Also in the in-game menu.",
+                        [("2", "2x"), ("3", "3x"), ("4", "4x"), ("5", "5x"), ("6", "6x"),
+                         ("7", "7x"), ("8", "8x")], recommended="2")
         self.ini_toggle(page, "show_fps", "Show performance counter",
                         "FPS, temperatures and memory in a corner of the screen. Insert, then the Overlay "
                         "tab, changes it in the game too.")
         self.overlay_panel(page)
+        self.refresh_frame_gen_multiplier()
         self.sync_sharpening()
         return page
 
     # The performance counter's items: the ini key and the label on its pill.
     OVERLAY_ITEMS = (("overlay_fps", "FPS"), ("overlay_frametime", "Frame time"), ("overlay_gpu", "GPU"),
                      ("overlay_cpu", "CPU"), ("overlay_ram", "RAM"), ("overlay_vram", "VRAM"),
-                     ("overlay_upscaler", "Upscaler"))
+                     ("overlay_upscaler", "Upscaler"), ("overlay_frame_gen", "Frame gen"),
+                     ("overlay_latency", "Latency"))
 
     def overlay_panel(self, page):
         """What the performance counter shows, where and how big (Display tab; probe-u*.ini's
@@ -2467,8 +2508,11 @@ class Launcher:
             return box
         self.row(page, "What it shows",
                  "The frame rate, the frame time in milliseconds, the graphics card and the processor "
-                 "with their temperatures, and memory. Pick any; with nothing picked the counter is "
-                 "just its box.", items)
+                 "with their temperatures, memory, the upscaler (with its active preset and render "
+                 "and output sizes), frame generation (real and generated frames) and the active "
+                 "low-latency mode. Frame generation and latency only add a line while that "
+                 "feature is active. Pick any; with nothing picked the counter is just its box.",
+                 items)
         self.ini_choice(page, "overlay_corner", "Counter corner", "Where the counter sits.",
                         [("0", "Top left"), ("1", "Top right"), ("2", "Bottom left"),
                          ("3", "Bottom right")])
@@ -2565,6 +2609,50 @@ class Launcher:
             self.rcas_control.hint_label.config(
                 text=("Disabled for DLSS 4.5: not applied (off / 0%)." if dlss45 else
                       "Makes the final picture crisper (AMD FidelityFX RCAS)."))
+
+    def change_latency(self, value):
+        if self.latency_key:
+            self.change(self.latency_key, "1" if value else "0")
+
+    def refresh_latency_row(self):
+        """One latency row for the detected GPU vendor (NVIDIA Reflex / AMD Anti-Lag)."""
+        if not hasattr(self, "latency_control"):
+            return
+        supported = [key for key in INI_DEFAULTS if key in ("reflex", "anti_lag")]
+        choice = latency_options.latency_choice(self.gpu_name, supported)
+        self.latency_key = choice["key"] if choice else None
+        if choice is None:
+            self.latency_control.title_label.config(text="Low latency")
+            if self.latency_control.hint_label is not None:
+                self.latency_control.hint_label.config(
+                    text="No vendor low-latency API is available for this graphics card.")
+            if self.latency_toggle.winfo_manager():
+                self.latency_toggle.pack_forget()
+            return
+        self.latency_control.title_label.config(text=choice["label"])
+        locked = choice["key"] == "reflex" and latency_options.reflex_locked(self.ini)
+        hint = choice["hint"]
+        if locked:
+            hint += " Forced on while Frame Generation is selected; turn Frame Generation off to change it."
+        if self.latency_control.hint_label is not None:
+            self.latency_control.hint_label.config(text=hint)
+        if not self.latency_toggle.winfo_manager():
+            self.latency_toggle.pack(side="top", anchor="e")
+        self.latency_toggle.set_enabled(choice.get("enabled", True) and not locked)
+        self.latency_toggle.set(True if locked else self.ini.get(choice["key"], "0") == "1")
+
+    def refresh_frame_gen_multiplier(self):
+        """AMD FSR 3 Frame Generation is 2x only; lock/clamp the multiplier widget for it."""
+        widget = self.widgets.get("frame_gen_multiplier")
+        if not isinstance(widget, Segmented):
+            return
+        fsr3 = latency_options.frame_gen_is_fsr3(self.ini)
+        if fsr3:
+            if self.ini.get("frame_gen_multiplier", "2") != "2":
+                self.ini["frame_gen_multiplier"] = "2"
+                self.save_ini({"frame_gen_multiplier": "2"})
+            widget.set("2")
+        widget.set_enabled(not fsr3)
 
     def page_performance(self):
         page = self.page()
@@ -3728,8 +3816,12 @@ class Launcher:
     # -- settings changes -------------------------------------------------------------------
 
     def change(self, key, value):
+        if key == "frame_gen_multiplier" and latency_options.frame_gen_is_fsr3(self.ini):
+            value = "2"  # AMD FSR 3 Frame Generation is 2x only.
         self.ini[key] = value
         self.save_ini({key: value})
+        if key in ("frame_gen", "frame_gen_multiplier"):
+            self.refresh_frame_gen_multiplier()
         if self.game_settings().get("preset") != "custom":
             self.game_settings()["preset"] = "custom"
             write_config(self.config)
@@ -3741,6 +3833,8 @@ class Launcher:
         if hasattr(self, "refresh_dll_ui"):
             self.refresh_dll_ui()
         self.sync_sharpening()
+        if key in ("reflex", "anti_lag", "frame_gen"):
+            self.refresh_latency_row()
 
     def change_upscaling(self, value):
         """The unified Upscaling picker. Temporal upscalers clear TAA and FSR 1; Off/FSR 1
