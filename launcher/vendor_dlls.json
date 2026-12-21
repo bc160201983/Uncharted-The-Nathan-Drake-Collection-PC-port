@@ -19,7 +19,7 @@
           "nvngx_dlssg.dll"
         ]
       },
-      "notes": "Loaded by the port beside gow3_dlss.dll: nvngx_dlss.dll for DLSS/DLAA; nvngx_dlssg.dll is the DLSS Frame Generation dependency where the runtime offers frame generation. Both come from NVIDIA's official DLSS SDK files on github.com/NVIDIA/DLSS.",
+      "notes": "Loaded by the port beside gow3_dlss.dll: nvngx_dlss.dll for DLSS/DLAA, nvngx_dlssg.dll for DLSS Frame Generation. Both come from NVIDIA's official DLSS SDK files on github.com/NVIDIA/DLSS.",
       "source": {
         "type": "github_tag_files",
         "repo": "NVIDIA/DLSS",
@@ -119,7 +119,7 @@
           "libxess.dll"
         ]
       },
-      "notes": "Carried for the separate XeSS runtime PR, which loads libxess.dll for Intel XeSS Super Resolution (Vulkan). This standalone launcher build does not offer XeSS, so it never automatically checks, downloads or warns about libxess.dll. XeSS Frame Generation and XeLL are DirectX 12-only in Intel's SDK and are not loaded by this Vulkan renderer; only libxess.dll is installed from Intel's official XeSS SDK release.",
+      "notes": "Loaded by the port for Intel XeSS Super Resolution (Vulkan); only libxess.dll is installed from Intel's official XeSS SDK release.",
       "source": {
         "type": "github_release_zip",
         "repo": "intel/xess",

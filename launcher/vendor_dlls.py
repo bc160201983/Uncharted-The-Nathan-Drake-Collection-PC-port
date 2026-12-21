@@ -1,4 +1,4 @@
-"""Third-party upscaler DLLs managed by the launcher (NVIDIA DLSS, and the framework for
+﻿"""Third-party upscaler DLLs managed by the launcher (NVIDIA DLSS, and the framework for
 other vendors' upscaler DLLs).
 
 The launcher package ships our own gow3_dlss.dll bridge but not the vendor DLLs it loads

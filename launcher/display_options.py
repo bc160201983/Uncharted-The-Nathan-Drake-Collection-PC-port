@@ -1,14 +1,14 @@
-"""Display, scaling and sharpening rules shared by the launcher and its tests.
+"""Display, scaling, sharpening and latency rules shared by the launcher and its tests.
 
 The runtime persists the two pickers as the existing keys:
 
-    upscaler=off|taa|fsr3|fsr4|fsr411|dlss
+    upscaler=off|taa|fsr3|fsr4|fsr411|dlss|xess
     fsr1=0|1
 
 The Upscaling picker only lists upscalers (Off, FSR 1, FSR 3.1, FSR 4, FSR 4.1.1,
-DLSS). The Anti-aliasing picker is Off/TAA and is available only with Off/FSR 1:
+DLSS, XeSS). The Anti-aliasing picker is Off/TAA and is available only with Off/FSR 1:
 upscaler=taa is TAA-only, fsr1=1 with upscaler=taa is FSR 1 + TAA. Temporal upscalers
-(fsr3/fsr4/fsr411/dlss) are TAA-equivalent underneath, so they force TAA and FSR 1
+(fsr3/fsr4/fsr411/dlss/xess) are TAA-equivalent underneath, so they force TAA and FSR 1
 off and leave Anti-aliasing disabled at Off.
 
 DLSS 4.5 is identified by nvngx_dlss.dll's Win32 file version 310.x (the official
@@ -17,8 +17,14 @@ anti-aliasing sharpness and RCAS are effectively off/0 for that frame; the store
 preferences are preserved for other upscalers.
 """
 
-import os
+import ctypes
+import sys
 from pathlib import Path
+
+try:  # imported from launcher/ or with launcher/ on sys.path
+    import vendor_dlls as dlls
+except ImportError:  # pragma: no cover - only when imported outside the launcher tree
+    dlls = None
 
 
 TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr411", "dlss", "xess")
@@ -37,6 +43,88 @@ UPSCALING_ACTIVE = ("fsr1",) + TEMPORAL_UPSCALERS
 # Runtime probe.ini `preset` values for the launcher Quality preset picker
 # (gow3_settings.cpp Preset: NativeAA=0, Quality=1, Balanced=2, Performance=3, UltraPerformance=4).
 UPSCALE_PRESET_VALUES = {"off": "0", "quality": "1", "balanced": "2", "performance": "3", "ultra": "4"}
+
+
+def windows_hdr_available():
+    """Whether Windows reports HDR / advanced color enabled on an active display.
+
+    Returns True when an active display reports advanced color supported and enabled
+    (Windows HDR on), False when active displays are found but none has it enabled,
+    and None when the Windows display configuration cannot be queried (non-Windows,
+    Wine, or an API failure), so callers leave the HDR setting untouched.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        class Luid(ctypes.Structure):
+            _fields_ = [("LowPart", ctypes.c_uint32), ("HighPart", ctypes.c_int32)]
+
+        class Rational(ctypes.Structure):
+            _fields_ = [("Numerator", ctypes.c_uint32), ("Denominator", ctypes.c_uint32)]
+
+        class SourceInfo(ctypes.Structure):
+            _fields_ = [("adapterId", Luid), ("id", ctypes.c_uint32),
+                        ("modeInfoIdx", ctypes.c_uint32), ("statusFlags", ctypes.c_uint32)]
+
+        class TargetInfo(ctypes.Structure):
+            _fields_ = [("adapterId", Luid), ("id", ctypes.c_uint32),
+                        ("modeInfoIdx", ctypes.c_uint32), ("outputTechnology", ctypes.c_uint32),
+                        ("rotation", ctypes.c_uint32), ("scaling", ctypes.c_uint32),
+                        ("refreshRate", Rational), ("scanLineOrdering", ctypes.c_uint32),
+                        ("targetAvailable", ctypes.c_int32), ("statusFlags", ctypes.c_uint32)]
+
+        class PathInfo(ctypes.Structure):
+            _fields_ = [("sourceInfo", SourceInfo), ("targetInfo", TargetInfo),
+                        ("flags", ctypes.c_uint32)]
+
+        class DeviceInfoHeader(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_uint32), ("size", ctypes.c_uint32),
+                        ("adapterId", Luid), ("id", ctypes.c_uint32)]
+
+        class AdvancedColorInfo(ctypes.Structure):
+            _fields_ = [("header", DeviceInfoHeader), ("value", ctypes.c_uint32),
+                        ("colorEncoding", ctypes.c_uint32),
+                        ("bitsPerColorChannel", ctypes.c_uint32)]
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetDisplayConfigBufferSizes.argtypes = [
+            ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetDisplayConfigBufferSizes.restype = ctypes.c_int32
+        user32.QueryDisplayConfig.argtypes = [
+            ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(PathInfo),
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p, ctypes.c_void_p]
+        user32.QueryDisplayConfig.restype = ctypes.c_int32
+        user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.POINTER(AdvancedColorInfo)]
+        user32.DisplayConfigGetDeviceInfo.restype = ctypes.c_int32
+        path_count = ctypes.c_uint32(0)
+        mode_count = ctypes.c_uint32(0)
+        # QDC_ONLY_ACTIVE_PATHS = 2.
+        if user32.GetDisplayConfigBufferSizes(2, ctypes.byref(path_count),
+                                              ctypes.byref(mode_count)) != 0:
+            return None
+        if path_count.value == 0:
+            return None
+        paths = (PathInfo * path_count.value)()
+        modes = ctypes.create_string_buffer(max(1, mode_count.value) * 256)
+        count = ctypes.c_uint32(path_count.value)
+        if user32.QueryDisplayConfig(2, ctypes.byref(count), paths, ctypes.byref(mode_count),
+                                     modes, None) != 0:
+            return None
+        queried = False
+        for i in range(count.value):
+            target = paths[i].targetInfo
+            info = AdvancedColorInfo()
+            info.header.type = 9  # DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO
+            info.header.size = ctypes.sizeof(AdvancedColorInfo)
+            info.header.adapterId = target.adapterId
+            info.header.id = target.id
+            if user32.DisplayConfigGetDeviceInfo(ctypes.byref(info)) == 0:
+                queried = True
+                if info.value & 1 and info.value & 2:  # supported and enabled
+                    return True
+        return False if queried else None
+    except Exception:
+        return None
 
 
 def unified_choice(ini):
@@ -134,10 +222,43 @@ def _fsr411_assets(root):
 
 
 def _dlss_bridge(root):
-    # Without the launcher DLL updater, both the bridge and NVIDIA's nvngx_dlss.dll have to be
-    # installed next to the runtime.
+    return (Path(root) / "gow3_pc/out/gow3_dlss.dll").is_file()
+
+
+def xess_version_key(name):
+    """Sort key for libxess-<version>.dll names: dotted numbers, not filenames (2.9 < 2.10)."""
+    stem = name[len("libxess-"):-len(".dll")]
+    try:
+        return (tuple(int(part) for part in stem.split(".")), name)
+    except ValueError:
+        return ((), name)
+
+
+def xess_dll_files(root):
+    """Official XeSS runtime files installed beside the game: Default libxess.dll and
+    side-by-side libxess-<version>.dll copies (SDK 2.x/3.x)."""
     out = Path(root) / "gow3_pc/out"
-    return (out / "gow3_dlss.dll").is_file() and (out / "nvngx_dlss.dll").is_file()
+    files = []
+    if (out / "libxess.dll").is_file():
+        files.append("libxess.dll")
+    versioned = []
+    for path in out.glob("libxess-*.dll"):
+        if path.is_file() and path.name.lower().endswith(".dll"):
+            versioned.append(path.name)
+    files.extend(sorted(versioned, key=xess_version_key, reverse=True))
+    return files
+
+
+def xess_version_options(root):
+    """The XeSS version/model picker: Default (libxess.dll, kept current by the DLL updater)
+    plus every installed libxess-<version>.dll. Each official SDK version ships its own model."""
+    options = [("", "Default (libxess.dll)")]
+    for name in xess_dll_files(root):
+        if name == "libxess.dll":
+            continue
+        stem = name[len("libxess-"):-len(".dll")]
+        options.append((name, f"XeSS {stem}"))
+    return options
 
 
 def upscaling_options(root):
@@ -160,10 +281,7 @@ def is_dlss45(version):
     if not version:
         return False
     try:
-        if isinstance(version, str):
-            major = int(version.strip().split(".")[0])
-        else:
-            major = int(version[0])
+        major = int(version[0])
     except (TypeError, ValueError, IndexError):
         return False
     return major == 310
@@ -173,52 +291,14 @@ def installed_dlss_path(root):
     return Path(root) / "gow3_pc/out/nvngx_dlss.dll"
 
 
-def read_file_version(path):
-    """The Windows file version of `path` as a tuple, or None (non-Windows, unreadable or no
-    version resource). Uses version.dll's fixed file info, as Explorer's Details tab does."""
-    if os.name != "nt":
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        version = ctypes.WinDLL("version", use_last_error=True)
-        version.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
-        version.GetFileVersionInfoSizeW.restype = wintypes.DWORD
-        version.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                                                ctypes.c_void_p]
-        version.GetFileVersionInfoW.restype = wintypes.BOOL
-        version.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR,
-                                           ctypes.POINTER(ctypes.c_void_p),
-                                           ctypes.POINTER(wintypes.UINT)]
-        version.VerQueryValueW.restype = wintypes.BOOL
-        handle = wintypes.DWORD(0)
-        size = version.GetFileVersionInfoSizeW(str(path), ctypes.byref(handle))
-        if not size:
-            return None
-        buffer = ctypes.create_string_buffer(size)
-        if not version.GetFileVersionInfoW(str(path), 0, size, buffer):
-            return None
-        pointer = ctypes.c_void_p()
-        length = wintypes.UINT(0)
-        if not version.VerQueryValueW(buffer, "\\", ctypes.byref(pointer), ctypes.byref(length)):
-            return None
-        if not pointer.value or length.value < 16:
-            return None
-        # VS_FIXEDFILEINFO: dwSignature, dwStrucVersion, dwFileVersionMS, dwFileVersionLS, ...
-        fixed = (ctypes.c_uint32 * 4).from_address(pointer.value)
-        ms, ls = int(fixed[2]), int(fixed[3])
-        return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
-    except Exception:
-        return None
-
-
 def installed_dlss_version(root, read_version=None):
     """Win32 file version of the runtime's nvngx_dlss.dll, or None."""
     path = installed_dlss_path(root)
     if not path.is_file():
         return None
-    reader = read_version or read_file_version
+    reader = read_version or (dlls.read_file_version if dlls is not None else None)
+    if reader is None:
+        return None
     try:
         return reader(path)
     except OSError:
@@ -250,3 +330,79 @@ def rcas_effective(rcas, rcas_strength, upscaling, dlss45):
     strength = max(0, min(strength, 100))
     enabled = bool(rcas) and not (upscaling == "dlss" and dlss45)
     return enabled, (strength if enabled else 0)
+
+
+# Single dynamic latency row: the vendor API decides the label and the setting it writes.
+LATENCY_VENDORS = {
+    "nvidia": {
+        "key": "reflex",
+        "label": "NVIDIA Reflex",
+        "hint": "NVIDIA Reflex low-latency sleep before input sampling (VK_NV_low_latency2). "
+                "Works with or without Frame Generation.",
+    },
+    "amd": {
+        "key": "anti_lag",
+        "label": "AMD Anti-Lag",
+        "hint": "AMD Anti-Lag (VK_AMD_anti_lag): software pacing and input-stage timing on "
+                "drivers that offer the extension and feature.",
+    },
+}
+
+
+def gpu_vendor(name):
+    """'nvidia', 'amd', 'intel' or None from a graphics card's name."""
+    if not name:
+        return None
+    text = str(name).lower()
+    if any(token in text for token in ("nvidia", "geforce", "rtx", "gtx", "quadro", "tesla")):
+        return "nvidia"
+    if any(token in text for token in ("amd", "radeon", "fidelityfx")):
+        return "amd"
+    if any(token in text for token in ("intel", "iris", "uhd graphics", "hd graphics", "arc a", "arc b", "arc pro")):
+        return "intel"
+    return None
+
+
+def latency_choice(gpu_name, supported_keys=("reflex", "anti_lag")):
+    """The single latency row for a GPU, or None when its vendor API is not offered yet."""
+    vendor = gpu_vendor(gpu_name)
+    info = LATENCY_VENDORS.get(vendor)
+    if info is None or info["key"] not in supported_keys:
+        return None
+    return {"vendor": vendor, **info}
+
+
+# Frame Generation providers persisted as frame_gen=0|1|2. Legacy XeSS Frame Generation
+# configs (3, xess, xefg) and other invalid values become Off; XeSS Frame Generation was
+# never available on Vulkan.
+FRAME_GEN_CHOICES = ("0", "1", "2")
+_FRAME_GEN_VALUES = {
+    "0": "0", "off": "0",
+    "1": "1", "dlss": "1",
+    "2": "2", "fsr3": "2",
+}
+
+
+def frame_gen_choice(ini):
+    """The Frame Generation picker value: 0 Off, 1 NVIDIA DLSS, 2 AMD FSR 3."""
+    value = str(ini.get("frame_gen", "0") or "0").strip().lower()
+    return _FRAME_GEN_VALUES.get(value, "0")
+
+
+def normalize_frame_generation(ini):
+    """Legacy cleanup: removed/unavailable Frame Generation values become Off."""
+    value = str(ini.get("frame_gen", "0")).strip().lower()
+    choice = _FRAME_GEN_VALUES.get(value)
+    if choice is None:
+        return {"frame_gen": "0"}
+    return {} if value == choice else {"frame_gen": choice}
+
+
+def frame_gen_selected(ini):
+    """True while a Frame Generation provider (DLSS or FSR 3) is selected."""
+    return frame_gen_choice(ini) != "0"
+
+
+def reflex_locked(ini):
+    """Reflex is forced on and its control disabled while Frame Generation is selected."""
+    return frame_gen_selected(ini)
