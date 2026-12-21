@@ -4,6 +4,77 @@ Uncharted: The Nathan Drake Collection PC port, by **BilalReloaded**
 ([YouTube](https://www.youtube.com/@BilalReloaded/videos), [GitHub](https://github.com/bc160201983)).
 Technical details of every item: [analysis/STATUS.md](analysis/STATUS.md).
 
+## 21 December 2026 (0.8.7)
+
+Player-facing highlights are in [tools/release-notes/v0.8.7.md](tools/release-notes/v0.8.7.md).
+
+- **HDR10 output** (PR #156, moistman7, and integration fixes): scene tone mapping and Rec.2020
+  PQ output through every upscaler, live HDR toggle and automatic fallback when HDR10 is not
+  offered, movie AutoHDR with Movie brightness, and HDR movie/output fixes. The HUD stays in SDR
+  brightness; SDR output is unchanged when HDR is off.
+- **Unified upscaling/AA UI and new upscalers** (PR #447, with #448/#449 integration): FSR 4.1.1
+  picker, DLSS 4.5 sharpening, XeSS through optional `libxess.dll`, live Quality presets and
+  launcher-managed vendor DLL downloads/updates (#444). Frame Generation for DLSS-G and FSR 3 FG,
+  with NVIDIA Reflex and AMD Anti-Lag (PR #449). Frame Generation no longer optimistically enables
+  unsupported runtimes; frames are not generated for cutscene movies.
+- **Frame Generation / temporal-upscaler correctness** (hardening batch): DLSS-G pixel-space
+  motion vectors are normalized for NGX (`{1/renderWidth, 1/renderHeight}`; FSR 3 keeps pixel-space
+  scale 1), the runtime/driver-reported MFG multiplier is honored up to eight output frames, and
+  DLSSG width/height are set explicitly. Provider failure flags, TAA history barriers, stale
+  frame-generation snapshots and live-HDR format races are cleared correctly on switches and
+  mode changes. FSR 3 FG contexts/conversion images and generated output images are released when
+  disabled or shrunk; DLSS/XeSS contexts shut down before device teardown. Reflex uses
+  `OUT_OF_BAND_PRESENT_START/END` markers and the following real frame's latency id.
+- **Movie FSR 1 and Movie sharpening** (PR #452, plus movie AutoHDR): an optional presenter GPU
+  pass for pre-rendered cutscenes only, independent of the gameplay upscaler and before HDR post;
+  separate RCAS sharpening (Movie sharpening, default 75); no-op on non-movie frames and no
+  generated movie frames. Embedded subtitles/letterboxing move with the movie frame.
+- **16:10 and ultrawide UI** (PR #445, #423/#424, and per-game HUD options): all three games fit
+  HUD/menus/title screens into a centred 16:9 area at 16:10 while 3D fills the screen; U2/U3 can
+  keep the 16:9 HUD area or use wide side placement. U3 reticle, pickup rings, light shafts and
+  lamp cones stay correct past 16:9; U2 water reflections use the full view.
+- **Gyro aiming** (PR #450): optional controller gyro aiming only while aiming, sensitivity
+  25-500%, up/down speed, invert Y, noise threshold and smoothing; pads without gyro unaffected.
+- **Launcher and packaging**: portable `launcher.json` in `analysis/uncharted-user` (PR #443,
+  thfrench); low-VRAM mode automatic at <=4.5 GiB; parallel shader warm-up choice Off/Auto/2-6
+  threads (legacy boolean settings migrate); package rebuilds preserve `analysis/` saves,
+  settings, caches and vendor DLL state (PR #451); `Start-Uncharted.cmd` uses the package's
+  Python and reports its version (Ender Arrieta); vendor-DLL updater/status/UI fixes.
+- **Update folders and Stop** (#387, #434/#436/#322): Stop lets the game exit so its temporary
+  view is removed (with fallback), failed launches remove stale views, a decrypted 1.02 update
+  is accepted without `sce_sys/param.sfo`, and update/PkgTool errors name the actual missing
+  files or failure. One game-folder module handles the per-game executables.
+- **Hardening from upstream ports**: texture authority/dirty-hash/eviction fixes (#5433, #5444,
+  #5229, #1374 adapted with original authors); lazy page-watcher state and page-backed SlotVector
+  (measured ~590 MiB less private RAM in U2); registry move-to-front and exact-size copy staging;
+  MP3 mid-stream reset and ATRAC9 input fixes; FSR-Vulkan FSR 3.1.6 transient frees, UMA fallback
+  and protected-memory policy; FSR history reset and compute-queue remap fix; 19 shadPS4
+  correctness backports and Mevlock/Supermedo shader/runtime fixes with original credits.
+- **Crash-time diagnostics**: local `crash-*.txt` reports and Windows minidumps for guest/GPU/host
+  faults, first-report-wins gating, graphics device-loss reporting, launcher report-path surfacing
+  and probe artifact pruning. Nothing is uploaded.
+- **Water ripple timing** (#414): for 1.02 executables of all three games, the water/rain
+  simulation step is clamped to real frame time (max 1/60 s); at 60 FPS and below behavior is
+  unchanged, above 60 FPS ripples no longer run fast. Launcher toggle `UNCHARTED_WATER_RIPPLE_DT`.
+- **Shader, cache and runtime fixes**: early fragment tests emitted only where safe
+  (`GOW3_EARLY_FRAGMENT_TESTS`, launcher toggle, default on); optional shader optimizations off by
+  default (`GOW3_FLATBUF_UBO`, dependent `GOW3_CONST_UBO`, `GOW3_FS_CONTRACT`,
+  `GOW3_RELAXED_FLOAT`) with meta/pipeline cache version bumps and per-offset tags. Runtime
+  registry/perf switches remain internal; `GOW3_PIPELINE_BINARIES` (experimental, off) now bounds
+  the stored cache to 256 KiB/file and 256 MiB default in `vk_pipeline_binary_guard.h`.
+- **Trophies**: trophy names/descriptions parsed from the player's own packs by `tools/trophy_names.py`
+  into `user/trophy/names.txt`; Trophies tab tooltips/popups/footer use them, with a live
+  `trophy_names` checkbox (default on) in the overlay and per-game launcher toggle. Missing caches
+  fall back to the old picture-only UI.
+- **Build and tests**: actions upgraded to checkout@v7/setup-python@v7/upload-artifact@v7; vendored
+  ImGui 1.93.1, magic_enum 0.10.0, miniz and Xbyak refreshed; FSR-Vulkan patches 0001-0006 kept
+  on pinned `c64f093`. Optional PGO/LTO workflow (`pgo=off|generate|use`, `lto` false default)
+  and `tools/pgo_profile.py` validation/merge tooling added; **no profile is committed or enabled**
+  and no PGO speedup is claimed. CI builds our DLSS bridge but does not package NVIDIA vendor DLLs.
+  Python tests: 200 tools tests OK (4 skipped), 17 PGO tool tests OK; C++ test targets added for
+  crash reports, runtime registry, copy staging, PGO/profile tooling, shader optimizations,
+  frame-generation math/latency markers and settings.
+
 ## 14 November 2026, evening (0.8.6)
 
 - **Launcher back to 0.8.4's** (#402 #401): 06b7775 (#269, the optional controller / PlayStation 5
