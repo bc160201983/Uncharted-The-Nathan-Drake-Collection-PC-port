@@ -15,9 +15,16 @@ add_compile_options(-fno-omit-frame-pointer)
 # (GOW3_PGO: off, generate = instrumented build writing into GOW3_PGO_DIR, use = build with that
 # profile). Covers gow3gpu and the static libraries linked into it. No -march: the same build
 # runs on the Steam Deck.
+#
+# Clang (including MSYS2 CLANG64 Windows builds) uses LLVM IR instrumentation: .profraw files
+# under GOW3_PGO_DIR are merged by tools/pgo_profile.py into merged.profdata, and build.sh checks
+# compiler/libc++ stamps and stale functions before and after compiling. GCC keeps the gcov
+# workflow (.gcda files in GOW3_PGO_DIR). Profile validation ideas adapted from Mevlock's PGO work
+# in Supermedo/uncharted_pc (6b41e7c, df8edb6, d34ca2b, 3c99d11; GPL-2.0-or-later).
 option(GOW3_LTO "Link-time optimization of gow3gpu" ON)
 set(GOW3_PGO "off" CACHE STRING "Profile-guided optimization: off, generate, use")
 set(GOW3_PGO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../pgo" CACHE PATH "Profile directory")
+set(GOW3_PGO_PROFILE "${GOW3_PGO_DIR}/merged.profdata" CACHE FILEPATH "Merged Clang IR profile for GOW3_PGO=use")
 if (GOW3_LTO)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT gow3_ipo_ok OUTPUT gow3_ipo_error)
@@ -27,7 +34,45 @@ if (GOW3_LTO)
         message(WARNING "LTO unavailable: ${gow3_ipo_error}")
     endif()
 endif()
-if (GOW3_PGO STREQUAL "generate")
+if (NOT GOW3_PGO MATCHES "^(off|generate|use)$")
+    message(FATAL_ERROR "GOW3_PGO must be off, generate or use (got '${GOW3_PGO}')")
+endif()
+set(GOW3_PGO_CLANG FALSE)
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(GOW3_PGO_CLANG TRUE)
+endif()
+if (GOW3_PGO MATCHES "^(generate|use)$" AND GOW3_PGO_CLANG)
+    # Functions local to a file (static functions, lambdas, anonymous namespaces) carry their
+    # source path in the IR profile name. Strip the checkout prefix up to gow3_pc (the folder
+    # containing gpu/ and src/) so a profile recorded in another worktree, a local clone or on
+    # the GitHub runner still matches. Names become "gpu/...;f" or "src/...;f" everywhere.
+    get_filename_component(gow3_pgo_root "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+    file(TO_CMAKE_PATH "${gow3_pgo_root}" gow3_pgo_root)
+    string(REGEX MATCHALL "/" gow3_pgo_seps "${gow3_pgo_root}/")
+    list(LENGTH gow3_pgo_seps gow3_pgo_depth)
+    add_compile_options("SHELL:-mllvm -static-func-strip-dirname-prefix=${gow3_pgo_depth}")
+endif()
+if (GOW3_PGO STREQUAL "generate" AND GOW3_PGO_CLANG)
+    # LLVM IR instrumentation: counters are atomic (the GPU, recording, preparation and copy
+    # threads run the same code). LLVM_PROFILE_FILE overrides the output path; the default
+    # writes under GOW3_PGO_DIR. gow3gpu.cpp writes and resets counters every 30 s so a run
+    # ending through _exit still leaves a usable profile without double-counting snapshots.
+    file(MAKE_DIRECTORY "${GOW3_PGO_DIR}")
+    add_compile_options(-fprofile-generate=${GOW3_PGO_DIR} -fprofile-update=atomic)
+    add_link_options(-fprofile-generate=${GOW3_PGO_DIR})
+    add_compile_definitions(GOW3_PGO_GENERATE GOW3_PGO_CLANG)
+elseif (GOW3_PGO STREQUAL "use" AND GOW3_PGO_CLANG)
+    if (NOT EXISTS "${GOW3_PGO_PROFILE}")
+        message(FATAL_ERROR "GOW3_PGO=use needs a merged Clang IR profile at ${GOW3_PGO_PROFILE}")
+    endif()
+    # Functions changed since the profile keep the normal optimization. Backend warnings name
+    # each function whose code changed (hash mismatch) or is new (no profile data); build.sh
+    # counts them from the build log and fails above GOW3_PGO_MAX_UNMATCHED.
+    add_compile_options(-fprofile-use=${GOW3_PGO_PROFILE}
+                        "SHELL:-mllvm -pgo-warn-missing-function"
+                        -Wbackend-plugin -Wno-error=backend-plugin
+                        -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled)
+elseif (GOW3_PGO STREQUAL "generate")
     # Atomic counters: the GPU, recording, preparation and copy threads run the same code.
     add_compile_options(-fprofile-generate=${GOW3_PGO_DIR} -fprofile-update=atomic)
     add_link_options(-fprofile-generate=${GOW3_PGO_DIR})

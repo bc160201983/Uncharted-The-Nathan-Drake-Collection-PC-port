@@ -19,6 +19,22 @@ on:
         description: 'Release tag (default: v + tools/VERSION)'
         type: string
         default: ''
+      pgo:
+        description: 'PGO build: off; generate = instrumented training runtime (never published; run gameplay with LLVM_PROFILE_FILE set); use = validated -fprofile-use from gow3_pc/pgo/merged.profdata (+ .json stamp) in the checkout'
+        type: choice
+        options:
+          - 'off'
+          - 'generate'
+          - 'use'
+        default: 'off'
+      pgo_max_unmatched:
+        description: 'PGO use only: maximum % of profiled functions allowed stale/new before the build fails (empty disables; default 10)'
+        type: string
+        default: '10'
+      lto:
+        description: 'Enable LTO (GOW3_LTO=ON) for the GPU/runtime build; off by default (not a measured win on its own)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write  # the release of a tag
@@ -66,10 +82,21 @@ jobs:
             spirv-tools:p spirv-headers:p spirv-cross:p
 
       - name: Build the runtime
+        env:
+          GOW3_PGO: ${{ github.event_name == 'workflow_dispatch' && inputs.pgo || 'off' }}
+          GOW3_PGO_MAX_UNMATCHED: ${{ github.event_name == 'workflow_dispatch' && inputs.pgo == 'use' && inputs.pgo_max_unmatched || '' }}
+          GOW3_PGO_REQUIRE_METADATA: ${{ github.event_name == 'workflow_dispatch' && inputs.pgo == 'use' && '1' || '0' }}
+          GOW3_LTO: ${{ github.event_name == 'workflow_dispatch' && inputs.lto && 'ON' || 'OFF' }}
         run: |
           git config --global --add safe.directory '*'
           export MSYS2_ROOT=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
           gow3_pc/build.sh
+
+      - name: Refuse to publish an instrumented training build
+        if: github.event_name == 'workflow_dispatch' && inputs.pgo == 'generate' && inputs.publish
+        run: |
+          echo '::error::PGO training builds (pgo=generate) are instrumented and cannot be published as releases.' >&2
+          exit 1
 
       # AMD FSR 4 native model files only. The workflow does not fetch or bundle NVIDIA DLSS:
       # players install the NVIDIA vendor DLLs themselves (the launcher's vendor DLL manager can
@@ -89,7 +116,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: Uncharted-windows
+          name: ${{ github.event_name == 'workflow_dispatch' && inputs.pgo == 'generate' && 'Uncharted-windows-pgo-training' || 'Uncharted-windows' }}
           path: dist/Uncharted-windows/
           if-no-files-found: error
 
@@ -100,7 +127,7 @@ jobs:
       # manually with publish=true (or push a vX.Y.Z tag) to release the package; an existing
       # release for that tag has its zip replaced and stays Latest.
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+        if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)) && (github.event_name != 'workflow_dispatch' || inputs.pgo != 'generate')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

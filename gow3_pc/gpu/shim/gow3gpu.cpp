@@ -466,10 +466,33 @@ u32 Gow3DisplayRefreshHz() {
     return hz;
 }
 
-#ifdef GOW3_PGO_GENERATE
+#if defined(GOW3_PGO_GENERATE) && defined(GOW3_PGO_CLANG)
+extern "C" int __llvm_profile_write_file(void);
+extern "C" void __llvm_profile_reset_counters(void);
+// Instrumented Clang build (GOW3_PGO=generate, LLVM IR instrumentation). The game often ends
+// through _exit (watchdog, guest exit), which skips the exit-time profile write, so write every
+// 30 s. The periodic-writer approach is adapted from Mevlock's bbgpu.cpp in
+// Supermedo/uncharted_pc commit 6b41e7c (GPL-2.0-or-later). The LLVM runtime appends each write
+// as another snapshot of the counters as they are; reset after a successful write so merging
+// the snapshots sums disjoint intervals instead of counting earlier intervals again.
+static void StartProfileWriter() {
+    std::thread([] {
+        Common::SetCurrentThreadName("gow3:pgo");
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(30));
+            const int result = __llvm_profile_write_file();
+            if (result == 0) {
+                __llvm_profile_reset_counters();
+            }
+            std::printf("PGO: profile written (%d)\n", result);
+            std::fflush(stdout);
+        }
+    }).detach();
+}
+#elif defined(GOW3_PGO_GENERATE)
 extern "C" void __gcov_dump(void);
 extern "C" void __gcov_reset(void);
-// Instrumented build (GOW3_PGO=generate): the game often ends through _exit (watchdog, guest
+// Instrumented GCC build (GOW3_PGO=generate): the game often ends through _exit (watchdog, guest
 // exit), which skips the profile write at exit. Write every 30 s and reset: the files sum the
 // intervals.
 static void StartProfileWriter() {

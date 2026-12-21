@@ -3,14 +3,58 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")"
 mkdir -p out
 # Windows: MSYS2 CLANG64 (packages in packaging/windows/README.md). The GPU library is static
-# there and CMake links gow3-probe.exe as well; no PGO (GCC-only flags), LTO off by default.
+# there and CMake links gow3-probe.exe as well; Clang IR PGO is described below, LTO off by default.
 case $(uname -s) in
 MINGW*|MSYS*)
     # shellcheck source=msys2-env.sh
     source ./msys2-env.sh
-    for tool in clang cmake ninja pkg-config; do
+    for tool in clang clang++ cmake ninja pkg-config; do
         command -v "$tool" >/dev/null || { echo "Need $tool from MSYS2 CLANG64 (packaging/windows/README.md)." >&2; exit 1; }
     done
+    # GOW3_PGO: off, generate (instrumented training build), use (validated profile from pgo/),
+    # or empty/auto = use when pgo/merged.profdata exists, else off. Profiles and stamps live
+    # under ignored pgo/ and out/pgo/; keep them local unless a representative run was verified.
+    # Profile validation ideas adapted from Mevlock's PGO commits in Supermedo/uncharted_pc
+    # (6b41e7c, df8edb6, d34ca2b, 3c99d11; GPL-2.0-or-later).
+    pgo=${GOW3_PGO:-auto}
+    if [[ $pgo == auto ]]; then
+        if [[ -f pgo/merged.profdata ]]; then pgo=use; else pgo=off; fi
+    fi
+    case $pgo in
+        off|generate|use) ;;
+        *) echo "GOW3_PGO must be off, generate, use or auto (got '$pgo')." >&2; exit 1 ;;
+    esac
+    python_bin=${PYTHON:-}
+    if [[ -z $python_bin ]]; then
+        python_bin=$(command -v python3 || command -v python || true)
+    fi
+    mkdir -p out pgo
+    pgo_win_dir=$(cygpath -m "$PWD/pgo" 2>/dev/null || printf '%s' "$PWD/pgo")
+    if [[ $pgo == use ]]; then
+        if [[ -z $python_bin ]]; then
+            echo 'PGO validation needs Python 3: install MSYS2 python or set PYTHON.' >&2
+            exit 1
+        fi
+        profile=${GOW3_PGO_PROFILE:-pgo/merged.profdata}
+        profile_native=$(cygpath -m "$profile" 2>/dev/null || printf '%s' "$profile")
+        if [[ ! -f $profile && ! -f $profile_native ]]; then
+            echo "GOW3_PGO=use needs $profile; record it with GOW3_PGO=generate and tools/pgo_profile.py merge." >&2
+            exit 1
+        fi
+        prepare_args=(prepare "$profile_native" --out-dir out/pgo --clangxx clang++)
+        if [[ ${GOW3_PGO_REQUIRE_METADATA:-0} == 1 ]]; then
+            prepare_args+=(--require-metadata)
+        fi
+        if [[ ${GOW3_PGO_ALLOW_COMPILER_MISMATCH:-0} == 1 ]]; then
+            prepare_args+=(--allow-compiler-mismatch)
+        fi
+        prepared=$("$python_bin" tools/pgo_profile.py "${prepare_args[@]}") || {
+            echo 'PGO profile validation failed; not building with an untrusted or mismatched profile.' >&2
+            exit 1
+        }
+        # CMake and clang need an absolute native path, not MSYS2's /d/... path.
+        pgo_profile=$(cygpath -m "$PWD/$prepared" 2>/dev/null || printf '%s' "$PWD/$prepared")
+    fi
     if [[ ! -f gpu/third_party/fsr-vulkan/CMakeLists.txt || ! -f gpu/third_party/imgui/imgui.h ||
           ! -f gpu/third_party/xbyak/xbyak/xbyak.h ]]; then
         git submodule update --init --recursive
@@ -20,9 +64,20 @@ MINGW*|MSYS*)
             git -C gpu/third_party/fsr-vulkan apply "$PWD/$patch"
         fi
     done
-    cmake -S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGOW3_PGO=off \
-        -DGOW3_LTO="${GOW3_LTO:-OFF}" -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ >/dev/null
-    echo "GPU library and loader: LTO ${GOW3_LTO:-OFF}"
+    cmake_args=(-S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGOW3_PGO="$pgo"
+        -DGOW3_LTO="${GOW3_LTO:-OFF}" -DGOW3_PGO_DIR="$pgo_win_dir"
+        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
+    if [[ $pgo == use ]]; then
+        cmake_args+=(-DGOW3_PGO_PROFILE="$pgo_profile")
+    fi
+    cmake "${cmake_args[@]}" >/dev/null
+    echo "GPU library and loader: LTO ${GOW3_LTO:-OFF}, PGO $pgo"
+    if [[ $pgo == generate ]]; then
+        echo "PGO training: this is an instrumented runtime. Run representative gameplay with"
+        echo "  LLVM_PROFILE_FILE=$pgo_win_dir/train-%p.profraw"
+        echo "set in the environment (snapshots are written every 30 s and at normal exit; %p keeps"
+        echo "processes apart), then merge them with tools/pgo_profile.py merge (see --help)."
+    fi
     if ! ninja -C out/gpu gow3-probe gow3-gpu-capabilities > out/gpu-build.log 2>&1; then
         grep -v '^\[' out/gpu-build.log | tail -40 >&2
         echo 'Build failed (full log: out/gpu-build.log)' >&2; exit 1
@@ -30,6 +85,20 @@ MINGW*|MSYS*)
     cp out/gpu/gow3-probe.exe out/gpu/gow3-gpu-capabilities.exe out/
     mkdir -p out/hdr
     cp hdr/*.spv out/hdr/
+    if [[ $pgo == use ]]; then
+        # How far the code moved from the profile: Clang's per-file warnings for functions whose
+        # code changed (hash mismatch) or that are new (no profile data). A clean/full build gives
+        # the whole picture; the threshold stops a mostly-unmatched profile from shipping silently.
+        max_unmatched=${GOW3_PGO_MAX_UNMATCHED-10}
+        check_args=(check-log --log out/gpu-build.log --profile "$profile_native")
+        if [[ -n $max_unmatched ]]; then
+            check_args+=(--max-unmatched "$max_unmatched")
+        fi
+        if ! "$python_bin" tools/pgo_profile.py "${check_args[@]}"; then
+            echo 'PGO profile check failed; not producing a PGO build from this profile.' >&2
+            exit 1
+        fi
+    fi
     echo "Built $PWD/out/gow3-probe.exe"
     exit 0
     ;;
