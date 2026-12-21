@@ -380,6 +380,10 @@ target_include_directories(motion-history-test PRIVATE ..)
 add_executable(motion-shader-test EXCLUDE_FROM_ALL ../tests/test_motion_shaders.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(motion-shader-test PRIVATE shim shadps4 third_party/gcn/include)
 target_link_libraries(motion-shader-test PRIVATE gow3gpu)
+add_executable(shader-optimization-test EXCLUDE_FROM_ALL ../tests/test_shader_optimizations.cpp ../tests/test_gpu_runtime_stubs.cpp)
+target_include_directories(shader-optimization-test PRIVATE shim shadps4 third_party/gcn/include)
+target_link_libraries(shader-optimization-test PRIVATE gow3gpu)
+target_compile_options(shader-optimization-test PRIVATE -fPIC)
 add_executable(png-decode-test EXCLUDE_FROM_ALL ../tests/test_png_decode.cpp shim/gow3_png.cpp)
 target_compile_options(png-decode-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_link_libraries(png-decode-test PRIVATE PkgConfig::FFMPEG)
@@ -459,7 +463,7 @@ add_dependencies(camera-motion-test host_shaders)
 # Vulkan-Hpp's dispatcher layout depends on NDEBUG. Match gow3gpu even in Debug
 # builds; tests enable their assertions after including the renderer headers.
 foreach(test pipeline-binary-cache-test pipeline-binary-initialization-test
-             motion-shader-test scene-resolution-test taa-shader-test camera-motion-test)
+             motion-shader-test shader-optimization-test scene-resolution-test taa-shader-test camera-motion-test)
     target_compile_definitions(${test} PRIVATE NDEBUG)
     if (WIN32)
         # The Windows renderer is static, so supply fault recovery in each test.
