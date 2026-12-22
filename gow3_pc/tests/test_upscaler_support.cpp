@@ -284,25 +284,24 @@ int main() {
         s.reflex = true;
         assert(ReflexActive());
 
-        // ActiveFrameGenProvider follows the selected upscaler and the support flags:
-        // DLSS Frame Generation needs the DLSS upscaler, FSR 3 works with every temporal
-        // upscaler (including TAA and XeSS) and never with Off.
+        // ActiveFrameGenProvider follows the support flags only: Frame Generation is independent
+        // of the upscaler/AA choice, including Off.
         ConfigureFrameGenSupport(true, nullptr, 3);
         ConfigureFsr3FrameGenSupport(true, nullptr);
         s.frame_gen = FrameGenDlss;
-        s.upscaler = UpscalerDlss;
-        assert(ActiveFrameGenProvider() == FrameGenDlss && FrameGenActive());
-        s.upscaler = UpscalerFsr4;
-        assert(ActiveFrameGenProvider() == -1 && FrameGenSelected() && !FrameGenActive());
+        for (int temporal : {int(UpscalerOff), int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr4Lite),
+                             int(UpscalerFsr4V07), int(UpscalerTaa), int(UpscalerDlss),
+                             int(UpscalerXess)}) {
+            s.upscaler = temporal;
+            assert(ActiveFrameGenProvider() == FrameGenDlss && FrameGenActive());
+        }
         s.frame_gen = FrameGenFsr3;
-        for (int temporal : {int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr4Lite),
+        for (int temporal : {int(UpscalerOff), int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr4Lite),
                              int(UpscalerFsr4V07),
                              int(UpscalerTaa), int(UpscalerDlss), int(UpscalerXess)}) {
             s.upscaler = temporal;
             assert(ActiveFrameGenProvider() == FrameGenFsr3 && FrameGenActive());
         }
-        s.upscaler = UpscalerOff;
-        assert(ActiveFrameGenProvider() == -1 && FrameGenSelected() && !FrameGenActive());
         // FSR 3 is 2x only: enabling support clamps a larger multiplier.
         s.frame_gen_multiplier = 6;
         ConfigureFsr3FrameGenSupport(true, nullptr);

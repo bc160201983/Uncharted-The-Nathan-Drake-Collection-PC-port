@@ -97,14 +97,15 @@ Known issues
   frames. The launcher and in-game Image tab choose Off, NVIDIA DLSS, AMD FSR 3.1.6,
   AMD FSR 4.0.2
   and a separate multiplier (2x-8x; clamped to what the selected provider supports).
-  * NVIDIA DLSS Frame Generation needs an RTX 40/50 GPU and NVIDIA DLSS selected as
-    Upscaling; 2x is available on RTX 40/50 and higher multipliers need an RTX 50-series GPU
-    (Multi Frame Generation) as supported by the driver.
+  * NVIDIA DLSS Frame Generation needs an RTX 40/50 GPU and works with any upscaler/AA
+    choice, including Off (where the existing TAA temporal path supplies the inputs).
+    2x is available on RTX 40/50 and higher multipliers need an RTX 50-series GPU
+    (Multi Frame Generation) as supported by the driver (or a runtime mod).
   * AMD FSR Frame Generation uses the bundled official FidelityFX SDK v2.4.0 Vulkan providers
     (3.1.6, or selectable 4.0.2 where offered for the GPU; 2x only: one generated frame per
-    rendered frame). It works with FSR 3.1.6, FSR 4.1.2 or Lite, TAA or DLSS selected as the
-    upscaler/anti-aliasing (not Off) on Vulkan GPUs supporting the provider. SDR and HDR10
-    output are supported.
+    rendered frame). It works with any temporal upscaler/AA or Off (using TAA for the temporal
+    inputs when needed) on Vulkan GPUs supporting the provider. SDR and HDR10 output are
+    supported.
   The port enables NVIDIA Reflex low latency (VK_NV_low_latency2) when the driver offers it,
   paces generated frames between rendered frames, and leaves VSync available while Frame
   Generation is on (VSync can be chosen on or off). While a Frame Generation provider is

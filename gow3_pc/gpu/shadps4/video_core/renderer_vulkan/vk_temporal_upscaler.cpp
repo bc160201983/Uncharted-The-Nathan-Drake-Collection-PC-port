@@ -509,7 +509,15 @@ bool TemporalUpscaler::OnFrameStart() {
             std::fclose(f);
         }
     }
-    const auto& settings = Gow3Settings::Get();
+    auto& settings = Gow3Settings::Get();
+    // Frame Generation may run without a user-selected temporal upscaler/AA (Upscaling Off or
+    // FSR 1 only). Its providers need the same depth/camera-motion inputs as temporal upscaling,
+    // so use the existing TAA temporal path internally in that case; TAA is the same capture
+    // path as FSR/DLSS/XeSS. When the user picks a temporal upscaler, that choice is untouched.
+    if (Gow3Settings::FrameGenActive() && settings.upscaler.load() == Gow3Settings::UpscalerOff) {
+        settings.upscaler = Gow3Settings::UpscalerTaa;
+        settings.fsr1 = false;
+    }
     if (hdr_live_native) {
         // Native SDR DLAA normally runs the in-place native upscaler (Run), which has no clean
         // HUDless/UI-redirect split. Frame Generation needs the composite path even in SDR so

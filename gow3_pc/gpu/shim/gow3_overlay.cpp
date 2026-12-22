@@ -458,30 +458,6 @@ std::string FrameGenLabel(const Gow3Settings::Values& s) {
     return {};
 }
 
-const char* FrameGenStatusText(const Gow3Settings::Values& s) {
-    static thread_local char text[160];
-    switch (s.frame_gen_status.load()) {
-    case Gow3Settings::FrameGenRuntimeWaiting:
-        return "waiting for upscaled game frames (0 generated frames so far)";
-    case Gow3Settings::FrameGenRuntimeActive:
-        std::snprintf(text, sizeof(text), "active: generating %d frame%s per rendered frame",
-                      s.frame_gen_generated.load(), s.frame_gen_generated.load() == 1 ? "" : "s");
-        return text;
-    case Gow3Settings::FrameGenRuntimeNoHudless:
-        return "0 generated frames: HUDless snapshot unavailable";
-    case Gow3Settings::FrameGenRuntimeNoUiAlpha:
-        return "0 generated frames: UI coverage alpha unavailable";
-    case Gow3Settings::FrameGenRuntimeCreateFailed:
-        return "0 generated frames: feature creation failed";
-    case Gow3Settings::FrameGenRuntimeEvalFailed:
-        return "0 generated frames: evaluation failed";
-    case Gow3Settings::FrameGenRuntimeProviderFailed:
-        return "0 generated frames: provider failed";
-    default:
-        return "off";
-    }
-}
-
 /// The low-latency API the presenter actually enables this frame, with Frame Generation's forced
 /// Reflex marked; empty when none is active. XeLL is gone (DirectX 12-only in the XeSS SDK).
 std::string LatencyLabel(const Gow3Settings::Values& s) {
@@ -798,7 +774,8 @@ void ImageTab() {
                     ? "NVIDIA DLSS is supported on this GPU; download the DLSS runtime in the "
                       "launcher."
                     : "Intel XeSS can be downloaded in the launcher.";
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.85f, 0.72f, 0.45f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                                  ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             ImGui::TextWrapped("%s", hint);
             ImGui::PopStyleColor();
         }
@@ -830,14 +807,11 @@ void ImageTab() {
             const bool dlss_available = s.dlss_frame_gen_supported.load();
             const bool fsr3_available = s.fsr3_frame_gen_supported.load();
             const bool fsr4_available = s.fsr4_frame_gen_supported.load();
-            const bool dlss_upscaler = upscaler == Gow3Settings::UpscalerDlss;
-            const bool any_upscaler = upscaler != Gow3Settings::UpscalerOff;
             const auto provider_usable = [&](int value) {
                 return value == Gow3Settings::FrameGenOff ||
-                       (value == Gow3Settings::FrameGenDlss && dlss_available && dlss_upscaler) ||
+                       (value == Gow3Settings::FrameGenDlss && dlss_available) ||
                        ((value == Gow3Settings::FrameGenFsr3 ||
                          value == Gow3Settings::FrameGenFsr4) &&
-                        any_upscaler &&
                         (value == Gow3Settings::FrameGenFsr3 ? fsr3_available : fsr4_available));
             };
             if (provider != Gow3Settings::FrameGenOff && !provider_usable(provider)) {
@@ -852,15 +826,15 @@ void ImageTab() {
             int provider_count = 0;
             provider_labels[provider_count] = "Off";
             provider_values[provider_count++] = Gow3Settings::FrameGenOff;
-            if (dlss_available && dlss_upscaler) {
+            if (dlss_available) {
                 provider_labels[provider_count] = "NVIDIA DLSS";
                 provider_values[provider_count++] = Gow3Settings::FrameGenDlss;
             }
-            if (fsr3_available && any_upscaler) {
+            if (fsr3_available) {
                 provider_labels[provider_count] = "AMD FSR 3.1.6";
                 provider_values[provider_count++] = Gow3Settings::FrameGenFsr3;
             }
-            if (fsr4_available && any_upscaler) {
+            if (fsr4_available) {
                 provider_labels[provider_count] = "AMD FSR 4.0.2";
                 provider_values[provider_count++] = Gow3Settings::FrameGenFsr4;
             }
@@ -868,37 +842,16 @@ void ImageTab() {
             ChoiceRow("Frame Generation", s.frame_gen, provider_labels,
                       provider_values, provider_count,
                       "Off by default. Generates in-between frames from the final frame, depth "
-                      "and camera motion. NVIDIA DLSS needs DLSS selected and an RTX 40/50 GPU "
-                      "with nvngx_dlssg.dll; AMD FSR 3.1.6 and FSR 4.0.2 are 2x and need any "
-                      "upscaler/AA other than Off (FSR 3.1.6, FSR 4.1.2 or Lite, unofficial "
-                      "FSR 4.0, TAA or DLSS). Experimental; costs some GPU time.");
+                      "and camera motion. NVIDIA DLSS needs an RTX 40/50 GPU with "
+                      "nvngx_dlssg.dll; AMD FSR 3.1.6 and FSR 4.0.2 are 2x. Frame Generation "
+                      "works with any upscaler/AA choice including Off (TAA supplies the "
+                      "temporal inputs automatically when no temporal upscaler is selected). "
+                      "Experimental; costs some GPU time.");
             ImGui::EndDisabled();
             if (s.dlss_rtx_gpu && !dlss_available) {
                 const char* problem = s.dlss_frame_gen_problem.load();
                 InfoRow("DLSS Frame Generation unavailable",
                         problem ? problem : "needs an NVIDIA RTX 40/50 GPU and nvngx_dlssg.dll");
-            }
-            if (dlss_available && !dlss_upscaler) {
-                InfoRow("DLSS Frame Generation",
-                        "select NVIDIA DLSS as Upscaling to enable it");
-            }
-            if (!fsr3_available) {
-                const char* problem = s.fsr3_frame_gen_problem.load();
-                if (problem) InfoRow("AMD FSR 3.1.6 Frame Generation unavailable", problem);
-            }
-            if (!fsr4_available) {
-                const char* problem = s.fsr4_frame_gen_problem.load();
-                if (problem) InfoRow("AMD FSR 4.0.2 Frame Generation unavailable", problem);
-            }
-            if ((fsr3_available || fsr4_available) && !any_upscaler) {
-                InfoRow("AMD FSR Frame Generation",
-                        "select an upscaler/AA other than Off (FSR 3.1.6, FSR 4.1.2 or Lite, "
-                        "unofficial FSR 4.0, TAA, DLSS or XeSS)");
-            }
-            const int fg_status = s.frame_gen_status.load();
-            if (provider != Gow3Settings::FrameGenOff ||
-                fg_status >= Gow3Settings::FrameGenRuntimeNoHudless) {
-                InfoRow("Frame Generation status", FrameGenStatusText(s));
             }
             // Multiplier: 2x..8x, clamped to what the selected provider supports (FSR is 2x).
             int max_multiplier = 8;
@@ -1041,11 +994,6 @@ void PerformanceTab() {
                   "Caps the frame rate, live. 60 is the PS4's; above 120 the game's movement breaks. With VSync, "
                   "a limit at or above the display's refresh rate makes the game follow the display (75 on a 75 Hz "
                   "monitor): the steadiest frame times. 40-55 are for tests.");
-        // At a 60 Hz vblank the game waits for the next vblank: above 60 FPS needs the faster
-        // vblank, which the launcher sets at start when its limit is above 60.
-        if (EmulatorSettings.GetVblankFrequency() <= 60 && (s.fps_limit == 0 || s.fps_limit > 60)) {
-            InfoRow("Effective limit", "60 FPS until the game is started with 120");
-        }
         static const char* const queued_labels[] = {"1 (recommended)", "2 (faster; U2 NPCs float)", "Unlimited"};
         ChoiceRow("Frames queued", s.frames_queued, queued_labels, G::FramesQueued.data(),
                   int(G::FramesQueued.size()), "More frames queued: steadier FPS, slower response to input.");

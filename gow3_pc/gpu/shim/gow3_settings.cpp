@@ -316,11 +316,11 @@ int ActiveFrameGenProvider() {
         return -1;
     }
     const int upscaler = v.upscaler.load();
-    const bool dlss_ready = v.dlss_frame_gen_supported.load() && upscaler == UpscalerDlss;
-    // FSR 3 Frame Generation shares the temporal inputs captured by the upscaler path for
-    // FSR 3, FSR 4, DLSS and TAA. Off (also FSR 1) captures none.
-    const bool fsr3_ready = v.fsr3_frame_gen_supported.load() && upscaler != UpscalerOff;
-    const bool fsr4_ready = v.fsr4_frame_gen_supported.load() && upscaler != UpscalerOff;
+    // Frame Generation is independent of the upscaler/AA choice: when no temporal upscaler is
+    // selected (Off / FSR 1), TemporalUpscaler runs its TAA path to supply the temporal inputs.
+    const bool dlss_ready = v.dlss_frame_gen_supported.load();
+    const bool fsr3_ready = v.fsr3_frame_gen_supported.load();
+    const bool fsr4_ready = v.fsr4_frame_gen_supported.load();
     switch (provider) {
     case FrameGenDlss:
         return dlss_ready ? FrameGenDlss : -1;
@@ -354,14 +354,6 @@ void ApplyUpscaling(bool fsr1, int upscaler) {
     }
     v.upscaler = upscaler;
     v.fsr1 = fsr1 && (upscaler == UpscalerOff || upscaler == UpscalerTaa);
-    // Do not leave an incompatible Frame Generation provider selected: DLSS Frame Generation
-    // needs the DLSS upscaler, and AMD FSR Frame Generation needs temporal inputs (Off has none).
-    if (v.frame_gen.load() == FrameGenDlss && upscaler != UpscalerDlss) {
-        v.frame_gen = FrameGenOff;
-    } else if ((v.frame_gen.load() == FrameGenFsr3 || v.frame_gen.load() == FrameGenFsr4) &&
-               upscaler == UpscalerOff) {
-        v.frame_gen = FrameGenOff;
-    }
 }
 
 const char* HdrToneMapperName(int mapper) {

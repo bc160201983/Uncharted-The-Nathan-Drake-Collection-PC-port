@@ -256,7 +256,8 @@ struct Values {
     /// NVIDIA DLSS driver preset hint (DlssPreset*); 0 follows the driver's default model.
     std::atomic<int> dlss_preset{DlssPresetDefault};
     /// Frame Generation provider (FrameGenProvider enum; off by default): NVIDIA DLSS
-    /// (nvngx_dlssg.dll, RTX 40/50, DLSS upscaler) or AMD FSR 3.1.6 native Vulkan.
+    /// (nvngx_dlssg.dll, RTX 40/50) or AMD FSR Frame Generation, both independent of the
+    /// temporal upscaler/AA choice.
     std::atomic<int> frame_gen{FrameGenOff};
     std::atomic<int> frame_gen_multiplier{2}; // total output multiplier: 2..8 (FSR 3: 2 only)
     std::atomic<int> frame_gen_status{FrameGenRuntimeOff};
