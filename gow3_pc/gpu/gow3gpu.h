@@ -78,8 +78,9 @@ void gow3gpu_mouse_inject(float dx, float dy);
  * ("SPACE", "F", UTF-8 arrows) or mouse source ("@LMB" "@RMB" "@MMB" "@X1" "@X2" "@WHEELUP"
  * "@WHEELDOWN"; "@MOUSE" for GOW3_PROMPT_RS_UP: the mouse moves the camera). Set 1, controllers
  * other than PlayStation ones: "#A" "#B" "#X" "#Y" "#LB" "#RB" "#LT" "#RT" "#LS" "#RS" "#MENU"
- * "#VIEW". "" keeps the PlayStation icon. set_device: 0 the game's PlayStation icons, 1 keyboard
- * and mouse (set 0), 2 another controller (set 1). */
+ * "#VIEW" "#DPAD_UP" "#DPAD_DOWN" "#DPAD_LEFT" "#DPAD_RIGHT"; Nintendo Switch Pro pads use
+ * "#NL" "#NR" "#ZL" "#ZR" "#PLUS" "#MINUS". "" keeps the PlayStation icon. set_device: 0 the
+ * game's PlayStation icons, 1 keyboard and mouse (set 0), 2 another controller (set 1). */
 enum {
     GOW3_PROMPT_CROSS, GOW3_PROMPT_CIRCLE, GOW3_PROMPT_SQUARE, GOW3_PROMPT_TRIANGLE,
     GOW3_PROMPT_L1, GOW3_PROMPT_R1, GOW3_PROMPT_L2, GOW3_PROMPT_R2, GOW3_PROMPT_L3, GOW3_PROMPT_R3,

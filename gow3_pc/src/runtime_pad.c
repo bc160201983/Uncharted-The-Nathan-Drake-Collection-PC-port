@@ -13,7 +13,8 @@
  * menu's Controls tab and the launcher's; GOW3_MOUSE=0, GOW3_MOUSE_SENS, GOW3_MOUSE_INVERT=1,
  * GOW3_PROMPTS and the maps override them at start) and apply live. Button icons in the games'
  * text follow the device used last (keys and mouse buttons as bound, or the controller's
- * buttons: the game's own for PlayStation controllers, Xbox-style for others;
+ * buttons: the game's own for PlayStation controllers, Xbox-style for others, Nintendo Switch
+ * Pro names on Nintendo pads;
  * gpu/shim/gow3_prompts.cpp), or the fixed choice. */
 #define _GNU_SOURCE
 #include "runtime.h"
@@ -22,6 +23,7 @@
 #include "runtime_gyro.h"
 #include "runtime_uc2mp_diag.h"
 #include "runtime_uc2mp_tick.h"
+#include "runtime_accessibility.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -436,7 +438,15 @@ static int prompts_fixed(void) { return controls.prompts; }
 /* The controller's icons: 0 the game's (PlayStation controllers, or none), 2 drawn from the
  * labels below (Xbox-style; Nintendo controllers get their own letters). */
 static int pad_prompt_style;
+static int pad_is_nintendo(SDL_Gamepad *g) {
+    const SDL_GamepadType type=g ? SDL_GetGamepadType(g) : SDL_GAMEPAD_TYPE_UNKNOWN;
+    return type==SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO ||
+           type==SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
+           type==SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT ||
+           type==SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
+}
 static const char *pad_prompt(SDL_Gamepad *g, int xbox_letters, int button) {
+    const int nintendo=g && !xbox_letters && pad_is_nintendo(g);
     switch (button) {
     case SDL_GAMEPAD_BUTTON_SOUTH: case SDL_GAMEPAD_BUTTON_EAST:
     case SDL_GAMEPAD_BUTTON_WEST: case SDL_GAMEPAD_BUTTON_NORTH:
@@ -448,13 +458,17 @@ static const char *pad_prompt(SDL_Gamepad *g, int xbox_letters, int button) {
         case SDL_GAMEPAD_BUTTON_LABEL_Y: return "#Y";
         default: return "";
         }
-    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return "#LB";
-    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return "#RB";
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return nintendo ? "#NL" : "#LB";
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return nintendo ? "#NR" : "#RB";
     case SDL_GAMEPAD_BUTTON_LEFT_STICK: return "#LS";
     case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return "#RS";
-    case SDL_GAMEPAD_BUTTON_START: return "#MENU";
-    case SDL_GAMEPAD_BUTTON_BACK: return "#VIEW";
-    default: return ""; /* the d-pad, touchpad and sticks keep the game's pictures */
+    case SDL_GAMEPAD_BUTTON_START: return nintendo ? "#PLUS" : "#MENU";
+    case SDL_GAMEPAD_BUTTON_BACK: return nintendo ? "#MINUS" : "#VIEW";
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return "#DPAD_UP";
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return "#DPAD_DOWN";
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return "#DPAD_LEFT";
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "#DPAD_RIGHT";
+    default: return ""; /* sticks and other unmapped buttons keep the game's pictures */
     }
 }
 /* When the controller or the controls change: its style and its labels (from the pad map). */
@@ -475,12 +489,14 @@ static void publish_pad_prompts(SDL_Gamepad *g) {
     for (int i=0;i<=GOW3_PROMPT_RIGHT;++i)
         for (size_t j=0;j<pad_map.count;++j)
             if (pad_map.entries[j].ps==buttons[i]) { labels[i]=pad_prompt(g,xbox_letters,pad_map.entries[j].source); break; }
-    if (!*labels[GOW3_PROMPT_L2]) labels[GOW3_PROMPT_L2]="#LT"; /* the triggers (not remapped) */
-    if (!*labels[GOW3_PROMPT_R2]) labels[GOW3_PROMPT_R2]="#RT";
+    const int nintendo=g && !xbox_letters && pad_is_nintendo(g);
+    if (!*labels[GOW3_PROMPT_L2]) labels[GOW3_PROMPT_L2]=nintendo ? "#ZL" : "#LT"; /* triggers (not remapped) */
+    if (!*labels[GOW3_PROMPT_R2]) labels[GOW3_PROMPT_R2]=nintendo ? "#ZR" : "#RT";
     /* Non-PlayStation pads have no touchpad: the left touchpad click is Back/View (with L1 held
      * for the left side), so the drawn controller set shows the View button instead of leaving
      * the game's PlayStation touchpad picture on screen (#135). */
-    if (!*labels[GOW3_PROMPT_TOUCHPAD] && pad_prompt_style==2) labels[GOW3_PROMPT_TOUCHPAD]="#VIEW";
+    if (!*labels[GOW3_PROMPT_TOUCHPAD] && pad_prompt_style==2)
+        labels[GOW3_PROMPT_TOUCHPAD]=pad_prompt(g,xbox_letters,SDL_GAMEPAD_BUTTON_BACK);
     gow3gpu_prompts_set_labels(1,labels,GOW3_PROMPT_COUNT);
 }
 /* Devices used in the current sample (sample_host), for update_prompt_device. */
@@ -677,6 +693,31 @@ static void gyro_tick(PadData *d, int aiming) {
     gyro_filter_sample(&gyro_filter,&cfg,raw[0],raw[1],d->timestamp,aiming,&sx,&sy);
     if (aiming) gyro_add_stick(d,sx,sy);
 }
+/* Accessibility (#329): GOW3_QTE_HOLD=1 (launcher Controls -> Accessibility) pulses held face
+ * buttons through runtime_accessibility.h. Off by default because prompts that ask to HOLD a
+ * button need a continuous press; turn it off for those QTEs. Only the host-to-game pad state
+ * is pulsed, never the player's physical input. */
+static int qte_hold_enabled(void) {
+    static int enabled=-1;
+    if (enabled<0) {
+        const char *e=getenv("GOW3_QTE_HOLD");
+        enabled=e && e[0] && strcmp(e,"0")!=0;
+    }
+    return enabled;
+}
+static void qte_hold_face_buttons(PadData *d) {
+    static const uint32_t face[4]={BTN_CROSS,BTN_CIRCLE,BTN_SQUARE,BTN_TRIANGLE};
+    static uint64_t since[4];
+    static uint32_t last;
+    static int logged;
+    const int enabled=qte_hold_enabled();
+    if (enabled && !logged) {
+        logged=1;
+        printf("Runtime: accessibility: hold-to-repeat face buttons on\n");
+        fflush(stdout);
+    }
+    d->buttons=qte_hold_buttons(d->buttons,face,d->timestamp,since,&last,enabled);
+}
 static void sample_host(PadData *d) {
     memset(d,0,sizeof(*d));
     d->left_x=d->left_y=d->right_x=d->right_y=128;
@@ -738,6 +779,7 @@ static void sample_host(PadData *d) {
         key_axis(&d->right_y,held[RS_UP],held[RS_DOWN]);
     }
     if (sample_mouse(d)) keyboard_used=1;
+    qte_hold_face_buttons(d);
     if (d->buttons & BTN_L2) d->l2=255;
     __atomic_store_n(&pad_aim_held,(d->buttons & BTN_L2) || d->l2>30,__ATOMIC_RELAXED);
     if (d->buttons & BTN_R2) d->r2=255;

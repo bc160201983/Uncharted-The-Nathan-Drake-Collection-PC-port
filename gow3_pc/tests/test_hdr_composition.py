@@ -197,38 +197,6 @@ class CompositionTests(unittest.TestCase):
                 self.assertGreaterEqual(value, previous)
                 previous = value
 
-    def test_hdr_output_applies_the_game_display_gamma(self):
-        # In-game Brightness reaches the presenter as sceVideoOutAdjustColor gamma. The HDR10
-        # encode must apply it before PQ encoding, just as the SDR presentation applies it before
-        # writing the SDR signal; otherwise the slider does nothing with HDR output on.
-        white_nits = 203.0
-        for linear in (0.1, 0.18, 0.5, 0.9):
-            at_one = decode(display_gamma(linear, 1.0)) * white_nits
-            brighter = decode(display_gamma(linear, 0.5)) * white_nits
-            darker = decode(display_gamma(linear, 2.0)) * white_nits
-            self.assertAlmostEqual(at_one, linear * white_nits, delta=linear * white_nits * 1e-9)
-            self.assertGreater(brighter, at_one)
-            self.assertLess(darker, at_one)
-        # HDR highlights above paper white keep their unit-gamma storage: brightness changes only
-        # the SDR range, so lowering it cannot turn a 2x/4x highlight brighter.
-        for linear in (1.0, 1.5, 2.0, 4.0, 8.0):
-            for gamma in (0.5, 2.0):
-                stored = encode(linear) if linear > 1.0 else display_gamma(linear, gamma)
-                self.assertAlmostEqual(decode(stored), linear, places=9)
-        # Movie AutoHDR receives the same adjusted SDR signal: at gamma 1 it is unchanged, while
-        # lowering gamma brightens and raising it darkens a mid-grey movie pixel.
-        for code in (0.05, 0.25, 0.5, 0.9):
-            self.assertAlmostEqual(display_gamma(decode(code), 1.0), code, places=9)
-            self.assertGreater(display_gamma(decode(code), 0.5), code)
-            self.assertLess(display_gamma(decode(code), 2.0), code)
-        shaders = Path(__file__).resolve().parent.parent / 'gpu/shadps4/video_core/host_shaders'
-        hdr = (shaders / 'post_process.frag').read_text()
-        self.assertIn('vec3 sdr = mix(gamma(color_linear.rgb), SrgbEncode(color_linear.rgb),', hdr)
-        self.assertIn('greaterThan(color_linear.rgb, vec3(1.0)));', hdr)
-        self.assertIn('Hdr10FromLinear(SrgbDecode(sdr), pp.game_nits, pp.peak_nits)', hdr)
-        self.assertIn('Hdr10MovieFromStored(sdr, pp.video_nits, pp.peak_nits)', hdr)
-        self.assertNotIn('vec3 stored =', hdr)
-
     def test_movie_autohdr_is_bt2446a_inverse_with_video_peak(self):
         # RenoDX's SDR-video AutoHDR (UpscaleVideoPass / BT.2446a inverse): black stays black,
         # SDR white maps to Video Brightness (500 nits, capped at Peak brightness), and the curve

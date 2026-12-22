@@ -1478,7 +1478,7 @@ void ControlsTab() {
         changed |= PercentRow("Mouse aim sensitivity", s.mouse_aim_sens, 25, 1000,
                               "While aiming (the aim button held): the mouse sensitivity times this. Below 100% "
                               "makes aiming finer.");
-        changed |= PercentRow("Mouse up/down speed", s.mouse_vertical, 25, 300,
+        changed |= PercentRow("Mouse up/down speed", s.mouse_vertical, 25, 1000,
                               "Looking up and down compared with left and right.");
         Row("Invert mouse up/down");
         bool invert = s.mouse_invert;

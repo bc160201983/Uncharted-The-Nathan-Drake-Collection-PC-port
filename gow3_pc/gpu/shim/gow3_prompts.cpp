@@ -489,7 +489,8 @@ void DrawMouse(Painter& p, Pass pass, float cx, float cy, float h, float room, M
 }
 
 // Controller buttons in the Xbox style ("#A" "#B" "#X" "#Y" "#LB" "#RB" "#LT" "#RT" "#LS" "#RS"
-// "#MENU" "#VIEW"): dark buttons with light rims; the face buttons' letters and glows in their
+// "#MENU" "#VIEW" "#DPAD_UP"...), and Nintendo Switch Pro names ("#NL" "#NR" "#ZL" "#ZR"
+// "#PLUS" "#MINUS"): dark buttons with light rims; the face buttons' letters and glows in their
 // colours.
 Rgb FaceColor(char letter) {
     switch (letter) {
@@ -534,12 +535,13 @@ void DrawPadButton(Painter& p, Pass pass, float cx, float cy, float w, float h, 
         const Rgb color = FaceColor(name[0]);
         DrawShape(p, pass, [=](float x, float y) { return std::hypot(x - cx, y - cy) - r; }, edge, cy - r,
                   2 * r, Mix(glow, color, 0.6f), name, cx, cy, 0.95f * r, 1.3f * r, color);
-    } else if (name == "LB" || name == "RB") { // bumper: wide, short, rounder on top
+    } else if (name == "LB" || name == "RB" || name == "NL" || name == "NR") { // bumper: wide, short, rounder on top
         const float hw = std::min(0.5f * w, 0.85f * h), hh = 0.3f * h;
+        const std::string text = name == "NL" ? "L" : name == "NR" ? "R" : name;
         DrawShape(p, pass, [=](float x, float y) {
             return RoundBox(x, y, cx, cy, hw, hh, (y < cy ? 0.9f : 0.45f) * hh);
-        }, edge, cy - hh, 2 * hh, glow, name, cx, cy, 0.95f * hh, 1.5f * hw, ink, 0.9f);
-    } else if (name == "LT" || name == "RT") { // trigger: tall, round top
+        }, edge, cy - hh, 2 * hh, glow, text, cx, cy, 0.95f * hh, 1.5f * hw, ink, 0.9f);
+    } else if (name == "LT" || name == "RT" || name == "ZL" || name == "ZR") { // trigger: tall, round top
         const float hw = 0.36f * h, hh = 0.47f * h;
         DrawShape(p, pass, [=](float x, float y) {
             return RoundBox(x, y, cx, cy, hw, hh, (y < cy ? 0.95f : 0.35f) * hw);
@@ -548,7 +550,7 @@ void DrawPadButton(Painter& p, Pass pass, float cx, float cy, float w, float h, 
         const float r = 0.47f * side;
         DrawShape(p, pass, [=](float x, float y) { return std::hypot(x - cx, y - cy) - r; }, edge, cy - r,
                   2 * r, glow, name, cx, cy, 0.62f * r, 1.4f * r, ink, 0.9f);
-    } else if (name == "MENU" || name == "VIEW") { // small round buttons with their symbols
+    } else if (name == "MENU" || name == "VIEW" || name == "PLUS" || name == "MINUS") { // small round buttons with their symbols
         const float r = 0.36f * side;
         DrawShape(p, pass, [=](float x, float y) { return std::hypot(x - cx, y - cy) - r; }, edge, cy - r,
                   2 * r, glow, "", cx, cy, 0, 0, ink);
@@ -556,7 +558,13 @@ void DrawPadButton(Painter& p, Pass pass, float cx, float cy, float w, float h, 
             return;
         }
         const float line = std::max(1.0f, 0.1f * r);
-        if (name == "MENU") { // three lines
+        if (name == "PLUS" || name == "MINUS") { // + or - (Switch Pro Start / Back)
+            const float arm = 0.48f * r;
+            p.Fill([=](float x, float y) { return Segment(x, y, cx - arm, cy, cx + arm, cy) - line; }, ink);
+            if (name == "PLUS") {
+                p.Fill([=](float x, float y) { return Segment(x, y, cx, cy - arm, cx, cy + arm) - line; }, ink);
+            }
+        } else if (name == "MENU") { // three lines
             for (int i = -1; i <= 1; ++i) {
                 const float y0 = cy + i * 0.32f * r;
                 p.Fill([=](float x, float y) { return Segment(x, y, cx - 0.45f * r, y0, cx + 0.45f * r, y0) - line; },
@@ -570,6 +578,19 @@ void DrawPadButton(Painter& p, Pass pass, float cx, float cy, float w, float h, 
             p.Fill([=](float x, float y) { return RoundBox(x, y, cx + 0.14f * r, cy + 0.14f * r, s, s, 0.2f * s); },
                    ink);
         }
+    } else if (name.rfind("DPAD_", 0) == 0) { // one d-pad direction: dark round button with an arrow
+        const float r = 0.43f * side;
+        DrawShape(p, pass, [=](float x, float y) { return std::hypot(x - cx, y - cy) - r; }, edge, cy - r,
+                  2 * r, glow, "", cx, cy, 0, 0, ink);
+        if (pass == Pass::Glow) {
+            return;
+        }
+        int dx = 0, dy = 0;
+        if (name == "DPAD_UP") dy = -1;
+        else if (name == "DPAD_DOWN") dy = 1;
+        else if (name == "DPAD_LEFT") dx = -1;
+        else if (name == "DPAD_RIGHT") dx = 1;
+        DrawArrow(p, cx, cy, 0.56f * side, dx, dy);
     }
 }
 
@@ -603,10 +624,14 @@ void DrawCluster(Painter& p, const Cell& c, const std::string& up, const std::st
     const float cx = c.x + c.w / 2.0f, cy = c.y + c.h / 2.0f;
     const float row0 = cy - (s + gap) / 2, row1 = cy + (s + gap) / 2;
     for (const Pass pass : {Pass::Glow, Pass::Body}) {
-        DrawKey(p, pass, cx, row0, s, s, up);
-        DrawKey(p, pass, cx - (s + gap), row1, s, s, left);
-        DrawKey(p, pass, cx, row1, s, s, down);
-        DrawKey(p, pass, cx + (s + gap), row1, s, s, right);
+        const auto draw = [&](float x, float y, const std::string& label) {
+            if (!label.empty() && label[0] == '#') DrawBinding(p, pass, x, y, s, s, label);
+            else DrawKey(p, pass, x, y, s, s, label);
+        };
+        draw(cx, row0, up);
+        draw(cx - (s + gap), row1, left);
+        draw(cx, row1, down);
+        draw(cx + (s + gap), row1, right);
     }
 }
 

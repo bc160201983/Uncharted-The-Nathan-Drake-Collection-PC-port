@@ -342,7 +342,7 @@ FIXED_ON_ENV = {
     "UNCHARTED_WATER_RIPPLE_DT": "1",
 }
 LAUNCHER_DEFAULTS = {"game": "u1", "diagnostics": True, "game_dir": "", "check_updates": True, "language": "1",
-                     "unlock": False, "parallel_warmup": "off",
+                     "unlock": False, "parallel_warmup": "off", "qte_hold": False,
                      **{key: default for key, (_, default) in HARDENING_TOGGLES.items()}}
 
 
@@ -711,7 +711,7 @@ MOUSE_SENSITIVITIES = [("0.5", "0.5x"), ("0.75", "0.75x"), ("1.0", "1x"), ("1.5"
 # While aiming (times the sensitivity) and up/down compared with left/right (the in-game menu's
 # Controls tab has the same as sliders).
 MOUSE_FACTORS = [("0.5", "0.5x"), ("0.75", "0.75x"), ("1.0", "1x"), ("1.25", "1.25x"), ("1.5", "1.5x"),
-                 ("2.0", "2x")]
+                 ("2.0", "2x"), ("3.0", "3x"), ("4.0", "4x"), ("5.0", "5x"), ("10.0", "10x")]
 MOUSE_AIM_FACTORS = [("0.5", "0.5x"), ("1.0", "1x"), ("2.0", "2x"), ("3.0", "3x"), ("5.0", "5x"),
                      ("10.0", "10x")]
 # Gyro aiming (runtime_gyro.h, runtime_pad.c), applied only while aiming with a gun (hold the
@@ -3226,6 +3226,19 @@ class Launcher:
         self.widgets["vibration"] = Toggle(rumble, self.s, settings.get("vibration", True),
                                            lambda v: self.change_game_setting("vibration", v))
         self.widgets["vibration"].pack(side="left", padx=(self.px(8), 0))
+        # Accessibility (#329): holding a face button repeats it for mash QTEs.
+        access = tk.Frame(page, bg=BG)
+        access.pack(side="top", fill="x", pady=(self.px(10), 0))
+        tk.Label(access, text="Accessibility: hold instead of mashing face buttons",
+                 font=self.f_body_bold, bg=BG, fg=TEXT).pack(side="left")
+        self.widgets["qte_hold"] = Toggle(access, self.s, self.config.get("qte_hold", False),
+                                          lambda v: self.change_config("qte_hold", bool(v)))
+        self.widgets["qte_hold"].pack(side="left", padx=(self.px(8), 0))
+        tk.Label(page, text="On: holding Cross, Circle, Square or Triangle repeats the button about eight times "
+                            "a second, so mash QTEs can be done by holding. Turn it off for QTEs that ask you "
+                            "to hold a button continuously. Works with keyboard, mouse buttons and controllers.",
+                 font=self.f_small, bg=BG, fg=MUTED, anchor="w", justify="left",
+                 wraplength=self.px(1080)).pack(side="top", fill="x")
         icons = tk.Frame(page, bg=BG)
         icons.pack(side="top", fill="x", pady=(self.px(10), 0))
         tk.Label(icons, text="Button icons", font=self.f_body_bold, bg=BG, fg=TEXT).pack(side="left")
@@ -4577,6 +4590,7 @@ class Launcher:
         env["GOW3_MOVIE_STRETCH"] = "1" if self.config.get("movie_stretch", False) else "0"
         env["UNCHARTED_UNLOCK"] = "1" if self.config.get("unlock", False) else "0"
         env["UNCHARTED_UNLOCK_REWARDS"] = "1" if self.config.get("unlock_rewards", False) else "0"
+        env["GOW3_QTE_HOLD"] = "1" if self.config.get("qte_hold", False) else "0"
         # The launching game's HUD placement; the per-game values below keep each game's own
         # setting when the Collection menu switches games.
         hud, wide_area = hud_launch_settings(self.config, game["key"])

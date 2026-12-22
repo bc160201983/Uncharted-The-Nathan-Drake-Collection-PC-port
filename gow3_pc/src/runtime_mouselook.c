@@ -1112,6 +1112,56 @@ static ABI void *u1_rail_look_input(unsigned char *camera, unsigned char *look, 
     return NULL;
 }
 
+/* GitHub #250: Uncharted 1's stationary machine gun without the aim button uses the non-zoom
+ * CameraControlAiming update (0xa1750, vtable 0x927120 + 0x98). The rail hook above only covers
+ * CameraControlRailVehicle (the jeep); the RMB aim hook below is inside CameraControlZoom and
+ * is gated on aim held. CameraControlAiming reads the right stick through params+0x10 ->
+ * input+8/+0xc and turns its quaternion/scalar directly:
+ *   full yaw = -X' * tune[0x14] * camera_speed * (pi/180)    (camera + 0x1f0)
+ *   pitch     = clamp(old - Y' * tune[0x18] * camera_speed, -tune[0x08], tune[0x04])
+ * with camera_speed = *(float *)(image + 0xa4cb10) and the game's invert options applied by the
+ * getters (image + 0x95ca20/0x95ca24). While RMB is held the verified Zoom hook keeps the mouse;
+ * otherwise inject the equivalent right-stick deflection into copies of params and input so the
+ * game's own quaternion, clamp and smoothing run unchanged. GOW3_MOUSE_LOOK_U1_AIMING=0: the old
+ * stick emulation again. */
+static int u1_aiming_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *e = getenv("GOW3_MOUSE_LOOK_U1_AIMING");
+        enabled = !(e && e[0] == '0');
+    }
+    return enabled;
+}
+static ABI void *u1_aiming_camera_input(unsigned char *out, unsigned char *camera, unsigned char *params) {
+    (void)out;
+    if (!u1_aiming_enabled() || !camera || !params || runtime_pad_aim_held()) return NULL;
+    const unsigned char *input = *(const unsigned char *const *)(params + 0x10);
+    const float *tune = *(const float *const *)(camera + 0x1e0);
+    const float speed = *(const float *)(image + 0xa4cb10);
+    if (!input || !tune || !isfinite(speed) || fabsf(speed) <= 1e-6f) return NULL;
+    const float yaw_rate = tune[0x14 / 4], pitch_rate = tune[0x18 / 4];
+    float dx = 0, dy = 0;
+    if (!take_mouse(&dx, &dy) || (dx == 0.0f && dy == 0.0f)) return NULL;
+    const float per_count = look_scale();
+    float sx = 0.0f, sy = 0.0f;
+    if (dx != 0.0f && isfinite(yaw_rate) && fabsf(yaw_rate) > 1e-6f) {
+        /* Full yaw per update is -X * S * tune[0x14] * pi/180 radians. */
+        sx = dx * per_count / (yaw_rate * speed * 0.017453292f);
+    }
+    if (dy != 0.0f && isfinite(pitch_rate) && fabsf(pitch_rate) > 1e-6f) {
+        /* The game pitch scalar is in degrees: convert the radian mouse turn to degrees. */
+        sy = dy * per_count * look_invert() * 57.29578f / (pitch_rate * speed);
+    }
+    if (!isfinite(sx) || !isfinite(sy) || (sx == 0.0f && sy == 0.0f)) return NULL;
+    static _Thread_local unsigned char shadow_params[0x18], shadow_input[0x10];
+    memcpy(shadow_params, params, sizeof(shadow_params));
+    memcpy(shadow_input, input, sizeof(shadow_input));
+    *(float *)(shadow_input + 8) += sx;
+    *(float *)(shadow_input + 0xc) += sy;
+    *(unsigned char **)(shadow_params + 0x10) = shadow_input;
+    return shadow_params;
+}
+
 /* gow3 24 Oct 2026: direct mouse aim and cover cameras in Uncharted 2 and 3. While the aim button is
  * held the games turn their aim (zoom) cameras by the right stick through a shared aim function
  * (U3 0x9285c0, U2 0x71a1b0) with a dead zone, a response curve and a turn rate that ramps up while
@@ -1313,7 +1363,10 @@ static ABI void *u2_aim_camera_input(unsigned char *camera, unsigned char *param
  * is summed, and each controller remembers how much of it it already has: every camera gets each
  * turn once. A new controller that starts where the last turned direction ended (within 3 degrees)
  * already has the turns; one that starts elsewhere (the game's own direction after a roll) gets them
- * on top. The follow camera's invert options apply (U1 has no separate aim ones that we know of).
+ * on top. A continuing controller already has the press's earlier turns, but not the current
+ * call's newly taken dx/dy, so those are subtracted when initializing it (otherwise the first
+ * mouse movement of a new continuing aim camera in a frame was consumed but never applied).
+ * The follow camera's invert options apply (U1 has no separate aim ones that we know of).
  * GOW3_MOUSE_LOOK_U1_AIM=0: the mouse is the stick while aiming again. */
 static int u1_aim_enabled(void) {
     static int enabled = -1;
@@ -1369,8 +1422,8 @@ static ABI void *u1_aim_input(unsigned char *out, unsigned char *controller, voi
                                     (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]));
         const int continues = u1_press.have_last && lengths > 0.0f && dot > 0.9986f * lengths;
         u1_press.given[slot].controller = controller;
-        u1_press.given[slot].dx = continues ? u1_press.dx : 0.0f;
-        u1_press.given[slot].dy = continues ? u1_press.dy : 0.0f;
+        u1_press.given[slot].dx = continues ? u1_press.dx - dx : 0.0f;
+        u1_press.given[slot].dy = continues ? u1_press.dy - dy : 0.0f;
     }
     u1_press.given[slot].used = ++u1_press.clock;
     const float turn_x = u1_press.dx - u1_press.given[slot].dx, turn_y = u1_press.dy - u1_press.given[slot].dy;
@@ -1457,6 +1510,51 @@ static ABI void *u2_cover_camera_input(unsigned char *location, unsigned char *c
     return NULL;
 }
 
+/* GitHub #250: Uncharted 2's mounted gun/turret without the aim button uses the non-zoom
+ * CameraControlAiming update (0x40fd10, vtable 0xffead0 + 0xe0), which directly reads the right
+ * stick (params + 0x5c / + 0x60) and has no dead zone or ramp:
+ *   yaw   += -RX' * tune[0x14]^2 * (pi/360)   (quaternion camera + 0x170)
+ *   pitch  = clamp(pitch - RY' * tune[0x18] * dt, -tune[0x08], tune[0x04])
+ * The existing U2 aim hook is CameraControlZoom (0x450e40) and only runs while RMB is held, so
+ * without RMB this camera's right stick came from the slow mouse-as-stick emulation. While RMB is
+ * held we leave the mouse to the verified Zoom hook; otherwise inject the equivalent right-stick
+ * deflection into a thread-local copy of the input, and let the game's own quaternion/clamp math
+ * run unchanged. GOW3_MOUSE_LOOK_U2_AIMING=0: the old stick emulation again. */
+static int u2_aiming_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *e = getenv("GOW3_MOUSE_LOOK_U2_AIMING");
+        enabled = !(e && e[0] == '0');
+    }
+    return enabled;
+}
+static ABI void *u2_aiming_camera_input(unsigned char *out, unsigned char *camera, unsigned char *params) {
+    (void)out;
+    if (!u2_aiming_enabled() || !camera || !params || runtime_pad_aim_held()) return NULL;
+    const float *tune = *(const float *const *)(camera + 0x160);
+    const unsigned char *ctx = *(const unsigned char *const *)(image + 0x1161ee8);
+    const unsigned char *clock = ctx ? *(const unsigned char *const *)(ctx + 0x70) : NULL;
+    if (!tune || !clock) return NULL;
+    const float dt = *(const float *)(clock + 0x14);
+    const float yaw_rate = tune[0x14 / 4], pitch_rate = tune[0x18 / 4];
+    float dx = 0, dy = 0;
+    if (!take_mouse(&dx, &dy) || (dx == 0.0f && dy == 0.0f)) return NULL;
+    const float per_count = look_scale();
+    float sx = 0.0f, sy = 0.0f;
+    if (dx != 0.0f && isfinite(yaw_rate) && yaw_rate * yaw_rate > 1e-8f) {
+        sx = dx * per_count / (yaw_rate * yaw_rate * 0.008726646f);
+    }
+    if (dy != 0.0f && isfinite(pitch_rate) && fabsf(pitch_rate) > 1e-6f && dt > 1e-4f && dt < 0.25f) {
+        sy = dy * per_count * look_invert() / (pitch_rate * dt);
+    }
+    if (!isfinite(sx) || !isfinite(sy) || (sx == 0.0f && sy == 0.0f)) return NULL;
+    static _Thread_local unsigned char shadow[0x64];
+    memcpy(shadow, params, sizeof(shadow));
+    *(float *)(shadow + 0x5c) += sx;
+    *(float *)(shadow + 0x60) += sy;
+    return shadow;
+}
+
 static const MouseLookSite sites[] = {
     {"Uncharted 1 (orbit camera)",
      0xb7430,
@@ -1508,6 +1606,14 @@ static const MouseLookSite sites[] = {
       0xd8, 0x01, 0x00, 0x00, 0x49, 0x89, 0xf6, 0x49},
      24,
      (void *)u2_aim_camera_input},
+    /* The non-zoom aim/mounted-gun camera (#250; CameraControlAiming, see above). */
+    {"Uncharted 2 (aiming/gun camera)",
+     0x40fd10,
+     6,
+     {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec,
+      0x28, 0x01, 0x00, 0x00, 0x49, 0x89, 0xd7, 0x48},
+     24,
+     (void *)u2_aiming_camera_input},
     {"Uncharted 3 (cover camera)",
      0x4cd030,
      6,
@@ -1548,6 +1654,14 @@ static const MouseLookSite sites[] = {
       0xd7, 0x49, 0x89, 0xf4, 0x49, 0x89, 0xfe, 0x45},
      24,
      (void *)u1_rail_look_input},
+    /* Stationary machine guns: the non-zoom CameraControlAiming update (#250, see above). */
+    {"Uncharted 1 (aiming/gun camera)",
+     0xa1750,
+     6,
+     {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec,
+      0x78, 0x01, 0x00, 0x00, 0x49, 0x89, 0xd7, 0x49},
+     24,
+     (void *)u1_aiming_camera_input},
 };
 
 const MouseLookSite *runtime_mouselook_sites(unsigned *count) {
