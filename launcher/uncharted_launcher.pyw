@@ -342,7 +342,7 @@ FIXED_ON_ENV = {
     "UNCHARTED_WATER_RIPPLE_DT": "1",
 }
 LAUNCHER_DEFAULTS = {"game": "u1", "diagnostics": True, "game_dir": "", "check_updates": True, "language": "1",
-                     "unlock": False, "parallel_warmup": "off", "qte_hold": False,
+                     "unlock": False, "parallel_warmup": "off", "qte_hold": False, "debug_menu": False,
                      **{key: default for key, (_, default) in HARDENING_TOGGLES.items()}}
 
 
@@ -3627,6 +3627,14 @@ class Launcher:
                  "and every story cutscene, while this is on. Nothing is saved: turned off, the menus show "
                  "your own progress again. Needs update 1.02.", unlock_rewards)
 
+        def debug_menu(parent):
+            return Toggle(parent, self.s, self.config.get("debug_menu", False),
+                          lambda v: self.change_config("debug_menu", bool(v)))
+        self.row(page, "Naughty Dog debug menu (experimental)",
+                 "Keeps the shipped debug mode enabled in all three games (needs update 1.02). Access: "
+                 "L3 + Touchpad Left for the Quick Menu, L3 + Touchpad Right for the Dev Menu. Submenus "
+                 "may be incomplete or unstable without devkit debug memory; off by default.", debug_menu)
+
         def diagnostics(parent):
             return Toggle(parent, self.s, self.config.get("diagnostics", True),
                           lambda v: self.change_config("diagnostics", v))
@@ -4590,6 +4598,7 @@ class Launcher:
         env["GOW3_MOVIE_STRETCH"] = "1" if self.config.get("movie_stretch", False) else "0"
         env["UNCHARTED_UNLOCK"] = "1" if self.config.get("unlock", False) else "0"
         env["UNCHARTED_UNLOCK_REWARDS"] = "1" if self.config.get("unlock_rewards", False) else "0"
+        env["UNCHARTED_DEBUG_MENU"] = "1" if self.config.get("debug_menu", False) else "0"
         env["GOW3_QTE_HOLD"] = "1" if self.config.get("qte_hold", False) else "0"
         # The launching game's HUD placement; the per-game values below keep each game's own
         # setting when the Collection menu switches games.
