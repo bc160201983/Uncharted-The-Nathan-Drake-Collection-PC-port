@@ -46,9 +46,10 @@ USER_DIR = ANALYSIS_DIR / "uncharted-user"
 INI_FILE = USER_DIR / "probe.ini"
 RUN_SCRIPT = ROOT / "tools" / "probe_uncharted.py"
 PREFIX_CONFIG_FILE = Path(os.environ.get("APPDATA", Path.home())) / "Uncharted Launcher" / "launcher.json"
-# Portable install: a launcher.json in analysis\uncharted-user (beside the saves and the per-game
-# settings, which updates keep) is the only settings file the launcher reads and writes, so the
-# folder carries its options to another PC, a front-end or a Steam shortcut. Without it: %APPDATA%.
+# Launcher settings live in analysis\uncharted-user\launcher.json, beside the saves and per-game
+# settings. The updater keeps the whole analysis folder, so launcher options survive every update
+# (and travel with the folder to another PC/front-end). Older versions kept this file in %APPDATA%
+# (or Wine's shared data folder); read_config migrates that file once without deleting it.
 PORTABLE_CONFIG_FILE = USER_DIR / "launcher.json"
 # Uncharted 2's net games for the Multiplayer page (the co-op research's *net-games* table).
 NET_GAMES_FILE = ROOT / "launcher" / "net_games.json"
@@ -192,8 +193,8 @@ def shared_config_file():
     return Path(folder) / "uncharted-launcher" / "launcher.json" if folder else None
 
 
-CONFIG_FILE = (PORTABLE_CONFIG_FILE if os.environ.get("RECOMPLAUNCHER") == "1" or PORTABLE_CONFIG_FILE.is_file()
-               else (WINE and shared_config_file()) or PREFIX_CONFIG_FILE)
+LEGACY_CONFIG_FILE = (WINE and shared_config_file()) or PREFIX_CONFIG_FILE
+CONFIG_FILE = PORTABLE_CONFIG_FILE
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 APP_TITLE = "Uncharted: The Nathan Drake Collection"
 # Credits shown on the Advanced page: the upscaling, latency and HDR technologies.
@@ -1464,10 +1465,18 @@ def load_config_file(path):
 def read_config():
     config = dict(LAUNCHER_DEFAULTS)
     stored = load_config_file(CONFIG_FILE)
-    if CONFIG_FILE not in (PREFIX_CONFIG_FILE, PORTABLE_CONFIG_FILE):
-        # Under Wine the shared file wins; what it lacks comes from this prefix's own file (the place
-        # earlier versions used), game by game. That file is left as it is. A portable install reads
-        # only its own file.
+    # Existing installs kept launcher.json in %APPDATA% (or, under Wine, in the shared Linux data
+    # folder). On the first run of this version, when the portable file does not exist yet, carry
+    # those values over to analysis\uncharted-user\launcher.json; the old file is left untouched.
+    # Once the portable file exists it is the only config read, so later edits never get merged
+    # back from stale copies.
+    migrating = CONFIG_FILE == PORTABLE_CONFIG_FILE and not stored
+    if migrating:
+        stored = load_config_file(LEGACY_CONFIG_FILE)
+    if (migrating and LEGACY_CONFIG_FILE != PREFIX_CONFIG_FILE) or \
+            CONFIG_FILE not in (PREFIX_CONFIG_FILE, PORTABLE_CONFIG_FILE):
+        # Under Wine the shared file wins; what it lacks comes from this prefix's own file (the
+        # place earlier versions used), game by game. Both old files are left as they are.
         older = load_config_file(PREFIX_CONFIG_FILE)
         if older:
             games = {}
@@ -1590,6 +1599,9 @@ def read_config():
     folder = config.get("game_dir")
     if WINE and folder and not config.get("game_dir_unix") and Path(folder).exists():
         config["game_dir_unix"] = unix_path(folder)
+    if migrating and stored and CONFIG_FILE == PORTABLE_CONFIG_FILE:
+        # Keep the migrated options beside the saves immediately, not only when the launcher closes.
+        write_config(config)
     return config
 
 

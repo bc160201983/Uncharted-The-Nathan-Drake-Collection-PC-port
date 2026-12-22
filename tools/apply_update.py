@@ -14,6 +14,7 @@ usage: apply_update.py --root <package folder> --wait-pid <launcher pid> [--no-r
 """
 import argparse
 import ctypes
+import os
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,15 @@ from pathlib import Path
 
 DEFAULTS = ("analysis/uncharted-user/disabled-optimizations.txt",)
 KEEP = {"analysis", "update"}
+# Settings that must survive every update. They already live under analysis\ (which KEEP never
+# moves), but an explicit snapshot before touching program files and a restore-if-missing after
+# installing makes the guarantee independent of future changes to the package layout.
+SETTINGS = ("analysis/uncharted-user/launcher.json",
+            "analysis/uncharted-user/probe.ini",
+            "analysis/uncharted-user/probe-u1.ini",
+            "analysis/uncharted-user/probe-u2.ini",
+            "analysis/uncharted-user/probe-u3.ini")
+BACKUP = "analysis/uncharted-user/backups/before-update"
 # The files the installed package put there (relative, "/"), written after each update: the next
 # update leaves out the ones its package dropped and carries over everything else.
 MANIFEST = "installed-files.txt"
@@ -64,6 +74,48 @@ def remove_item(path):
         shutil.rmtree(path)
     elif path.exists():
         path.unlink()
+
+
+def appdata_config():
+    """The old per-Windows-user launcher.json location, when APPDATA is available."""
+    folder = os.environ.get("APPDATA")
+    return Path(folder) / "Uncharted Launcher" / "launcher.json" if folder else None
+
+
+def snapshot_settings(root):
+    """Copy the player's small settings files before an update; never move or delete originals."""
+    backup = root / BACKUP
+    shutil.rmtree(backup, ignore_errors=True)
+    backup.mkdir(parents=True)
+    for relative in SETTINGS:
+        source = root / relative
+        if source.is_file():
+            target = backup / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    legacy = appdata_config()
+    if legacy and legacy.is_file():
+        shutil.copy2(legacy, backup / "appdata-launcher.json")
+    return backup
+
+
+def restore_missing_settings(root, backup):
+    """Put back only files the update removed; never overwrite a settings file that still exists."""
+    restored = []
+    for relative in SETTINGS:
+        source = backup / relative
+        target = root / relative
+        if source.is_file() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            restored.append(relative)
+    legacy_backup = backup / "appdata-launcher.json"
+    legacy = appdata_config()
+    if legacy_backup.is_file() and legacy and not legacy.exists():
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(legacy_backup, legacy)
+        restored.append(str(legacy))
+    return restored
 
 
 def package_files(staged):
@@ -110,6 +162,12 @@ def apply(root, staged, status):
     old = root / "update" / "old"
     retry(lambda: shutil.rmtree(old) if old.exists() else None)
     old.mkdir(parents=True)
+    status("Backing up your settings...")
+    try:
+        backup = snapshot_settings(root)
+    except OSError as error:
+        backup = None
+        print(f"Could not snapshot settings (originals are left untouched): {error}", file=sys.stderr, flush=True)
     new_files = package_files(staged)
     dropped = read_manifest(root) - set(new_files)
     items = sorted(p.name for p in staged.iterdir() if p.name not in KEEP)
@@ -178,6 +236,10 @@ def apply(root, staged, status):
                     left_in_old.append(f"{name} ({rescue_error})")
     if left_in_old:
         status(f"Some of your old files stay in {preserve(old, root)}: " + ", ".join(left_in_old))
+    if backup:
+        restored = restore_missing_settings(root, backup)
+        if restored:
+            status("Restored your settings: " + ", ".join(restored))
     for rel in kept:
         print(f"Kept: {rel}", flush=True)
     try:
