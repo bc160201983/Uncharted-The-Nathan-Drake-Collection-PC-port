@@ -32,7 +32,7 @@ class LauncherLaunchSizeTests(unittest.TestCase):
 
     def test_temporal_upscalers_keep_native_sizes_for_sdr_and_hdr(self):
         settings = {"resolution": "2560x1600", "aspect": "16:10", "upscale": "ultra"}
-        for upscaling in ("fsr3", "fsr4", "fsr411", "dlss", "xess"):
+        for upscaling in ("fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess"):
             for hdr_on in (False, True):
                 with self.subTest(upscaling=upscaling, hdr_on=hdr_on):
                     self.assertEqual(launcher.game_launch_sizes(settings, upscaling, hdr_on),

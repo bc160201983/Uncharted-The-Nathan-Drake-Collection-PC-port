@@ -151,6 +151,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         }
     }
     if (key == "upscaler") {
+        if (value == "fsr411") {
+            // Removed unofficial capture: migrate to AMD's official latest FSR 4.
+            v.upscaler = UpscalerFsr4;
+        }
         for (int u = 0; u < UpscalerCount; ++u) {
             if (value == UpscalerName(u)) {
                 v.upscaler = u;
@@ -158,6 +162,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         }
     } else if (key == "preset") {
         v.preset = std::clamp(i, 0, PresetCount - 1);
+    } else if (key == "dlss_preset") {
+        v.dlss_preset = ParseDlssPreset(value);
     } else if (key == "sharpen") {
         v.sharpen = i != 0;
     } else if (key == "sharpness") {
@@ -235,16 +241,19 @@ void Set(Values& v, const std::string& key, const std::string& value) {
             provider = FrameGenDlss;
         } else if (value == "fsr3") {
             provider = FrameGenFsr3;
+        } else if (value == "fsr4") {
+            provider = FrameGenFsr4;
         } else if (value == "off") {
             provider = FrameGenOff;
         } else {
             provider = i == 1 ? FrameGenDlss
                      : i == 2 ? FrameGenFsr3
+                     : i == 4 ? FrameGenFsr4
                               : FrameGenOff;
         }
         v.frame_gen = provider;
-        if (provider == FrameGenFsr3) {
-            v.frame_gen_multiplier = 2; // FSR 3 Frame Generation is 2x only
+        if (provider == FrameGenFsr3 || provider == FrameGenFsr4) {
+            v.frame_gen_multiplier = 2; // AMD FSR Frame Generation is 2x only
         }
     } else if (key == "frame_gen_multiplier") {
         v.frame_gen_multiplier = std::clamp(i, 2, 8);
@@ -311,11 +320,14 @@ int ActiveFrameGenProvider() {
     // FSR 3 Frame Generation shares the temporal inputs captured by the upscaler path for
     // FSR 3, FSR 4, DLSS and TAA. Off (also FSR 1) captures none.
     const bool fsr3_ready = v.fsr3_frame_gen_supported.load() && upscaler != UpscalerOff;
+    const bool fsr4_ready = v.fsr4_frame_gen_supported.load() && upscaler != UpscalerOff;
     switch (provider) {
     case FrameGenDlss:
         return dlss_ready ? FrameGenDlss : -1;
     case FrameGenFsr3:
         return fsr3_ready ? FrameGenFsr3 : -1;
+    case FrameGenFsr4:
+        return fsr4_ready ? FrameGenFsr4 : -1;
     default:
         return -1;
     }
@@ -327,7 +339,7 @@ bool FrameGenActive() {
 
 bool FrameGenSelected() {
     const int provider = Get().frame_gen.load();
-    return provider == FrameGenDlss || provider == FrameGenFsr3;
+    return provider == FrameGenDlss || provider == FrameGenFsr3 || provider == FrameGenFsr4;
 }
 
 bool ReflexActive() {
@@ -444,6 +456,7 @@ void Load() {
         {"GOW3_REFLEX", "reflex"},                      {"GOW3_ANTI_LAG", "anti_lag"},
         {"GOW3_VRR", "vrr"},
         {"GOW3_XESS_DLL", "xess_dll"},
+        {"GOW3_DLSS_PRESET", "dlss_preset"},
         {"GOW3_PAD_MAP", "pad_map"},                  {"GOW3_KEY_MAP", "key_map"},
         {"GOW3_MOUSE_MAP", "mouse_map"},              {"GOW3_MOUSE", "mouse"},
         {"GOW3_MOUSE_SENS", "mouse_sens"},            {"GOW3_MOUSE_INVERT", "mouse_invert"},
@@ -487,27 +500,39 @@ bool GraphicsNeedRestart() {
            v.stale_readback != v.startup_stale_readback;
 }
 
-void ConfigureUpscalerSupport(bool fsr4, bool fsr411, const char* fsr4_reason,
-                              const char* fsr411_reason) {
+void ConfigureUpscalerSupport(bool fsr4, bool fsr4lite, bool fsr4v07,
+                              const char* fsr4_reason, const char* fsr4lite_reason,
+                              const char* fsr4v07_reason) {
     auto& v = Get();
     v.fsr4_supported = fsr4;
-    v.fsr411_supported = fsr411;
-    static std::string fsr4_kept, fsr411_kept;
+    v.fsr4lite_supported = fsr4lite;
+    v.fsr4v07_supported = fsr4v07;
+    static std::string fsr4_kept, fsr4lite_kept, fsr4v07_kept;
     fsr4_kept = fsr4_reason ? fsr4_reason : "";
-    fsr411_kept = fsr411_reason ? fsr411_reason : "";
+    fsr4lite_kept = fsr4lite_reason ? fsr4lite_reason : "";
+    fsr4v07_kept = fsr4v07_reason ? fsr4v07_reason : "";
     const int requested = v.upscaler;
     const bool fsr4_missing = requested == UpscalerFsr4 && !v.fsr4_supported;
-    const bool fsr411_missing = requested == UpscalerFsr411 && !v.fsr411_supported;
-    if (fsr4_missing || fsr411_missing) {
+    const bool fsr4lite_missing = requested == UpscalerFsr4Lite && !v.fsr4lite_supported;
+    const bool fsr4v07_missing = requested == UpscalerFsr4V07 && !v.fsr4v07_supported;
+    const int fallback = v.fsr4lite_supported ? UpscalerFsr4Lite : UpscalerFsr3;
+    const char* fallback_name = UpscalerName(fallback);
+    if (fsr4_missing || fsr4lite_missing || fsr4v07_missing) {
         static std::string problem;
-        const std::string& reason = fsr4_missing ? fsr4_kept : fsr411_kept;
-        problem = std::string{fsr4_missing ? "FSR 4" : "FSR 4.1.1"} +
-                  (reason.empty() ? " is not supported on this GPU; using FSR 3.1"
-                                  : " unavailable (" + reason + "); using FSR 3.1");
+        const std::string& reason = fsr4_missing     ? fsr4_kept
+                                    : fsr4lite_missing ? fsr4lite_kept
+                                                       : fsr4v07_kept;
+        const char* what = fsr4_missing       ? "FSR 4.1.2"
+                           : fsr4lite_missing ? "FSR 4.1.2 Lite"
+                                              : "FSR 4.0 INT8 v07 (unofficial)";
+        problem = std::string{what} +
+                  (reason.empty() ? " is not supported on this GPU; using "
+                                  : " unavailable (" + reason + "); using ") +
+                  fallback_name;
         v.fsr4_problem = problem.c_str();
-        std::printf("Upscaler: %s unsupported on this GPU; falling back to FSR 3.1 before the first frame\n",
-                    UpscalerName(requested));
-        v.upscaler = UpscalerFsr3;
+        std::printf("Upscaler: %s unsupported on this GPU; falling back to %s before the first frame\n",
+                    UpscalerName(requested), fallback_name);
+        v.upscaler = fallback;
     } else {
         v.fsr4_problem = nullptr;
     }
@@ -521,9 +546,11 @@ void ConfigureDlssSupport(bool available, const char* problem, bool dlss45) {
     kept = problem ? problem : "";
     v.dlss_problem = available || kept.empty() ? nullptr : kept.c_str();
     if (v.upscaler == UpscalerDlss && !available) {
-        std::printf("Upscaler: DLSS unavailable (%s); falling back to FSR 3.1\n",
-                    kept.empty() ? "gow3_dlss.dll or nvngx_dlss.dll missing" : kept.c_str());
-        v.upscaler = UpscalerFsr3;
+        const int fallback = v.fsr4lite_supported ? UpscalerFsr4Lite : UpscalerFsr3;
+        std::printf("Upscaler: DLSS unavailable (%s); falling back to %s\n",
+                    kept.empty() ? "gow3_dlss.dll or nvngx_dlss.dll missing" : kept.c_str(),
+                    UpscalerName(fallback));
+        v.upscaler = fallback;
     }
 }
 
@@ -534,9 +561,11 @@ void ConfigureXessSupport(bool available, const char* problem) {
     kept = problem ? problem : "";
     v.xess_problem = available || kept.empty() ? nullptr : kept.c_str();
     if (v.upscaler == UpscalerXess && !available) {
-        std::printf("Upscaler: XeSS unavailable (%s); falling back to FSR 3.1\n",
-                    kept.empty() ? "libxess.dll missing or GPU/driver unsupported" : kept.c_str());
-        v.upscaler = UpscalerFsr3;
+        const int fallback = v.fsr4lite_supported ? UpscalerFsr4Lite : UpscalerFsr3;
+        std::printf("Upscaler: XeSS unavailable (%s); falling back to %s\n",
+                    kept.empty() ? "libxess.dll missing or GPU/driver unsupported" : kept.c_str(),
+                    UpscalerName(fallback));
+        v.upscaler = fallback;
     }
 }
 
@@ -598,6 +627,22 @@ void ConfigureFsr3FrameGenSupport(bool available, const char* problem) {
         v.frame_gen = FrameGenOff;
     }
     if (v.frame_gen.load() == FrameGenFsr3) {
+        v.frame_gen_multiplier = 2;
+    }
+}
+
+void ConfigureFsr4FrameGenSupport(bool available, const char* problem) {
+    auto& v = Get();
+    v.fsr4_frame_gen_supported = available;
+    static std::string kept;
+    kept = problem ? problem : "";
+    v.fsr4_frame_gen_problem = available || kept.empty() ? nullptr : kept.c_str();
+    if (v.frame_gen.load() == FrameGenFsr4 && !available) {
+        std::printf("Frame Generation: FSR 4.0.2 unavailable (%s)\n",
+                    kept.empty() ? "not supported on this GPU" : kept.c_str());
+        v.frame_gen = v.fsr3_frame_gen_supported.load() ? FrameGenFsr3 : FrameGenOff;
+    }
+    if (v.frame_gen.load() == FrameGenFsr4) {
         v.frame_gen_multiplier = 2;
     }
 }
@@ -712,8 +757,9 @@ KeyValues Current() {
            v.hdr_game_brightness.load(), v.hdr_ui_nits.load(),
            HdrToneMapperName(v.hdr_tone_mapper.load()), int(v.hdr_movie_autohdr.load()),
            v.hdr_movie_nits.load());
-    Append(text, "frame_gen=%d\nframe_gen_multiplier=%d\nxess_dll=%s\n", int(v.frame_gen.load()),
-           v.frame_gen_multiplier.load(), v.xess_dll.c_str());
+    Append(text, "frame_gen=%d\nframe_gen_multiplier=%d\nxess_dll=%s\ndlss_preset=%s\n",
+           int(v.frame_gen.load()), v.frame_gen_multiplier.load(), v.xess_dll.c_str(),
+           DlssPresetName(v.dlss_preset.load()));
     // Read by run.sh at start.
     Append(text, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");
@@ -821,19 +867,47 @@ const char* PresetName(int preset) {
 }
 
 const char* UpscalerName(int upscaler) {
-    static constexpr const char* names[UpscalerCount] = {"off", "fsr3", "fsr4", "fsr411",
-                                                         "taa", "dlss", "xess"};
+    static constexpr const char* names[UpscalerCount] = {"off",      "fsr3", "fsr4", "fsr4lite",
+                                                         "fsr4v07", "taa",  "dlss", "xess"};
     return names[std::clamp(upscaler, 0, UpscalerCount - 1)];
 }
 
+const char* DlssPresetName(int preset) {
+    switch (preset) {
+    case DlssPresetE: return "e";
+    case DlssPresetF: return "f";
+    case DlssPresetJ: return "j";
+    case DlssPresetK: return "k";
+    case DlssPresetL: return "l";
+    case DlssPresetM: return "m";
+    default: return "default";
+    }
+}
+
+int ParseDlssPreset(const std::string& value) {
+    std::string text = value;
+    for (char& c : text) {
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    }
+    if (text == "e" || text == "5") return DlssPresetE;
+    if (text == "f" || text == "6") return DlssPresetF;
+    if (text == "j" || text == "10") return DlssPresetJ;
+    if (text == "k" || text == "11") return DlssPresetK;
+    if (text == "l" || text == "12") return DlssPresetL;
+    if (text == "m" || text == "13") return DlssPresetM;
+    return DlssPresetDefault;
+}
+
 const char* FrameGenProviderName(int provider) {
-    static constexpr const char* names[FrameGenProviderCount] = {"off", "dlss", "fsr3"};
+    static constexpr const char* names[FrameGenProviderCount] = {"off", "dlss", "fsr3", "off",
+                                                                  "fsr4"};
     return names[std::clamp(provider, 0, FrameGenProviderCount - 1)];
 }
 
 int ParseFrameGenProvider(const std::string& value) {
     if (value == "dlss") return FrameGenDlss;
     if (value == "fsr3") return FrameGenFsr3;
+    if (value == "fsr4") return FrameGenFsr4;
     return FrameGenOff;
 }
 

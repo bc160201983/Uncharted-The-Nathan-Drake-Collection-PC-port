@@ -1,0 +1,3 @@
+AMD FidelityFX SDK v2.4.0 (2026-10-28), commit 7539ae8b6568ad29ed78a753404351daf3b5cca7
+Headers from Kits/FidelityFX (MIT). The signed provider DLLs are not committed to git; the
+Windows fetch/package scripts copy them from the pinned SDK v2.4.0 release into the package.

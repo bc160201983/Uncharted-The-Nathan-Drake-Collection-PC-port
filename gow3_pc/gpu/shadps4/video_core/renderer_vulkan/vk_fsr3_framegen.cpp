@@ -14,6 +14,8 @@
 
 #include "ffx_vk_framegeneration_presenter.h"
 #include "ffx_vk_fsr3_3_1_5_bridge.h"
+#include "gow3_settings.h"
+#include "video_core/renderer_vulkan/ffx_official.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
 #include "video_core/host_shaders/fsr3_fg_color_hdr_comp.h"
 #include "video_core/host_shaders/fsr3_fg_color_ldr_comp.h"
@@ -74,6 +76,9 @@ struct Fsr3FrameGen::Impl {
 
     // FSR 3 context and its persistent (non-imported) conversion images.
     FfxVkFsr3_3_1_6FrameGenerationContext* context{};
+    std::unique_ptr<FfxOfficial::FrameGen> official;
+    bool official_active{};
+    int active_provider{-1};
     vk::Format color_format{};
     bool hdr{};
     u32 display_width{}, display_height{};
@@ -373,10 +378,12 @@ struct Fsr3FrameGen::Impl {
     }
 
     void DestroyContext() {
+        official.reset();
         if (context) {
             ffxVkFsr3_3_1_6FrameGenerationContextDestroy(context);
             context = nullptr;
         }
+        official_active = false;
     }
 
     bool EnsureContext() {
@@ -419,18 +426,38 @@ struct Fsr3FrameGen::Impl {
             SetError("FSR 3 Frame Generation: SDR input frame format is unsupported");
             return false;
         }
-        const bool changed = context && (want_hdr != hdr || display_width != inputs.width ||
-                                         display_height != inputs.height ||
-                                         render_width != inputs.render_width ||
-                                         render_height != inputs.render_height ||
-                                         color_format != want_format);
+        const auto& settings = Gow3Settings::Get();
+        const int selected_provider = settings.frame_gen.load();
+        bool want_official = false;
+        FfxOfficial::FrameGen::Version official_version = FfxOfficial::FrameGen::Version::Auto;
+        if (selected_provider == Gow3Settings::FrameGenFsr4) {
+            want_official = true;
+            official_version = FfxOfficial::FrameGen::Version::Fsr4;
+        } else if (selected_provider == Gow3Settings::FrameGenFsr3 &&
+                   FfxOfficial::Installed(true)) {
+            std::string problem;
+            const auto versions = FfxOfficial::QueryFrameGenVersions(instance, &problem);
+            if (FfxOfficial::HasMajor(versions, 3)) {
+                want_official = true;
+                official_version = FfxOfficial::FrameGen::Version::Fsr3;
+            }
+        }
+        const bool have_context = context || official;
+        const bool changed = have_context &&
+                             (want_hdr != hdr || display_width != inputs.width ||
+                              display_height != inputs.height ||
+                              render_width != inputs.render_width ||
+                              render_height != inputs.render_height ||
+                              color_format != want_format ||
+                              want_official != official_active ||
+                              selected_provider != active_provider);
         if (changed) {
             // The previous context/images may still be referenced by submitted work.
             scheduler.WaitSubmitted();
             DestroyContext();
             DestroyImages();
         }
-        if (!context) {
+        if (!context && !official) {
             recreated = true;
             if (inputs.width == 0 || inputs.height == 0 || inputs.render_width == 0 ||
                 inputs.render_height == 0) {
@@ -440,6 +467,8 @@ struct Fsr3FrameGen::Impl {
             DestroyImages();
             hdr = want_hdr;
             color_format = want_format;
+            official_active = want_official;
+            active_provider = selected_provider;
             display_width = inputs.width;
             display_height = inputs.height;
             render_width = inputs.render_width;
@@ -458,7 +487,10 @@ struct Fsr3FrameGen::Impl {
                 DestroyImages();
                 return false;
             }
-            if (!EnsureContext()) {
+            if (want_official) {
+                official = std::make_unique<FfxOfficial::FrameGen>(instance, scheduler,
+                                                                    official_version);
+            } else if (!EnsureContext()) {
                 DestroyImages();
                 return false;
             }
@@ -491,20 +523,23 @@ const std::string& Fsr3FrameGen::LastError() const {
 }
 
 bool Fsr3FrameGen::HasContext() const {
-    return impl->context != nullptr;
+    return impl->context != nullptr || (impl->official && impl->official->HasContext());
 }
 
 void Fsr3FrameGen::RetireFrame(u64 completed_frame_id) {
     std::scoped_lock lock{impl->mutex};
     if (impl->context) {
         ffxVkFsr3_3_1_6FrameGenerationContextRetireFrame(impl->context, completed_frame_id);
+    } else if (impl->official) {
+        impl->official->RetireFrame(completed_frame_id);
     }
 }
 
 void Fsr3FrameGen::Release() {
     auto& m = *impl;
     std::scoped_lock lock{m.mutex};
-    if (!m.context && !m.color_input && !m.hudless_input && !m.depth_input && !m.fsr_output) {
+    if (!m.context && !m.official && !m.color_input && !m.hudless_input && !m.depth_input &&
+        !m.fsr_output) {
         return;
     }
     // Submitted commands may still reference the context, its bridge allocations or the
@@ -745,6 +780,51 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
             compute | all, write);
     m.fsr_output_layout = vk::ImageLayout::eGeneral;
 
+    if (m.official) {
+        FfxOfficial::FrameGen::Frame frame{};
+        frame.cmdbuf = cmdbuf;
+        frame.color = {m.color_input, m.color_input_view, m.color_format, m.display_width,
+                       m.display_height};
+        if (has_hudless) {
+            frame.hudless = {m.hudless_input, m.hudless_input_view, m.color_format,
+                             m.display_width, m.display_height};
+        }
+        frame.depth = {m.depth_input, m.depth_input_view, vk::Format::eR32Sfloat,
+                       m.render_width, m.render_height};
+        frame.motion = {inputs.motion_image, inputs.motion_view, vk::Format::eR16G16Sfloat,
+                        m.render_width, m.render_height};
+        frame.output = {m.fsr_output, m.fsr_output_view, m.color_format, m.display_width,
+                        m.display_height};
+        frame.display_width = m.display_width;
+        frame.display_height = m.display_height;
+        frame.render_width = m.render_width;
+        frame.render_height = m.render_height;
+        frame.jitter = {camera.jitter[0], camera.jitter[1]};
+        for (int i = 0; i < 3; ++i) {
+            frame.camera_position[size_t(i)] = camera.pos[i];
+            frame.camera_up[size_t(i)] = camera.up[i];
+            frame.camera_right[size_t(i)] = camera.right[i];
+            frame.camera_forward[size_t(i)] = camera.fwd[i];
+        }
+        frame.frame_ms = inputs.frame_ms;
+        frame.near_plane = camera.near_plane;
+        frame.far_plane = camera.far_plane;
+        frame.vertical_fov = camera.fov;
+        frame.max_luminance = inputs.max_luminance;
+        frame.frame_id = frame_id;
+        frame.hdr = m.hdr;
+        frame.reset = reset;
+        const bool generated = m.official->Record(frame);
+        if (!generated) {
+            if (const char* problem = m.official->Problem()) {
+                m.pending_error_frame = frame_id;
+                return fail(std::string{"FSR Frame Generation: "} + problem);
+            }
+            // The reset dispatch established history, but there is no previous frame to
+            // interpolate.
+            return Result::ResetDispatched;
+        }
+    } else {
     const VkImageUsageFlags sampled_usage = VK_IMAGE_USAGE_SAMPLED_BIT;
     const VkImageUsageFlags writable_usage =
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
@@ -857,6 +937,7 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
     if (!ffxVkFrameGenerationShouldPresentGenerated(true, reset)) {
         // The reset dispatch established history, but there is no previous frame to interpolate.
         return Result::ResetDispatched;
+    }
     }
 
     // Generated output -> the display-format frame image (render target of any supported swapchain

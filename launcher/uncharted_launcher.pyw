@@ -199,7 +199,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 APP_TITLE = "Uncharted: The Nathan Drake Collection"
 # Credits shown on the Advanced page: the upscaling, latency and HDR technologies.
 CREDITS = ("Credits: DLSS, DLAA and DLSS Frame Generation use NVIDIA DLSS technology. NVIDIA, RTX and DLSS are trademarks of "
-           "NVIDIA Corporation. AMD FidelityFX Super Resolution (FSR 1, FSR 3.1, FSR 4, FSR 4.1.1 and FSR 3 Frame Generation) "
+           "NVIDIA Corporation. AMD FidelityFX Super Resolution (FSR 1, FSR 3.1.6, FSR 4.1.2, FSR 4.1.2 Lite and FSR Frame Generation 3.1.6 / 4.0.2) "
            "and AMD Anti-Lag by AMD. Intel XeSS Super Resolution uses Intel XeSS technology; Intel, Intel Arc and XeSS are "
            "trademarks of Intel Corporation. Uncharted camera motion for anti-aliasing after SuperMedo's Uncharted port. "
            "HDR tone mapping uses RenoDX by clshortfuse. Full credits and licenses are in the README and licenses folder.")
@@ -293,7 +293,7 @@ INI_DEFAULTS = {
     # the launcher prepares from the player's own trophy packs. Live in the Trophies tab too.
     "trophy_names": "1",
     "upscaler": "off", "sharpen": "1", "sharpness": "0.30", "frame_gen": "0", "frame_gen_multiplier": "2",
-    "xess_dll": "",
+    "dlss_preset": "default",
     "hdr": "0", "hdr_peak_nits": "1000", "hdr_game_nits": "203", "hdr_game_brightness": "100",
     "hdr_ui_nits": "203", "hdr_tone_mapper": "renodx",
     "hdr_movie_autohdr": "1", "hdr_movie_nits": "500",
@@ -1154,8 +1154,8 @@ PRESETS = {
     "medium": {
         "title": "MEDIUM", "summary": "60 FPS  •  1080p  •  Quality",
         "detail": "Most PCs: the game draws at 720p and Quality temporal upscaling fills a 1080p "
-                  "screen. Uses DLSS on RTX, FSR 4 on Radeon RX 9000, XeSS on Arc and FSR 3.1 "
-                  "otherwise (FSR 3.1 if the preferred upscaler is unavailable).",
+                  "screen. Uses DLSS on RTX, FSR 4.1.2 on Radeon RX 9000, XeSS on Arc, FSR 4.1.2 "
+                  "Lite when available and FSR 3.1.6 otherwise.",
         "resolution": "1920x1080", "upscale": "quality",
         "values": {"fps_limit": "60", "frames_queued": "1", "vsync": "1", "async_shaders": "1",
                    "upscaler": "fsr3", "fsr1": "0", "rcas": "1", "rcas_strength": "50"},
@@ -1163,8 +1163,8 @@ PRESETS = {
     "high": {
         "title": "HIGH", "summary": "60 FPS  •  1440p  •  Quality",
         "detail": "Fast GPUs: the game draws at 1712x960 and Quality temporal upscaling fills a "
-                  "1440p screen. Uses DLSS on RTX, FSR 4 on Radeon RX 9000, XeSS on Arc and "
-                  "FSR 3.1 otherwise (FSR 3.1 if unavailable).",
+                  "1440p screen. Uses DLSS on RTX, FSR 4.1.2 on Radeon RX 9000, XeSS on Arc, "
+                  "FSR 4.1.2 Lite when available and FSR 3.1.6 otherwise.",
         "resolution": "2560x1440", "upscale": "quality",
         "values": {"fps_limit": "60", "frames_queued": "1", "vsync": "1", "async_shaders": "1",
                    "upscaler": "fsr3", "fsr1": "0", "rcas": "1", "rcas_strength": "50"},
@@ -1172,8 +1172,9 @@ PRESETS = {
     "ultra": {
         "title": "ULTRA", "summary": "4K  •  up to 120 FPS  •  Quality",
         "detail": "Very fast GPUs: 4K output from a 1440p render with Quality temporal upscaling, "
-                  "up to 120 FPS (experimental). Uses DLSS on RTX, FSR 4 on Radeon RX 9000, XeSS "
-                  "on Arc and FSR 3.1 otherwise. Drake's Fortune draws at most 1620p and scales up.",
+                  "up to 120 FPS (experimental). Uses DLSS on RTX, FSR 4.1.2 on Radeon RX 9000, "
+                  "XeSS on Arc, FSR 4.1.2 Lite when available and FSR 3.1.6 otherwise. Drake's "
+                  "Fortune draws at most 1620p and scales up.",
         "resolution": "3840x2160", "upscale": "quality",
         "values": {"fps_limit": str(MAX_FPS), "frames_queued": "1", "vsync": "1", "async_shaders": "1",
                    "upscaler": "fsr3", "fsr1": "0", "rcas": "1", "rcas_strength": "50"},
@@ -1185,19 +1186,48 @@ PRESET_ORDER = ("igpu", "low", "medium", "high", "ultra")
 def preferred_temporal_upscaler(gpu_name):
     """The best temporal upscaler the launcher presets select for a graphics card.
 
-    DLSS on NVIDIA RTX cards (DLSS 4.5 when the launcher's NVIDIA DLL is installed), FSR 4 on
-    AMD Radeon RX 9000 cards (its v07 model ships with the port), XeSS on a discrete Intel Arc
-    card, and FSR 3.1 everywhere else. The runtime falls back to FSR 3.1 itself when an optional
-    vendor DLL is missing or a provider cannot start, so a preset never depends on that DLL
-    being present. Integrated graphics keep the FSR 1 iGPU preset."""
+    DLSS on NVIDIA RTX cards (DLSS 4.5 when the launcher's NVIDIA DLL is installed), full FSR
+    4.1.2 on the AMD GPUs its provider supports (RX 6000/7000/9000, Radeon 8000S and 880M/890M),
+    XeSS on a discrete Intel Arc card, bundled FSR 4.1.2 Lite on other INT8-capable GPUs (RTX
+    and RDNA2+ Radeon), and bundled FSR 3.1.6 everywhere else. DLSS and XeSS runtimes are
+    downloaded by the launcher; FSR is bundled. The runtime itself falls back when a provider
+    cannot start."""
     n = gpu_name_key(gpu_name)
     if re.search(r"\brtx\b", n):
         return "dlss"
-    if re.search(r"\brx\s*9\d{3}\b", n):
+    if display.fsr4_official_capable_gpu(gpu_name):
         return "fsr4"
     if DISCRETE_ARC.search(n):
         return "xess"
+    if fsr4_lite_capable_gpu(gpu_name):
+        return "fsr4lite"
     return "fsr3"
+
+
+def fsr4_lite_capable_gpu(gpu_name):
+    """Conservative check for bundled FSR 4.1.2 Lite (display_options owns the rules)."""
+    return display.fsr4_lite_capable_gpu(gpu_name)
+
+
+def default_fallback_upscaler(gpu_name):
+    """Bundled provider when the preferred downloadable upscaler is declined/unavailable."""
+    if display.fsr4_official_capable_gpu(gpu_name):
+        return "fsr4"
+    if fsr4_lite_capable_gpu(gpu_name):
+        return "fsr4lite"
+    return "fsr3"
+
+
+def download_component_for_upscaler(choice):
+    """The launcher-downloaded vendor component for an upscaler choice, or None for bundled FSR."""
+    return {"dlss": "nvidia_dlss", "xess": "intel_xess"}.get(choice)
+
+
+def upscaler_display_label(choice):
+    """User-facing provider label for first-launch prompts and status messages."""
+    return {"dlss": "NVIDIA DLSS", "xess": "Intel XeSS", "fsr4": "FSR 4.1.2",
+            "fsr4lite": "FSR 4.1.2 Lite", "fsr3": "FSR 3.1.6"}.get(
+                choice, dict(display.UPSCALING_LABELS).get(choice, choice))
 
 
 def new_game_ini_upscaling(gpu_name, upscale):
@@ -1210,11 +1240,12 @@ def new_game_ini_upscaling(gpu_name, upscale):
     return {}
 
 
-def upscaling_options():
-    """Off, FSR 1 and FSR 3.1 always; FSR 4/4.1.1 when their model/assets are installed, DLSS
-    when our gow3_dlss.dll bridge is beside Uncharted.exe. The vendor nvngx_dlss.dll is
-    downloaded by the launcher (vendor_dlls.py), so DLSS stays selectable when it is missing."""
-    return display.upscaling_options(ROOT)
+def upscaling_options(gpu_name=None):
+    """Off, FSR 1 and FSR 3.1.6 always; official FSR 4.1.2 / 4.1.2 Lite when the bundled AMD
+    FidelityFX Vulkan provider is installed; unofficial FSR 4.0 v07 when its model assets are
+    installed; DLSS when our gow3_dlss.dll bridge is beside Uncharted.exe; and XeSS. The
+    NVIDIA/Intel vendor runtimes are downloaded by the launcher; FSR ships with the package."""
+    return display.upscaling_options(ROOT, gpu_name)
 
 
 def preset_values(name):
@@ -1716,14 +1747,25 @@ class Segmented(tk.Frame):
     def __init__(self, parent, options, value, command, font, recommended=None):
         super().__init__(parent, bg=LINE, padx=1, pady=1)
         self.command, self.labels, self.value, self.recommended = command, {}, value, recommended
+        self.font = font
         self.display = value
         self.enabled = True
+        self.set_options(options)
+
+    def set_options(self, options, value=None):
+        """Replace the available choices (GPU/provider detection can hide unsupported ones)."""
+        for item in self.labels.values():
+            item.destroy()
+        self.labels = {}
         for option, label in options:
-            item = tk.Label(self, text=self.text(option, label), font=font, padx=12, pady=5, cursor="hand2", bd=0)
+            item = tk.Label(self, text=self.text(option, label), font=self.font, padx=12, pady=5,
+                            cursor="hand2", bd=0)
             item.bind("<Button-1>", lambda e, v=option: self.enabled and self.set(v, notify=True))
             item.bind("<Enter>", lambda e, w=item, v=option: self.enabled and v != self.value and w.config(bg=PANEL_HI))
             item.bind("<Leave>", lambda e: self.restyle())
             self.labels[option] = item
+        if value is not None:
+            self.value = self.display = value
         self.show(list(self.labels))
         self.restyle()
 
@@ -1969,7 +2011,44 @@ class Launcher:
                 self.refresh_latency_row()
             if hasattr(self, "preset_cards"):
                 self.redraw_presets()
+            if hasattr(self, "apply_gpu_options"):
+                self.apply_gpu_options()
         self.root.after(200, done)
+
+    def apply_gpu_options(self):
+        """Hide upscaling/Frame Generation choices the detected GPU cannot run and refresh
+        dynamic DLSS/XeSS version labels."""
+        widgets = getattr(self, "widgets", {})
+        gpu = getattr(self, "gpu_name", None)
+        upscaling_widget = widgets.get("upscaling")
+        if isinstance(upscaling_widget, Segmented):
+            options = upscaling_options(gpu)
+            values = {value for value, _ in options}
+            choice = upscaling_choice(self.ini)
+            if choice not in values:
+                choice = default_fallback_upscaler(gpu)
+                if choice not in values:
+                    choice = "fsr3" if "fsr3" in values else next(iter(values), "off")
+                self.ini["upscaler"] = choice
+                if choice == "fsr1":
+                    self.ini["fsr1"] = "1"
+                else:
+                    self.ini["fsr1"] = "0"
+                self.save_ini({"upscaler": self.ini.get("upscaler", "off"),
+                               "fsr1": self.ini.get("fsr1", "0")})
+            upscaling_widget.set_options(options, choice)
+            self.refresh_render_size()
+        frame_gen_widget = widgets.get("frame_gen")
+        if isinstance(frame_gen_widget, Segmented):
+            options = display.frame_gen_options(gpu)
+            values = {value for value, _ in options}
+            choice = display.frame_gen_choice(self.ini)
+            if choice not in values:
+                choice = "2" if "2" in values else "0"
+                self.ini["frame_gen"] = choice
+                self.save_ini({"frame_gen": choice})
+            frame_gen_widget.set_options(options, choice)
+            self.refresh_frame_gen_multiplier()
 
     def px(self, value):
         return int(value * self.s)
@@ -2142,6 +2221,7 @@ class Launcher:
         self.ini = read_ini(self.config["game"])
         fixes = display.normalize_upscaling(self.ini)
         fixes.update(display.normalize_frame_generation(self.ini))
+        fixes.update(display.normalize_dlss_preset(self.ini))
         # HDR is switched off when Windows HDR / HDR10 is not available, rather than left
         # checked in the UI; the runtime does the same at startup when it can see the display.
         if self.ini.get("hdr", "0") == "1" and display.windows_hdr_available() is False:
@@ -2624,14 +2704,16 @@ class Launcher:
         self.render_size_note.pack(side="top", fill="x", pady=(0, self.px(10)))
         self.refresh_render_size()
         def upscaling(parent):
-            return Segmented(parent, upscaling_options(), upscaling_choice(self.ini), self.change_upscaling,
+            return Segmented(parent, upscaling_options(getattr(self, "gpu_name", None)),
+                             upscaling_choice(self.ini), self.change_upscaling,
                              self.f_small)
         self.widgets["upscaling"] = self.row(
             page, "Upscaling",
             "More FPS: the game draws below the resolution and each frame is upscaled to it; the HUD and "
-            "menus stay sharp at the resolution. FSR 1 is the lightest and works on any card; FSR 3.1, "
-            "FSR 4, FSR 4.1.1 and DLSS (NVIDIA RTX cards) use the previous frames: more detail, and they "
-            "include TAA/anti-aliasing themselves. DLSS's NVIDIA DLLs are downloaded/updated by the "
+            "menus stay sharp at the resolution. FSR 1 is the lightest and works on any card; FSR 3.1.6, "
+            "FSR 4.1.2, FSR 4.1.2 Lite, the unofficial FSR 4.0 INT8 v07 and DLSS (NVIDIA RTX cards) use "
+            "the previous frames: more detail, and they include TAA/anti-aliasing themselves. FSR ships "
+            "with the port; DLSS's NVIDIA DLLs and XeSS's Intel runtime are downloaded/updated by the "
             "launcher when needed. Also in the in-game menu.", upscaling)
 
         # Directly below Upscaling, shown with an upscaler only (refresh_upscale).
@@ -2652,21 +2734,20 @@ class Launcher:
             "fixed at launch.", upscale)
         self.upscale_row = self.upscale_control.master
 
-        # XeSS runtime/model version: shown when Upscaling is XeSS (applied after a restart).
-        def xess_version(parent):
-            widget = Dropdown(parent, display.xess_version_options(ROOT),
-                              self.ini.get("xess_dll", ""),
-                              lambda v: self.change("xess_dll", v), self.f_small)
-            self.widgets["xess_dll"] = widget
-            return widget
-        self.xess_version_control = self.row(
-            page, "XeSS version",
-            "Official Intel XeSS runtime used on the next restart: Default uses libxess.dll (kept "
-            "up to date by the launcher's DLL updater); installed libxess-<version>.dll copies select "
-            "other official XeSS SDK versions (2.0.1-3.0.2), each carrying its own XeSS model.",
-            xess_version)
-        self.xess_version_row = self.xess_version_control.master
-        self.xess_version_row.pack_forget()
+        # NVIDIA DLSS driver preset hint: shown when Upscaling is DLSS.
+        def dlss_preset(parent):
+            return Segmented(parent, display.DLSS_PRESET_OPTIONS,
+                             self.ini.get("dlss_preset", "default"),
+                             lambda v: self.change("dlss_preset", v), self.f_small)
+        self.dlss_preset_control = self.row(
+            page, "DLSS preset",
+            "NVIDIA DLSS model preset hint passed to nvngx_dlss.dll "
+            "(NVSDK_NGX_DLSS_Hint_Render_Preset). Default follows the driver profile. "
+            "E/F are the remaining legacy CNN presets (deprecated in the 310.x SDK); "
+            "J/K are the first Transformer presets and L/M the second-generation Transformer "
+            "presets. Applied live when DLSS is selected.", dlss_preset)
+        self.dlss_preset_row = self.dlss_preset_control.master
+        self.dlss_preset_row.pack_forget()
 
         def anti_aliasing(parent):
             return Segmented(parent, display.ANTI_ALIASING_LABELS,
@@ -2751,15 +2832,16 @@ class Launcher:
                         "Off by default. Generates in-between frames for smoother motion from the "
                         "final frame, depth and camera motion (the HUD/menus are interpolated with "
                         "the picture). NVIDIA DLSS needs DLSS selected, an RTX 40/50 GPU and "
-                        "nvngx_dlssg.dll; AMD FSR 3 is the built-in native Vulkan path (2x only) and "
-                        "needs an anti-aliasing/upscaler other than Off (FSR 3.1, FSR 4, FSR 4.1.1, "
-                        "TAA, DLSS or XeSS). "
+                        "nvngx_dlssg.dll; AMD FSR 3.1.6 and FSR 4.0.2 are bundled official SDK "
+                        "providers (2x only) and need an anti-aliasing/upscaler other than Off "
+                        "(FSR 3.1.6, FSR 4.1.2 or Lite, unofficial FSR 4.0, TAA, DLSS or XeSS). "
                         "For extra frames above the display rate, raise the frame limit above 60. "
                         "VSync can be on or off. Also in the in-game menu.",
-                        [("0", "Off"), ("1", "NVIDIA DLSS"), ("2", "AMD FSR 3")], recommended="0")
+                        display.frame_gen_options(getattr(self, "gpu_name", None)),
+                        recommended="0")
         self.ini_choice(page, "frame_gen_multiplier", "Frame Generation multiplier",
                         "Total output multiplier: 2x presents one generated frame per rendered frame. "
-                        "AMD FSR 3 is 2x only; NVIDIA DLSS is capped at what the GPU/driver reports "
+                        "AMD FSR is 2x only; NVIDIA DLSS is capped at what the GPU/driver reports "
                         "(3x and above need Multi Frame Generation; the game clamps the value to its "
                         "maximum). Also in the in-game menu.",
                         [("2", "2x"), ("3", "3x"), ("4", "4x"), ("5", "5x"), ("6", "6x"),
@@ -2943,7 +3025,7 @@ class Launcher:
             return
         choice = upscaling_choice(self.ini)
         dlss45 = self.dlss45_active()
-        aa_active = choice in ("fsr3", "fsr4", "fsr411", "dlss", "xess")
+        aa_active = choice in TEMPORAL_UPSCALERS
         stored_sharpen = self.ini.get("sharpen", "1") == "1"
         sharpen_on, sharpen_value = display.aa_sharpen_effective(
             stored_sharpen, self.ini.get("sharpness", "0.30"), choice, dlss45)
@@ -2957,7 +3039,8 @@ class Launcher:
             self.aa_sharpen_control.hint_label.config(
                 text=("Disabled for DLSS 4.5: sharpness is 0%." if dlss45 else
                       "Sharpens the anti-aliased image (FSR, DLAA and XeSS; TAA has none)." if aa_active else
-                      "Available with FSR 3.1, FSR 4, FSR 4.1.1, DLSS and XeSS."))
+                      "Available with FSR 3.1.6, FSR 4.1.2 (including Lite), unofficial FSR 4.0 "
+                      "v07, DLSS and XeSS."))
         if hasattr(self.aa_sharpness_control, "hint_label") and self.aa_sharpness_control.hint_label is not None:
             self.aa_sharpness_control.hint_label.config(
                 text=("Disabled for DLSS 4.5: sharpness is fixed at 0%." if dlss45 else
@@ -3006,17 +3089,17 @@ class Launcher:
         self.latency_toggle.set(True if locked else self.ini.get(choice["key"], "0") == "1")
 
     def refresh_frame_gen_multiplier(self):
-        """AMD FSR 3 Frame Generation is 2x only; lock/clamp the multiplier widget for it."""
+        """AMD FSR Frame Generation is 2x only; lock/clamp the multiplier widget for it."""
         widget = self.widgets.get("frame_gen_multiplier")
         if not isinstance(widget, Segmented):
             return
-        fsr3 = display.frame_gen_choice(self.ini) == "2"
-        if fsr3:
+        amd_fsr = display.frame_gen_choice(self.ini) in ("2", "4")
+        if amd_fsr:
             if self.ini.get("frame_gen_multiplier", "2") != "2":
                 self.ini["frame_gen_multiplier"] = "2"
                 self.save_ini({"frame_gen_multiplier": "2"})
             widget.set("2")
-        widget.set_enabled(not fsr3)
+        widget.set_enabled(not amd_fsr)
 
     def change_latency(self, value):
         if self.latency_key:
@@ -4290,6 +4373,8 @@ class Launcher:
                     self.dll_check_note = f"Could not refresh the DLL status: {error}"
             # Update the sharpening controls before the modal "installed" message: the new
             # DLL is already on disk, so the launcher should reflect it immediately.
+            if hasattr(self, "apply_gpu_options"):
+                self.apply_gpu_options()
             self.refresh_dll_ui()
             if result.get("warning"):
                 messagebox.showwarning(APP_TITLE, result["warning"])
@@ -4511,13 +4596,14 @@ class Launcher:
                                       after=self.widgets["upscaling"].master)
         elif self.upscale_row.winfo_manager():
             self.upscale_row.pack_forget()
-        if hasattr(self, "xess_version_row"):
-            if upscaling == "xess":
-                if not self.xess_version_row.winfo_manager():
-                    self.xess_version_row.pack(side="top", fill="x", pady=(0, self.px(10)),
-                                               after=self.upscale_row)
-            elif self.xess_version_row.winfo_manager():
-                self.xess_version_row.pack_forget()
+        if hasattr(self, "dlss_preset_row"):
+            if upscaling == "dlss":
+                if not self.dlss_preset_row.winfo_manager():
+                    self.dlss_preset_row.pack(side="top", fill="x", pady=(0, self.px(10)),
+                                              after=self.widgets["upscaling"].master,
+                                              before=self.upscale_row)
+            elif self.dlss_preset_row.winfo_manager():
+                self.dlss_preset_row.pack_forget()
         quality = self.widgets["upscale"]
         presets = [option for option, _ in UPSCALE_PRESETS]
         quality.show(presets[1:] if upscaling == "fsr1" else presets)
@@ -4600,6 +4686,101 @@ class Launcher:
         if not self.process:
             self.play()
 
+    def _dll_warnings_for(self, choice):
+        if self.dlls is None:
+            return []
+        try:
+            return self.dlls.warnings(self.dll_results or {}, choice,
+                                      self.ini.get("frame_gen", "0"))
+        except Exception:
+            return []
+
+    def _apply_first_boot_upscaler(self, choice):
+        """First boot: select the card's best provider and the Native AA preset."""
+        self.ini["upscaler"] = choice
+        self.ini["fsr1"] = "0"
+        settings = self.game_settings()
+        settings["upscale"] = "off"  # Native AA preset (runtime preset=0)
+        if settings.get("preset") != "custom":
+            settings["preset"] = "custom"
+            if hasattr(self, "redraw_presets"):
+                self.redraw_presets()
+
+    def _prepare_launch_upscaler(self, new_settings_file):
+        """Prompt to download the best provider when its vendor runtime is missing.
+
+        FSR (official 3.1.6 / 4.1.2 / 4.1.2 Lite and the unofficial 4.0 v07 model) ships with
+        the port; only NVIDIA DLSS and Intel XeSS are downloaded here. Returns False only when
+        a requested download failed (the launch is then cancelled).
+        """
+        gpu = self.gpu_name
+        if not gpu:
+            names = gpu_names()
+            gpu = names[0] if names else ""
+            self.gpu_name = gpu
+        best = preferred_temporal_upscaler(gpu)
+        current = display.unified_choice(self.ini)
+        if new_settings_file:
+            chosen = best
+        elif current in ("dlss", "xess"):
+            chosen = current
+        else:
+            return True
+        component_id = download_component_for_upscaler(chosen)
+        if component_id is None:
+            if new_settings_file:
+                self._apply_first_boot_upscaler(chosen)
+            return True
+        warnings = self._dll_warnings_for(chosen)
+        if not warnings:
+            if new_settings_file:
+                self._apply_first_boot_upscaler(chosen)
+            return True
+        if self.dlls is None:
+            messagebox.showinfo(APP_TITLE, "This copy is managed by RecompLauncher; download the "
+                                           f"{upscaler_display_label(chosen)} runtime manually.")
+            if new_settings_file:
+                self._apply_first_boot_upscaler(default_fallback_upscaler(gpu))
+            return True
+        label = upscaler_display_label(chosen)
+        if new_settings_file:
+            prompt = (f"{gpu or 'Your graphics card'} is best served by {label}.\n\n"
+                      f"Download the official {label} runtime now? The first start will use "
+                      f"{label} with the Native AA preset.")
+        else:
+            prompt = (f"The selected {label} runtime is missing or out of date.\n\n"
+                      f"Download/update the official {label} runtime now?")
+        if not messagebox.askyesno(APP_TITLE, prompt):
+            if new_settings_file:
+                self._apply_first_boot_upscaler(default_fallback_upscaler(gpu))
+            return True
+        self.set_status(f"Downloading {label}...", "Keep the launcher open.")
+        try:
+            self.root.update_idletasks()
+        except Exception:
+            pass
+        try:
+            self.dlls.install(component_id, timeout=120)
+        except Exception as error:
+            messagebox.showerror(APP_TITLE, f"Could not download {label}:\n\n{error}")
+            return False
+        try:
+            self.dll_results = self.dlls.local_results()
+        except Exception:
+            pass
+        if hasattr(self, "apply_gpu_options"):
+            self.apply_gpu_options()
+        if hasattr(self, "refresh_dll_ui"):
+            self.refresh_dll_ui()
+        if self._dll_warnings_for(chosen):
+            messagebox.showerror(APP_TITLE, f"{label} was downloaded but is still not usable. "
+                                            "Check the log or close the launcher and try again.")
+            return False
+        self.set_status(f"{label} is ready.", "")
+        if new_settings_file:
+            self._apply_first_boot_upscaler(chosen)
+        return True
+
     def play(self, net=None):
         """net: a Multiplayer page start (host or join an Uncharted 2 net game), else the chosen game."""
         if net and self.process:
@@ -4618,9 +4799,8 @@ class Launcher:
             return
         new_settings_file = not ini_file(self.config["game"]).exists()
         self.follow_ini()  # the in-game menu's last changes, not older values kept here
-        if new_settings_file:
-            self.ini.update(new_game_ini_upscaling(
-                self.gpu_name, self.game_settings().get("upscale", "off")))
+        if not self._prepare_launch_upscaler(new_settings_file):
+            return
         preset = display.upscale_preset_value(self.game_settings().get("upscale", "off"))
         self.ini["preset"] = preset
         self.save_ini({**{k: self.ini.get(k, v) for k, v in INI_DEFAULTS.items()},

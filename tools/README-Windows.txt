@@ -23,8 +23,9 @@ How to play
    High: 1440p output from 1712x960 with Quality temporal upscaling, 60 FPS (fast GPUs).
    Ultra: 4K output from 2560x1440 with Quality temporal upscaling, up to 120 FPS
         (very fast GPUs; Uncharted 1 draws at most 1620p and scales up).
-   Medium, High and Ultra use DLSS on RTX, FSR 4 on Radeon RX 9000, XeSS on discrete
-   Intel Arc, and FSR 3.1 otherwise or as a fallback. You can change the upscaler or
+   Medium, High and Ultra use DLSS on RTX, FSR 4.1.2 on Radeon RX 9000, XeSS on discrete
+   Intel Arc, bundled FSR 4.1.2 Lite where available, and FSR 3.1.6 otherwise or as a
+   fallback. You can change the upscaler or
    quality in the Display tab.
    In game, Insert or LT + R3 opens the menu (display, anti-aliasing, frame rate, overlay,
    controls); both shortcuts can be changed in its Controls tab.
@@ -45,13 +46,16 @@ Notes
   GitHub, are size/SHA-256 verified when published, and are replaced atomically with rollback.
   No download or online check is required to open the launcher; it falls back to the
   built-in catalog, and failures are reported. Close the game while updating.
-  AMD FSR 1, FSR 3.1 and FSR 4 are built into the runtime and need no AMD DLLs; FSR 4.1.1 is
-  offered when its separately supplied model files are present (they are not in this package).
+  AMD FSR is bundled: official FidelityFX SDK v2.4.0 Vulkan providers for FSR 3.1.6 / 4.1.2 /
+  4.1.2 Lite and Frame Generation 3.1.6 / 4.0.2, plus the unofficial FSR 4.0 INT8 v07 fallback
+  model. Only NVIDIA DLSS and Intel XeSS runtimes are launcher downloads. On a game's first
+  start the launcher offers to download the best DLSS/XeSS runtime for the detected GPU and
+  selects it with the Native AA preset before the game starts; a selected vendor runtime that
+  is missing or out of date is also offered for download.
   Intel XeSS Super Resolution is loaded from libxess.dll (official Intel XeSS SDK 2.x/3.x):
   the launcher downloads/updates the default libxess.dll from Intel's official release and shows
-  a missing/outdated warning when XeSS is selected. Other installed XeSS SDK versions stored as
-  libxess-<version>.dll can be selected in the XeSS version picker (applied on the next restart);
-  tools/fetch_aa_files.sh xess installs them. This build does not use NVIDIA Streamline (sl.*).
+  a missing/outdated warning when XeSS is selected. Its installed version is shown in the
+  Upscaling selector (for example "XeSS 3.0.2"). This build does not use NVIDIA Streamline (sl.*).
   The footer warning or Advanced -> Upscaler DLLs shows the check status.
 - The first start of each game prepares files and compiles shaders: expect a slow first load
   and some stutter until the shader cache has filled.
@@ -88,17 +92,19 @@ Known issues
 - Uncharted 1 renders at most 2880x1620 and upscales to 4K (turn on FSR 1).
 - Frame rates above 120 are not offered: the games' movement breaks.
 - Frame Generation is experimental and off by default: it generates in-between frames from
-  the final HDR/SDR picture, depth and camera motion, so the HUD and menus can shimmer in
-  generated frames. The launcher and in-game Image tab choose Off, NVIDIA DLSS, AMD FSR 3
+  the final HDR/SDR picture, depth and camera motion. Clean-scene HUDless capture and HUD/menu
+  recomposition keep the UI out of the interpolation, and cutscene movies never generate
+  frames. The launcher and in-game Image tab choose Off, NVIDIA DLSS, AMD FSR 3.1.6,
+  AMD FSR 4.0.2
   and a separate multiplier (2x-8x; clamped to what the selected provider supports).
   * NVIDIA DLSS Frame Generation needs an RTX 40/50 GPU and NVIDIA DLSS selected as
     Upscaling; 2x is available on RTX 40/50 and higher multipliers need an RTX 50-series GPU
     (Multi Frame Generation) as supported by the driver.
-  * AMD FSR 3 Frame Generation is the built-in native Vulkan optical-flow/frame-interpolation
-    path (2x only: one generated frame per rendered frame). It works with FSR 3.1, FSR 4,
-    TAA or DLSS selected as the upscaler/anti-aliasing (not Off) on Vulkan GPUs supporting
-    compute derivative groups and formatless storage-image writes. SDR and HDR10 output
-    are supported.
+  * AMD FSR Frame Generation uses the bundled official FidelityFX SDK v2.4.0 Vulkan providers
+    (3.1.6, or selectable 4.0.2 where offered for the GPU; 2x only: one generated frame per
+    rendered frame). It works with FSR 3.1.6, FSR 4.1.2 or Lite, TAA or DLSS selected as the
+    upscaler/anti-aliasing (not Off) on Vulkan GPUs supporting the provider. SDR and HDR10
+    output are supported.
   The port enables NVIDIA Reflex low latency (VK_NV_low_latency2) when the driver offers it,
   paces generated frames between rendered frames, and leaves VSync available while Frame
   Generation is on (VSync can be chosen on or off). While a Frame Generation provider is
@@ -110,7 +116,12 @@ Known issues
   (VK_AMD_anti_lag, off by default, when the driver exposes the extension and its antiLag
   feature). Frame Generation forces Reflex on automatically when available.
 - Upscaling: the launcher and in-game Image tab have one Upscaling picker (Off, FSR 1,
-  FSR 3.1, FSR 4, FSR 4.1.1, DLSS, XeSS), with the Quality preset directly below it.
+  FSR 3.1.6, FSR 4.1.2, FSR 4.1.2 Lite, unofficial FSR 4.0 INT8 v07, DLSS, XeSS), with the
+  Quality preset directly below it. FSR ships with the package; DLSS and XeSS runtimes are
+  downloaded by the launcher. The picker shows the installed runtime versions (for example
+  `DLSS 4.5 (310.9.16)`, `XeSS 3.0.2`) and hides choices the detected GPU cannot run. When
+  DLSS is selected, a DLSS preset selector offers Default, legacy CNN presets E/F and
+  Transformer presets J/K/L/M.
   The launcher writes its Quality preset to the runtime `preset` setting; for SDR and HDR
   temporal upscalers the in-game Image tab changes the scene render resolution live at frame
   boundaries and the GUI stays synced with the launcher. In HDR the live scene proxies also
@@ -121,7 +132,7 @@ Known issues
   TAA and game-native AA off. AA sharpening and RCAS are off/0 while DLSS 4.5 (DLSS SDK
   310.x) is selected. Intel XeSS Super Resolution uses the optional official libxess.dll
   (XeSS SDK 2.x/3.x). XeSS stays in the launcher and in-game picker before the runtime is
-  installed; without libxess.dll (or the selected libxess-<version>.dll) the log reports why
+  installed; without libxess.dll the log reports why
   and the game falls back to FSR 3.1 at start.
   FSR 1 for movies (launcher Display and in-game Image tab, off by default; gow3.ini
   movie_fsr1=1 or GOW3_MOVIE_FSR1=1) runs a GPU FSR 1 pass on movie frames independently of
@@ -135,8 +146,6 @@ Known issues
   runs before HDR Movie AutoHDR, does nothing when off, and Frame Generation never generates
   movie frames. Embedded subtitles/UI in the movie frame are resampled with it. FSR 1 is an
   edge-directed upscale/sharpen and cannot restore detail lost to a low-bitrate source.
-  The XeSS version picker selects installed libxess-<version>.dll copies (each official SDK
-  version carries its own model); Default uses libxess.dll, kept current by the launcher.
   GOW3_XESS=0 disables XeSS; GOW3_XESS_DLL=<file> overrides the selected runtime for a run.
 - HDR10 output uses the RenoDX-style scene tone mapping (Peak brightness, Paper white,
   Game brightness and UI brightness; 203 nits is the BT.2408 HDR reference/paper white)
@@ -200,13 +209,15 @@ Licenses
   IFreemz/shadPS4-Bloodborne-DLSS-FSR (MIT; licenses\gow3-dlss-bridge\). NVIDIA's SDK license
   is in licenses\nvidia-dlss\. Vendor DLLs (nvngx_dlss.dll, nvngx_dlssg.dll and Streamline)
   are not bundled; the launcher downloads official NVIDIA files into your installation.
-- AMD FSR and FidelityFX: FSR 1, FSR 3.1, FSR 4, FSR 4.1.1, FSR 3 Frame Generation and
+- AMD FSR and FidelityFX: FSR 1, FSR 3.1.6, FSR 4.1.2, FSR 4.1.2 Lite, FSR Frame Generation
+  3.1.6 / 4.0.2 and
   Anti-Lag support uses AMD FidelityFX technology; AMD and FidelityFX are trademarks of
-  Advanced Micro Devices, Inc. The FSR-Vulkan provider is based on Q2RTX's FSR Vulkan work
-  and AMD's MIT-licensed FidelityFX SDK sources (licenses\fsr-vulkan\). FSR 4 uses the v07
-  INT8 model as built by Q2RTX from AMD's MIT-licensed FidelityFX source (licenses\fsr4\).
-  No AMD vendor DLLs are required or bundled. FSR 4.1.1 is offered only when its separately
-  supplied model files are present; they are not included in this package.
+  Advanced Micro Devices, Inc. AMD's official FidelityFX SDK v2.4.0 signed Vulkan providers
+  are bundled under the FidelityFX SDK license (licenses\ffx_api\). The portable FSR-Vulkan
+  provider is based on Q2RTX's FSR Vulkan work and AMD's MIT-licensed FidelityFX SDK sources
+  (licenses\fsr-vulkan\). The unofficial FSR 4.0 INT8 v07 fallback uses the v07 model as
+  built by Q2RTX from AMD's MIT-licensed FidelityFX source (licenses\fsr4\). No FSR component
+  is a launcher download.
 - Intel XeSS: uses Intel XeSS technology; Intel, Intel Arc and XeSS are trademarks of Intel
   Corporation. The optional official libxess.dll is not bundled; the launcher downloads and
   updates it from Intel's official XeSS SDK release. The integration notice is in

@@ -98,12 +98,13 @@ jobs:
           echo '::error::PGO training builds (pgo=generate) are instrumented and cannot be published as releases.' >&2
           exit 1
 
-      # Our own DLSS bridge (compiled here from gow3_pc/gpu/dlss_bridge) and the AMD FSR 4 model.
+      # Our own DLSS bridge (compiled here from gow3_pc/gpu/dlss_bridge), the unofficial FSR 4 v07
+      # model and AMD's official FidelityFX SDK 2.4.0 signed Vulkan providers (bundled FSR).
       # NVIDIA's vendor DLLs are NOT bundled: the launcher's vendor DLL manager downloads them
       # into the player's own install. The DLSS SDK files fetched by fetch_aa_files.sh stay in
-      # gow3_pc/out only for the bridge build; package_windows.sh copies just gow3_dlss.dll and
-      # the licenses, never nvngx_dlss.dll/nvngx_dlssg.dll.
-      - name: Anti-aliasing files (DLSS bridge, FSR 4)
+      # gow3_pc/out only for the bridge build; package_windows.sh copies gow3_dlss.dll, the AMD
+      # FSR SDK DLLs and the licenses, never nvngx_dlss.dll/nvngx_dlssg.dll.
+      - name: Anti-aliasing files (DLSS bridge, FSR SDK and models)
         continue-on-error: true
         run: |
           export MSYS2_ROOT=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')

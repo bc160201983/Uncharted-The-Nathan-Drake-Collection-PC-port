@@ -17,12 +17,27 @@ int main() {
     SetTestEnv("GOW3_UPSCALE_PRESET", nullptr);
     SetTestEnv("GOW3_RENDER_RES", nullptr);
     auto& s = Get();
+    // NVIDIA DLSS driver preset hints: only the current valid E/F CNN and J/K/L/M Transformer
+    // SDK values; unknown names revert to the driver default.
+    assert(DlssPresetE == 5 && DlssPresetF == 6 && DlssPresetJ == 10 && DlssPresetK == 11 &&
+           DlssPresetL == 12 && DlssPresetM == 13);
+    assert(std::strcmp(DlssPresetName(ParseDlssPreset("e")), "e") == 0);
+    assert(ParseDlssPreset("f") == DlssPresetF && ParseDlssPreset("j") == DlssPresetJ);
+    assert(ParseDlssPreset("k") == DlssPresetK && ParseDlssPreset("l") == DlssPresetL);
+    assert(ParseDlssPreset("m") == DlssPresetM);
+    assert(ParseDlssPreset("K") == DlssPresetK && ParseDlssPreset("11") == DlssPresetK);
+    assert(ParseDlssPreset("bad") == DlssPresetDefault);
+    SetTestEnv("GOW3_DLSS_PRESET", "k");
+    Load();
+    assert(s.dlss_preset == DlssPresetK);
+    SetTestEnv("GOW3_DLSS_PRESET", nullptr);
     // Anti-aliasing sharpening applies to every temporal provider except TAA/Off, XeSS included.
     assert(!UpscalerSharpens(UpscalerOff));
     assert(!UpscalerSharpens(UpscalerTaa));
     assert(UpscalerSharpens(UpscalerFsr3));
     assert(UpscalerSharpens(UpscalerFsr4));
-    assert(UpscalerSharpens(UpscalerFsr411));
+    assert(UpscalerSharpens(UpscalerFsr4Lite));
+    assert(UpscalerSharpens(UpscalerFsr4V07));
     assert(UpscalerSharpens(UpscalerDlss));
     assert(UpscalerSharpens(UpscalerXess));
     // Shared XeSS DLL name validation (settings and loader agree on the accepted names and limit).
@@ -43,7 +58,8 @@ int main() {
     s.upscaler = UpscalerFsr3;
     assert(RenderPreset() == Performance);
     for (bool fsr4 : {false, true}) {
-        for (bool fsr411 : {false, true}) {
+        for (bool fsr4lite : {false, true}) {
+            for (bool fsr4v07 : {false, true}) {
             for (int requested = 0; requested < UpscalerCount; ++requested) {
                 FILE* config = std::fopen(path, "w");
                 assert(config);
@@ -53,24 +69,38 @@ int main() {
                 s.fsr4_problem = nullptr;
                 Load();
                 assert(s.upscaler == requested);
-                ConfigureUpscalerSupport(fsr4, fsr411, "no model files", "no captured assets");
-                const bool unsupported = (requested == UpscalerFsr4 && !fsr4) ||
-                    (requested == UpscalerFsr411 && !fsr411);
-                assert(s.upscaler == (unsupported ? UpscalerFsr3 : requested));
+                ConfigureUpscalerSupport(fsr4, fsr4lite, fsr4v07, "official FSR unavailable",
+                                         "Lite unavailable", "no model files");
+                const bool unsupported =
+                    (requested == UpscalerFsr4 && !fsr4) ||
+                    (requested == UpscalerFsr4Lite && !fsr4lite) ||
+                    (requested == UpscalerFsr4V07 && !fsr4v07);
+                assert(s.upscaler == (unsupported ? (fsr4lite ? UpscalerFsr4Lite : UpscalerFsr3)
+                                                  : requested));
                 assert(s.fsr4_supported == fsr4);
-                assert(s.fsr411_supported == fsr411);
+                assert(s.fsr4lite_supported == fsr4lite);
+                assert(s.fsr4v07_supported == fsr4v07);
                 assert(bool(s.fsr4_problem.load()) == unsupported);
                 if (requested == UpscalerFsr4 && !fsr4) {
-                    assert(std::string(s.fsr4_problem.load()).find("no model files") != std::string::npos);
+                    assert(std::string(s.fsr4_problem.load()).find("official FSR unavailable") !=
+                           std::string::npos);
                 }
-                if (requested == UpscalerFsr411 && !fsr411) {
-                    assert(std::string(s.fsr4_problem.load()).find("no captured assets") != std::string::npos);
+                if (requested == UpscalerFsr4Lite && !fsr4lite) {
+                    assert(std::string(s.fsr4_problem.load()).find("Lite unavailable") !=
+                           std::string::npos);
+                }
+                if (requested == UpscalerFsr4V07 && !fsr4v07) {
+                    assert(std::string(s.fsr4_problem.load()).find("no model files") !=
+                           std::string::npos);
                 }
                 assert(s.preset == Performance && s.output_res == 2);
                 // Startup patch settings still describe the already applied guest patches.
                 assert(s.startup_upscaler == requested);
-                ConfigureUpscalerSupport(fsr4, fsr411, "no model files", "no captured assets");
-                assert(s.upscaler == (unsupported ? UpscalerFsr3 : requested));
+                ConfigureUpscalerSupport(fsr4, fsr4lite, fsr4v07, "official FSR unavailable",
+                                         "Lite unavailable", "no model files");
+                assert(s.upscaler == (unsupported ? (fsr4lite ? UpscalerFsr4Lite : UpscalerFsr3)
+                                                  : requested));
+            }
             }
         }
     }
@@ -114,7 +144,8 @@ int main() {
         assert(s.upscaler == UpscalerXess);
         assert(std::strcmp(UpscalerName(UpscalerXess), "xess") == 0);
         ConfigureXessSupport(false, "libxess.dll missing");
-        assert(s.upscaler == UpscalerFsr3 && !s.xess_supported);
+        assert(s.upscaler == (s.fsr4lite_supported ? UpscalerFsr4Lite : UpscalerFsr3) &&
+               !s.xess_supported);
         assert(s.xess_problem.load() && std::strcmp(s.xess_problem.load(), "libxess.dll missing") == 0);
         Load();
         assert(s.upscaler == UpscalerXess);
@@ -150,7 +181,7 @@ int main() {
         assert(s.xess_dll.empty());  // Frame Generation DLLs are not selectable as SR
     }
 
-    // Unified upscaling mutual exclusion: FSR 3.1/4/4.1.1, DLSS and XeSS include temporal AA
+    // Unified upscaling mutual exclusion: FSR 3.1.6/4.1.2/Lite/v07, DLSS and XeSS include temporal AA
     // and force TAA/FSR 1 off; TAA may only combine with Off or FSR 1.
     {
         FILE* config = std::fopen(path, "w");
@@ -159,7 +190,8 @@ int main() {
         std::fclose(config);
         Load();
         assert(s.upscaler == UpscalerDlss && !s.fsr1);
-        for (int temporal : {int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr411),
+        for (int temporal : {int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr4Lite),
+                             int(UpscalerFsr4V07),
                              int(UpscalerDlss), int(UpscalerXess)}) {
             ApplyUpscaling(true, temporal);
             assert(s.upscaler == temporal && !s.fsr1);
@@ -188,11 +220,11 @@ int main() {
         assert(s.upscaler == UpscalerXess && !s.fsr1);
     }
 
-    // Frame Generation is a provider picker (0 Off, 1 DLSS, 2 FSR 3), off by default; old
+    // Frame Generation is a provider picker (0 Off, 1 DLSS, 2 FSR 3.1.6, 4 FSR 4.0.2), off by default; old
     // frame_gen=1 means DLSS, the multiplier is 2..8 and capped by the provider; legacy XeSS
     // Frame Generation values become Off.
     {
-        assert(FrameGenOff == 0 && FrameGenDlss == 1 && FrameGenFsr3 == 2);
+        assert(FrameGenOff == 0 && FrameGenDlss == 1 && FrameGenFsr3 == 2 && FrameGenFsr4 == 4);
         s.frame_gen = FrameGenOff;
         s.frame_gen_multiplier = 2;
         s.upscaler = UpscalerDlss;
@@ -261,7 +293,8 @@ int main() {
         s.upscaler = UpscalerFsr4;
         assert(ActiveFrameGenProvider() == -1 && FrameGenSelected() && !FrameGenActive());
         s.frame_gen = FrameGenFsr3;
-        for (int temporal : {int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr411),
+        for (int temporal : {int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr4Lite),
+                             int(UpscalerFsr4V07),
                              int(UpscalerTaa), int(UpscalerDlss), int(UpscalerXess)}) {
             s.upscaler = temporal;
             assert(ActiveFrameGenProvider() == FrameGenFsr3 && FrameGenActive());

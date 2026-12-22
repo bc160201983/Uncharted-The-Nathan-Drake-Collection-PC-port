@@ -10,12 +10,17 @@
 #     (launcher/vendor_dlls.json). About 63 MB.
 #   - FSR 4 v07 INT8 native model (AMD's MIT-licensed FidelityFX SDK source, built by Q2RTX:
 #     github.com/FireBurn/Q2RTX) into gow3_pc/fsr4_shaders, the 1080 and 2160 tiers. About 6 MB.
+#     It also fetches AMD's official FidelityFX SDK v2.4.0 signed Vulkan effect DLLs
+#     (amd_fidelityfx_upscaler_vk.dll and amd_fidelityfx_framegeneration_vk.dll) into
+#     gow3_pc/out: these provide official FSR 3.1.6 / 4.1.2 / 4.1.2 Lite and Frame Generation
+#     3.1.6 / 4.0.2. They are bundled in the Windows package and SHA-256 verified. About 73 MB.
 #   - Intel XeSS Super Resolution runtime (github.com/intel/xess releases, Intel's XeSS SDK; the
 #     port bundles no Intel runtime or model): picks one official SDK version (XESS_VERSION,
 #     default 3.0.2; 2.0.1/2.1.0/2.1.1/3.0.0/3.0.1/3.0.2 known, SHA-256 verified) and installs its
-#     libxess.dll as gow3_pc/out/libxess-<version>.dll, selectable in the XeSS version picker.
+#     libxess.dll as gow3_pc/out/libxess-<version>.dll (selectable with GOW3_XESS_DLL).
 #     If no default gow3_pc/out/libxess.dll exists it is installed as the default too.
-# Usage: tools/fetch_aa_files.sh [dlss] [fsr4] [xess] (default dlss fsr4).
+# Usage: tools/fetch_aa_files.sh [dlss] [fsr4] [fsrvk] [xess] (default dlss fsr4).
+#        fsr4 (also fsrvk) includes AMD's official FidelityFX SDK signed Vulkan DLLs.
 #        XESS_VERSION=2.1.1 tools/fetch_aa_files.sh xess
 # Files already there are kept.
 set -euo pipefail
@@ -141,5 +146,25 @@ if [[ $want == *xess* ]]; then
     if [[ ! -s gow3_pc/out/libxess.dll ]]; then
         cp "gow3_pc/out/libxess-$version.dll" gow3_pc/out/libxess.dll
     fi
-    echo "XeSS: gow3_pc/out/libxess-$version.dll (SDK $version; select it in the XeSS version picker)"
+    echo "XeSS: gow3_pc/out/libxess-$version.dll (SDK $version)"
+fi
+
+# Official AMD FidelityFX SDK v2.4.0 Vulkan effect providers, bundled with the package (FSR
+# itself is not a launcher download: only NVIDIA DLSS and Intel XeSS runtimes are).
+if [[ $want == *fsr4* || $want == *fsrvk* ]]; then
+    sdk_version=2.4.0
+    sdk_base="https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v$sdk_version/Kits/FidelityFX/signedbin"
+    for spec in \
+        "amd_fidelityfx_upscaler_vk.dll 4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7" \
+        "amd_fidelityfx_framegeneration_vk.dll d002dabff8c5e71eaa715fc99438cd4dc81230262a7897b16bc402efec3498b4"; do
+        name=${spec%% *}
+        sha=${spec##* }
+        dest=gow3_pc/out/$name
+        fetch "$sdk_base/$name" "$dest"
+        echo "$sha  $dest" | sha256sum -c - > /dev/null || {
+            echo "AMD FSR SDK: $dest failed its pinned SHA-256 check (SDK $sdk_version)" >&2
+            exit 1
+        }
+    done
+    echo "AMD FSR SDK: gow3_pc/out/amd_fidelityfx_{upscaler,framegeneration}_vk.dll ($sdk_version)"
 fi

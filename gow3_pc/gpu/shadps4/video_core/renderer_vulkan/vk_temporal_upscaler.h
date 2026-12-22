@@ -22,6 +22,7 @@
 
 #include "common/types.h"
 #include "video_core/renderer_vulkan/host_passes/fsr_pass.h"
+#include "video_core/renderer_vulkan/ffx_official.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_fsr4.h"
@@ -339,6 +340,11 @@ private:
     /// Records FSR 4 into output_image; on a permanent failure FSR 3 takes over.
     bool RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image color, Fsr4Upscaler::Image depth,
                     u32 w, u32 h, u32 ow, u32 oh, float frame_ms);
+    /// Official FFX SDK provider (FSR 3.1.6 / 4.1.2 / 4.1.2 Lite) dispatch into `output`.
+    bool RecordOfficialUpscaler(vk::CommandBuffer cmdbuf, FfxOfficial::Image color,
+                                FfxOfficial::Image depth, FfxOfficial::Image output, u32 w, u32 h,
+                                float frame_ms, bool hdr, bool non_linear_srgb,
+                                bool reset_frame);
     void RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color, vk::ImageView depth);
     /// Sharpness above 1 for FSR 3/4 (their RCAS stops at 1): one more RCAS pass over the target
     /// (output_image, or the 8-bit UI image with ldr) in General layout after the upscaler.
@@ -575,6 +581,9 @@ private:
     bool resources_ready = false; ///< images below match width/height/out size
     bool resources_fsr4 = false;  ///< made for FSR 4 (no FSR 3 context)
     bool resources_taa = false;
+    int resources_upscaler = -1;  ///< settings.upscaler the shared resources were made for
+    bool fsr3_official = false;   ///< use AMD's signed FSR 3.1.6 provider instead of portable
+    std::unique_ptr<FfxOfficial::Upscaler> official_upscaler;
     std::unique_ptr<Fsr4Upscaler> fsr4;
     bool fsr4_failed = false;
     bool dlss_failed = false;

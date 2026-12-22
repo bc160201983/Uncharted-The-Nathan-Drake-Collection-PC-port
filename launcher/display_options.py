@@ -2,14 +2,14 @@
 
 The runtime persists the two pickers as the existing keys:
 
-    upscaler=off|taa|fsr3|fsr4|fsr411|dlss|xess
+    upscaler=off|taa|fsr3|fsr4|fsr4lite|fsr4v07|dlss|xess
     fsr1=0|1
 
-The Upscaling picker only lists upscalers (Off, FSR 1, FSR 3.1, FSR 4, FSR 4.1.1,
-DLSS, XeSS). The Anti-aliasing picker is Off/TAA and is available only with Off/FSR 1:
-upscaler=taa is TAA-only, fsr1=1 with upscaler=taa is FSR 1 + TAA. Temporal upscalers
-(fsr3/fsr4/fsr411/dlss/xess) are TAA-equivalent underneath, so they force TAA and FSR 1
-off and leave Anti-aliasing disabled at Off.
+The Upscaling picker lists Off, FSR 1, the bundled official FSR 3.1.6 / 4.1.2 / 4.1.2 Lite,
+the unofficial FSR 4.0 INT8 v07 when its model assets are installed, DLSS and XeSS. The
+Anti-aliasing picker is Off/TAA and is available only with Off/FSR 1: upscaler=taa is
+TAA-only, fsr1=1 with upscaler=taa is FSR 1 + TAA. Temporal upscalers are TAA-equivalent
+underneath, so they force TAA and FSR 1 off and leave Anti-aliasing disabled at Off.
 
 DLSS 4.5 is identified by nvngx_dlss.dll's Win32 file version 310.x (the official
 DLSS SDK 310.9.16 DLL reports 310.9.16.0). While DLSS 4.5 is the selected upscaler,
@@ -18,6 +18,7 @@ preferences are preserved for other upscalers.
 """
 
 import ctypes
+import re
 import sys
 from pathlib import Path
 
@@ -27,14 +28,37 @@ except ImportError:  # pragma: no cover - only when imported outside the launche
     dlls = None
 
 
-TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr411", "dlss", "xess")
+TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess")
+
+# NVIDIA DLSS driver render-preset hints (NVSDK_NGX_DLSS_Hint_Render_Preset). E/F are the
+# remaining legacy CNN presets (deprecated in the 310.x SDK); J/K are the first Transformer
+# presets and L/M the second-generation Transformer presets. "default" follows the driver.
+DLSS_PRESET_OPTIONS = (
+    ("default", "Default (driver)"),
+    ("e", "Preset E - CNN (legacy)"),
+    ("f", "Preset F - CNN (legacy)"),
+    ("j", "Preset J - Transformer"),
+    ("k", "Preset K - Transformer"),
+    ("l", "Preset L - Transformer (2nd gen)"),
+    ("m", "Preset M - Transformer (2nd gen)"),
+)
+_DLSS_PRESETS = {value for value, _ in DLSS_PRESET_OPTIONS}
+
+
+def normalize_dlss_preset(ini):
+    """Unknown DLSS preset hints fall back to the driver default."""
+    value = str(ini.get("dlss_preset", "default") or "default").strip().lower()
+    if value not in _DLSS_PRESETS:
+        return {"dlss_preset": "default"}
+    return {} if value == ini.get("dlss_preset") else {"dlss_preset": value}
 
 UPSCALING_LABELS = (
     ("off", "Off"),
     ("fsr1", "FSR 1"),
-    ("fsr3", "FSR 3.1"),
-    ("fsr4", "FSR 4"),
-    ("fsr411", "FSR 4.1.1"),
+    ("fsr3", "FSR 3.1.6"),
+    ("fsr4", "FSR 4.1.2"),
+    ("fsr4lite", "FSR 4.1.2 Lite"),
+    ("fsr4v07", "FSR 4.0 INT8 v07 (unofficial)"),
     ("dlss", "DLSS"),
     ("xess", "XeSS"),
 )
@@ -130,6 +154,8 @@ def windows_hdr_available():
 def unified_choice(ini):
     """The Upscaling picker value for an ini mapping."""
     upscaler = str(ini.get("upscaler", "off") or "off").strip().lower()
+    if upscaler == "fsr411":  # removed FSR 4.1.1 replay: AMD's official latest FSR 4
+        upscaler = "fsr4"
     fsr1 = str(ini.get("fsr1", "0") or "0").strip() == "1"
     if upscaler in TEMPORAL_UPSCALERS:
         return upscaler
@@ -179,6 +205,9 @@ def normalize_upscaling(ini):
     """
     upscaler = str(ini.get("upscaler", "off") or "off").strip().lower()
     fixes = {}
+    if upscaler == "fsr411":
+        fixes["upscaler"] = "fsr4"
+        upscaler = "fsr4"
     if upscaler in TEMPORAL_UPSCALERS and str(ini.get("fsr1", "0") or "0").strip() == "1":
         fixes["fsr1"] = "0"
     return fixes
@@ -213,66 +242,89 @@ def fsr1_only(choice):
 
 
 def _fsr4_assets(root):
+    """The unofficial FSR 4.0 INT8 v07 model assets."""
     return (Path(root) / "gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv").is_file()
 
 
-def _fsr411_assets(root):
-    # Marker of the extracted FSR 4.1.1 asset sets (tools/fsr4cap/extract.py).
-    return (Path(root) / "gow3_pc/fsr4_411/t1080_m0/initializer.bin").is_file()
+def _fsr_official(root):
+    """AMD's bundled official FidelityFX SDK signed Vulkan upscaler provider."""
+    return (Path(root) / "gow3_pc/out/amd_fidelityfx_upscaler_vk.dll").is_file()
 
 
 def _dlss_bridge(root):
     return (Path(root) / "gow3_pc/out/gow3_dlss.dll").is_file()
 
 
-def xess_version_key(name):
-    """Sort key for libxess-<version>.dll names: dotted numbers, not filenames (2.9 < 2.10)."""
-    stem = name[len("libxess-"):-len(".dll")]
-    try:
-        return (tuple(int(part) for part in stem.split(".")), name)
-    except ValueError:
-        return ((), name)
+def fsr4_official_capable_gpu(gpu_name):
+    """GPUs AMD's official FSR 4.1.2 provider advertises a full model for: Radeon RX
+    6000/7000/9000, Radeon 8000S (Ryzen AI Max) and Radeon 880M/890M (Ryzen AI 9/Z2).
+    Other INT8-capable hardware (e.g. Radeon 860M, RTX) falls back to FSR 4.1.2 Lite."""
+    n = " ".join(str(gpu_name or "").lower().replace("(tm)", " ").replace("(r)", " ").split())
+    if re.search(r"\brx\s*(?:6\d{3}|7\d{3}|9\d{3})\b", n):
+        return True
+    return bool(re.search(r"\bradeon\s*(?:80[4-6]0s|8[89]0m)\b", n))
 
 
-def xess_dll_files(root):
-    """Official XeSS runtime files installed beside the game: Default libxess.dll and
-    side-by-side libxess-<version>.dll copies (SDK 2.x/3.x)."""
-    out = Path(root) / "gow3_pc/out"
-    files = []
-    if (out / "libxess.dll").is_file():
-        files.append("libxess.dll")
-    versioned = []
-    for path in out.glob("libxess-*.dll"):
-        if path.is_file() and path.name.lower().endswith(".dll"):
-            versioned.append(path.name)
-    files.extend(sorted(versioned, key=xess_version_key, reverse=True))
-    return files
+def fsr4_lite_capable_gpu(gpu_name):
+    """Conservative name-based check for hardware that can run bundled FSR 4.1.2 Lite."""
+    n = " ".join(str(gpu_name or "").lower().replace("(tm)", " ").replace("(r)", " ").split())
+    if re.search(r"\brtx\b", n):
+        return True
+    if re.search(r"\brx\s*(?:6\d{3}|7\d{3}|9\d{3})\b", n):
+        return True
+    return bool(re.search(r"\bradeon\s*(?:6[6-9][0-9]m|7[0-9]{2}m|8[0-9]{2}m|80[4-6]0s)\b", n))
 
 
-def xess_version_options(root):
-    """The XeSS version/model picker: Default (libxess.dll, kept current by the DLL updater)
-    plus every installed libxess-<version>.dll. Each official SDK version ships its own model."""
-    options = [("", "Default (libxess.dll)")]
-    for name in xess_dll_files(root):
-        if name == "libxess.dll":
-            continue
-        stem = name[len("libxess-"):-len(".dll")]
-        options.append((name, f"XeSS {stem}"))
+def dlss_capable_gpu(gpu_name):
+    """NVIDIA RTX (Turing and newer) for DLSS Super Resolution."""
+    n = " ".join(str(gpu_name or "").lower().split())
+    return bool(re.search(r"\brtx\b", n))
+
+
+def dlss_frame_gen_capable_gpu(gpu_name):
+    """NVIDIA RTX 40/50 for DLSS Frame Generation."""
+    n = " ".join(str(gpu_name or "").lower().split())
+    return bool(re.search(r"\brtx\s*(?:40|50)\d{2}\b", n))
+
+
+def fsr4_frame_gen_capable_gpu(gpu_name):
+    """AMD's ML FSR Frame Generation 4.0.2 is offered for Radeon RX 9000."""
+    n = " ".join(str(gpu_name or "").lower().split())
+    return bool(re.search(r"\brx\s*9\d{3}\b", n))
+
+
+def upscaling_options(root, gpu_name=None):
+    """Available unified Upscaling choices for the runtime installed under root.
+    gpu_name=None keeps every installed file-based choice (used by display unit tests);
+    a GPU name hides providers that GPU cannot run."""
+    def capable(check):
+        return gpu_name is None or check(gpu_name)
+
+    options = [entry for entry in UPSCALING_LABELS[:3]]  # Off, FSR 1, FSR 3.1.6
+    if _fsr_official(root):
+        if capable(fsr4_official_capable_gpu):
+            options.append(("fsr4", "FSR 4.1.2"))
+        if capable(fsr4_lite_capable_gpu):
+            options.append(("fsr4lite", "FSR 4.1.2 Lite"))
+    if _fsr4_assets(root) and capable(fsr4_lite_capable_gpu):
+        options.append(("fsr4v07", "FSR 4.0 INT8 v07 (unofficial)"))
+    if _dlss_bridge(root) and capable(dlss_capable_gpu):
+        options.append(("dlss", dlss_label(root)))
+    # XeSS is offered before the optional runtime is installed: without the downloaded
+    # libxess.dll the runtime reports why and falls back to FSR 3.1.
+    options.append(("xess", xess_label(root)))
     return options
 
 
-def upscaling_options(root):
-    """Available unified Upscaling choices for the runtime installed under root."""
-    options = [entry for entry in UPSCALING_LABELS[:3]]  # Off, FSR 1, FSR 3.1
-    if _fsr4_assets(root):
-        options.append(("fsr4", "FSR 4"))
-    if _fsr411_assets(root):
-        options.append(("fsr411", "FSR 4.1.1"))
-    if _dlss_bridge(root):
-        options.append(("dlss", "DLSS"))
-    # XeSS is offered before the optional runtime is installed: without libxess.dll (or the
-    # selected libxess-<version>.dll) the runtime reports why and falls back to FSR 3.1.
-    options.append(("xess", "XeSS"))
+def frame_gen_options(gpu_name=None):
+    """Available Frame Generation providers for the GPU. gpu_name=None (before GPU detection)
+    keeps the complete file-independent list; a detected name hides unsupported vendors."""
+    options = [("0", "Off")]
+    if gpu_name is None or dlss_frame_gen_capable_gpu(gpu_name):
+        options.append(("1", "NVIDIA DLSS"))
+    options.append(("2", "AMD FSR 3.1.6"))
+    if gpu_name is None or fsr4_frame_gen_capable_gpu(gpu_name):
+        options.append(("4", "AMD FSR 4.0.2"))
     return options
 
 
@@ -303,6 +355,36 @@ def installed_dlss_version(root, read_version=None):
         return reader(path)
     except OSError:
         return None
+
+
+def dlss_label(root):
+    """Dynamic upscaler label from the installed NVIDIA runtime."""
+    version = installed_dlss_version(root)
+    if not version:
+        return "DLSS"
+    text = dlls.version_text(version) if dlls is not None else ".".join(map(str, version))
+    return f"DLSS 4.5 ({text})" if is_dlss45(version) else f"DLSS {text}"
+
+
+def xess_runtime_version(root):
+    """Version of the downloaded libxess.dll, read from its file version, or None."""
+    path = Path(root) / "gow3_pc/out/libxess.dll"
+    if not path.is_file():
+        return None
+    if dlls is not None:
+        try:
+            version = dlls.read_file_version(path)
+        except OSError:
+            version = None
+        if version:
+            return dlls.version_text(version)
+    return None
+
+
+def xess_label(root):
+    """Dynamic XeSS upscaler label from the downloaded runtime's version."""
+    version = xess_runtime_version(root)
+    return f"XeSS {version}" if version else "XeSS"
 
 
 def aa_sharpen_effective(sharpen, sharpness, upscaling, dlss45):
@@ -372,19 +454,20 @@ def latency_choice(gpu_name, supported_keys=("reflex", "anti_lag")):
     return {"vendor": vendor, **info}
 
 
-# Frame Generation providers persisted as frame_gen=0|1|2. Legacy XeSS Frame Generation
-# configs (3, xess, xefg) and other invalid values become Off; XeSS Frame Generation was
-# never available on Vulkan.
-FRAME_GEN_CHOICES = ("0", "1", "2")
+# Frame Generation providers persisted as frame_gen=0|1|2|4: Off, NVIDIA DLSS, AMD FSR 3.1.6,
+# AMD FSR 4.0.2. Legacy XeSS Frame Generation configs (3, xess, xefg) and other invalid
+# values become Off; XeSS Frame Generation was never available on Vulkan.
+FRAME_GEN_CHOICES = ("0", "1", "2", "4")
 _FRAME_GEN_VALUES = {
     "0": "0", "off": "0",
     "1": "1", "dlss": "1",
     "2": "2", "fsr3": "2",
+    "4": "4", "fsr4": "4",
 }
 
 
 def frame_gen_choice(ini):
-    """The Frame Generation picker value: 0 Off, 1 NVIDIA DLSS, 2 AMD FSR 3."""
+    """The Frame Generation picker value: 0 Off, 1 DLSS, 2 FSR 3.1.6, 4 FSR 4.0.2."""
     value = str(ini.get("frame_gen", "0") or "0").strip().lower()
     return _FRAME_GEN_VALUES.get(value, "0")
 
@@ -399,7 +482,7 @@ def normalize_frame_generation(ini):
 
 
 def frame_gen_selected(ini):
-    """True while a Frame Generation provider (DLSS or FSR 3) is selected."""
+    """True while a Frame Generation provider (DLSS or AMD FSR) is selected."""
     return frame_gen_choice(ini) != "0"
 
 

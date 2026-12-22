@@ -38,6 +38,8 @@ public:
     [[nodiscard]] std::string Problem() const;
     /// Installed nvngx_dlss.dll is version 310.x (DLSS 4.5).
     [[nodiscard]] bool IsDlss45() const;
+    /// Installed nvngx_dlss.dll file version (e.g. "310.9.16"), or empty when unknown.
+    [[nodiscard]] std::string LibraryVersion() const;
 
     struct Resource {
         vk::Image image;
@@ -50,6 +52,8 @@ public:
         u32 input_width, input_height, output_width, output_height;
         int quality;
         bool hdr;
+        /// NVSDK_NGX_DLSS_Hint_Render_Preset value (0 = driver default).
+        u32 preset = 0;
         bool operator==(const FeatureDesc&) const = default;
     };
     struct Frame {

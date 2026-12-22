@@ -114,7 +114,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(components["nvidia_dlss"]["mode"], "loaded")
         self.assertEqual(components["nvidia_dlss"]["files"], ["nvngx_dlss.dll", "nvngx_dlssg.dll"])
         self.assertEqual(components["nvidia_streamline"]["mode"], "unused")
-        self.assertEqual(components["amd_fsr"]["mode"], "builtin")
+        self.assertNotIn("amd_fsr", components)  # FSR is bundled, not a launcher download
         self.assertEqual(components["intel_xess"]["mode"], "loaded")
         self.assertEqual(components["intel_xess"]["files"], ["libxess.dll"])
         self.assertEqual(components["intel_xess"]["roles"], {"xess": ["libxess.dll"]})
@@ -160,7 +160,7 @@ class ManifestTests(unittest.TestCase):
 
     def test_manifest_file_roundtrip(self):
         manifest = dlls.load_manifest(ROOT / "launcher" / "vendor_dlls.json")
-        self.assertEqual(len(manifest["components"]), 4)
+        self.assertEqual(len(manifest["components"]), 3)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "bad.json"
             path.write_text("{not json", encoding="utf-8")
@@ -252,7 +252,8 @@ class StatusAndWarningTests(unittest.TestCase):
 
     def test_inactive_components_never_warn(self):
         results = self.manager.local_results()
-        for upscaler, frame_gen in (("fsr1", False), ("fsr3", True), ("fsr4", False), ("fsr411", False)):
+        for upscaler, frame_gen in (("fsr1", False), ("fsr3", True), ("fsr4", False),
+                                    ("fsr4lite", True), ("fsr4v07", False)):
             self.assertEqual(self.manager.warnings(results, upscaler, frame_gen), [])
 
     def test_xess_warning_uses_only_libxess(self):
@@ -286,6 +287,8 @@ class StatusAndWarningTests(unittest.TestCase):
         self.assertEqual(dlls.roles_for_selection("taa", "2"), set())
         self.assertEqual(dlls.roles_for_selection("xess", False), {"xess"})
         self.assertEqual(dlls.roles_for_selection("fsr4", True), set())
+        self.assertEqual(dlls.roles_for_selection("fsr4lite", True), set())
+        self.assertEqual(dlls.roles_for_selection("fsr4v07", True), set())
         self.assertEqual(dlls.roles_for_selection("off", False), set())
         self.assertEqual(self.manager.component_ids_for_roles({"dlss"}), ["nvidia_dlss"])
         self.assertEqual(self.manager.component_ids_for_roles({"frame_gen"}), ["nvidia_dlss"])

@@ -85,7 +85,7 @@ class NativeHdrCompositeTests(unittest.TestCase):
 class LiveHdrLaunchSizesTests(unittest.TestCase):
     def test_temporal_hdr_keeps_the_guest_output_size_for_live_presets(self):
         settings = {"resolution": "2560x1600", "aspect": "16:10", "upscale": "ultra"}
-        for upscaling in ("fsr3", "fsr4", "fsr411", "dlss", "xess"):
+        for upscaling in ("fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess"):
             for hdr_on in (False, True):
                 self.assertEqual(launcher.game_launch_sizes(settings, upscaling, hdr_on),
                                  ("2560x1600", "2560x1600"))

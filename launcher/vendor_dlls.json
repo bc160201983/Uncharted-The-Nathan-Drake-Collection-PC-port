@@ -81,33 +81,6 @@
       }
     },
     {
-      "id": "amd_fsr",
-      "title": "AMD FSR / FidelityFX",
-      "mode": "builtin",
-      "files": [
-        "amd_fidelityfx_loader_dx12.dll",
-        "amd_fidelityfx_upscaler_dx12.dll",
-        "amd_fidelityfx_framegeneration_dx12.dll"
-      ],
-      "roles": {},
-      "notes": "No AMD DLLs are needed: FSR 1, FSR 3.1, FSR 4 and FSR 4.1.1 are compiled into the runtime (the FSR 4 models ship as SPIR-V assets) and AMD's FidelityFX DLLs are not loaded. Official AMD SDK names are listed only so a future DLL-based build can be added to this manifest; installable from AMD's FidelityFX SDK prebuilt zip when one is needed.",
-      "source": {
-        "type": "manual_zip",
-        "members": {
-          "amd_fidelityfx_loader_dx12.dll": "amd_fidelityfx_loader_dx12.dll",
-          "amd_fidelityfx_upscaler_dx12.dll": "amd_fidelityfx_upscaler_dx12.dll",
-          "amd_fidelityfx_framegeneration_dx12.dll": "amd_fidelityfx_framegeneration_dx12.dll"
-        }
-      },
-      "release": {
-        "version": "2.3.0",
-        "tag": "v2.3.0",
-        "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/download/v2.3.0/FidelityFX-Samples-v2.3.0-prebuilt.zip",
-        "size": 127451548,
-        "sha256": "f90890b9323bb2f4f2404ac4cdc9395e8495ecdac6f7aa0bcdf1ad1848422273"
-      }
-    },
-    {
       "id": "intel_xess",
       "title": "Intel XeSS",
       "mode": "loaded",

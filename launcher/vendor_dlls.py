@@ -1,8 +1,8 @@
-﻿"""Third-party upscaler DLLs managed by the launcher (NVIDIA DLSS, and the framework for
-other vendors' upscaler DLLs).
+"""Vendor upscaler DLLs managed by the launcher: NVIDIA DLSS and Intel XeSS.
 
-The launcher package ships our own gow3_dlss.dll bridge but not the vendor DLLs it loads
-(nvngx_dlss.dll, nvngx_dlssg.dll).  This module reads launcher/vendor_dlls.json, checks the
+The launcher package ships our own gow3_dlss.dll bridge and AMD's official FidelityFX SDK
+Vulkan FSR providers, but not the vendor DLLs it loads from NVIDIA/Intel (nvngx_dlss.dll,
+nvngx_dlssg.dll, libxess.dll). This module reads launcher/vendor_dlls.json, checks the
 installed files' Windows version resources, downloads official releases over HTTPS, verifies
 their size and SHA-256 when the manifest or GitHub publishes one, validates every archive
 entry (no zip-slip, no encrypted/symlink members), and swaps the files into gow3_pc/out with

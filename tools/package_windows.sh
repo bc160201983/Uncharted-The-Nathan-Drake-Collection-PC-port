@@ -171,10 +171,9 @@ done
     "$pacman" -Qi "${packages[@]}" | awk '/^Name /{print ""} /^(Name|Version|Licenses|URL) /{print}'
 } > "$licenses/THIRD-PARTY.txt"
 
-# DLAA and FSR 4 Native AA (tools/fetch_aa_files.sh), when fetched: our gow3_dlss.dll bridge
-# (with NVIDIA's license) and the FSR 4 native model. NVIDIA's vendor DLLs (nvngx_dlss.dll,
-# nvngx_dlssg.dll) are NOT bundled: the launcher downloads and updates them with
-# launcher/vendor_dlls.py. Without the bridge the DLSS choices are left out.
+# DLAA (tools/fetch_aa_files.sh), when fetched: our gow3_dlss.dll bridge (with NVIDIA's license).
+# NVIDIA's vendor DLLs (nvngx_dlss.dll, nvngx_dlssg.dll) are NOT bundled: the launcher downloads
+# and updates them with launcher/vendor_dlls.py. Without the bridge the DLSS choices are left out.
 if [[ -f gow3_pc/out/gow3_dlss.dll ]]; then
     cp gow3_pc/out/gow3_dlss.dll "$stage/gow3_pc/out/"
     mkdir -p "$licenses/nvidia-dlss" "$licenses/gow3-dlss-bridge"
@@ -195,6 +194,16 @@ if [[ -f gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv ]]; then
     cp gow3_pc/fsr4_shaders/LICENSE-FSR4-v07.txt "$licenses/fsr4/"
 fi
 
+# AMD FidelityFX SDK v2.4.0 official Vulkan providers: bundled (FSR is not a launcher download).
+# They provide FSR 3.1.6 / 4.1.2 / 4.1.2 Lite upscaling and FSR Frame Generation 3.1.6 / 4.0.2.
+for dll in amd_fidelityfx_upscaler_vk.dll amd_fidelityfx_framegeneration_vk.dll; do
+    [[ -f gow3_pc/out/$dll ]] || {
+        echo "Missing bundled AMD FSR runtime gow3_pc/out/$dll; run tools/fetch_aa_files.sh fsr4" >&2
+        exit 1
+    }
+    cp "gow3_pc/out/$dll" "$stage/gow3_pc/out/"
+done
+
 "$python_home/python.exe" tools/copy_python.py "$python_home" "$stage/python"
 # Python's own license is python\LICENSE.txt; Pillow's goes with the others.
 for file in "$python_home"/Lib/site-packages/pillow-*.dist-info/licenses/* \
@@ -207,9 +216,11 @@ clang -O2 -municode -mwindows tools/windows_starter/starter.c dist/stage/starter
     -o "$stage/Uncharted Launcher.exe"
 
 find "$stage" -name __pycache__ -prune -exec rm -rf {} +
-# Vendor upscaler DLLs are managed by the launcher (launcher/vendor_dlls.json), not shipped.
+# Vendor upscaler DLLs managed by the launcher (launcher/vendor_dlls.json) are not shipped.
+# The bundled official AMD FidelityFX Vulkan providers are the only exception.
 vendor_dlls=$(find "$stage/gow3_pc/out" -maxdepth 1 -type f \( -iname 'nvngx_dlss*.dll' -o -iname 'sl.*.dll' \
-    -o -iname 'libxess*.dll' -o -iname 'libxell.dll' -o -iname 'amd_fidelityfx_*.dll' \) -print)
+    -o -iname 'libxess*.dll' -o -iname 'libxell.dll' -o -iname 'amd_fidelityfx_*.dll' \) \
+    ! -name 'amd_fidelityfx_upscaler_vk.dll' ! -name 'amd_fidelityfx_framegeneration_vk.dll' -print)
 if [[ -n $vendor_dlls ]]; then
     echo "Package holds vendor upscaler DLLs that the launcher must download itself:" >&2
     echo "$vendor_dlls" >&2

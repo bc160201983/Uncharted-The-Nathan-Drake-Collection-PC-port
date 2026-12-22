@@ -160,7 +160,9 @@ int main() {
     v.fsr1 = false;
     v.upscaler = Gow3Settings::UpscalerFsr3;
     assert(Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.3f);
-    v.upscaler = Gow3Settings::UpscalerFsr411;
+    v.upscaler = Gow3Settings::UpscalerFsr4Lite;
+    assert(Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.3f);
+    v.upscaler = Gow3Settings::UpscalerFsr4V07;
     assert(Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.3f);
     v.upscaler = Gow3Settings::UpscalerXess;
     assert(Gow3Settings::SharpenActive() && Gow3Settings::EffectiveSharpness() == 0.3f);

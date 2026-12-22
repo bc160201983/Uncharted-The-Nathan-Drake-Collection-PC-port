@@ -666,9 +666,12 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
             old_dlss->ReleaseFrameGen();
         }
     }
-    if (provider != Gow3Settings::FrameGenFsr3 &&
-        last_frame_gen_provider == Gow3Settings::FrameGenFsr3 && fsr3_frame_gen) {
-        // Same for the FSR 3 context and its persistent conversion images.
+    const bool fsr_provider = provider == Gow3Settings::FrameGenFsr3 ||
+                              provider == Gow3Settings::FrameGenFsr4;
+    const bool last_fsr_provider = last_frame_gen_provider == Gow3Settings::FrameGenFsr3 ||
+                                   last_frame_gen_provider == Gow3Settings::FrameGenFsr4;
+    if (!fsr_provider && last_fsr_provider && fsr3_frame_gen) {
+        // Same for the FSR context and its persistent conversion images.
         fsr3_frame_gen->Release();
     }
     if (provider != last_frame_gen_provider) {
@@ -725,7 +728,8 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     const vk::Format format = swapchain.GetImageFormatFor(frame->is_hdr);
     const bool reset = frame_gen_reset.load() || inputs.reset;
 
-    if (provider == Gow3Settings::FrameGenFsr3) {
+    if (provider == Gow3Settings::FrameGenFsr3 ||
+        provider == Gow3Settings::FrameGenFsr4) {
         TrimFrameGenOutputs(frame, 1);
         static std::chrono::steady_clock::time_point last_fsr3_frame{};
         static bool have_last_fsr3_frame = false;
@@ -780,13 +784,18 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         case Fsr3FrameGen::Result::Failed: {
             static u32 reported = 0;
             if (reported++ < 3) {
-                std::printf("Frame Generation: FSR 3 %s\n", fsr3_frame_gen->LastError().c_str());
+                std::printf("Frame Generation: FSR %s\n", fsr3_frame_gen->LastError().c_str());
                 std::fflush(stdout);
             }
             if (!fsr3_frame_gen->HasContext()) {
                 // Missing device capability/context: expose the problem instead of retrying.
-                Gow3Settings::ConfigureFsr3FrameGenSupport(false,
-                                                           fsr3_frame_gen->LastError().c_str());
+                if (provider == Gow3Settings::FrameGenFsr4) {
+                    Gow3Settings::ConfigureFsr4FrameGenSupport(
+                        false, fsr3_frame_gen->LastError().c_str());
+                } else {
+                    Gow3Settings::ConfigureFsr3FrameGenSupport(
+                        false, fsr3_frame_gen->LastError().c_str());
+                }
             }
             frame_gen_reset = true;
             return;
@@ -800,8 +809,9 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
             frame_gen_reset = false;
             if (static bool noted = false; !noted) {
                 noted = true;
-                std::printf("Frame Generation: AMD FSR 3 generates %ux%u from %ux%u, 2x total "
+                std::printf("Frame Generation: AMD FSR %s generates %ux%u from %ux%u, 2x total "
                             "(%s, %s)\n",
+                            provider == Gow3Settings::FrameGenFsr4 ? "4.0.2" : "3.1.6",
                             frame->width, frame->height, inputs.render_width, inputs.render_height,
                             vk::to_string(format).c_str(), frame->is_hdr ? "HDR10 PQ" : "SDR");
                 std::fflush(stdout);

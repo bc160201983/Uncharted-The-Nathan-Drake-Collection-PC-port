@@ -255,6 +255,20 @@ bool Dlss::IsDlss45() const {
     return impl->dlss45;
 }
 
+std::string Dlss::LibraryVersion() const {
+    if (!impl->version.known) {
+        return {};
+    }
+    char text[48];
+    std::snprintf(text, sizeof(text), "%u.%u.%u", impl->version.major, impl->version.minor,
+                  impl->version.patch);
+    if (impl->version.build != 0) {
+        std::snprintf(text + std::strlen(text), sizeof(text) - std::strlen(text), ".%u",
+                      impl->version.build);
+    }
+    return text;
+}
+
 bool Dlss::HasFeature(const FeatureDesc& desc) const {
     return impl->feature && *impl->feature == desc;
 }
@@ -266,7 +280,7 @@ bool Dlss::CreateFeature(vk::CommandBuffer command, const FeatureDesc& desc) {
     impl->feature.reset();
     const Gow3DlssFeature feature{desc.input_width,  desc.input_height, desc.output_width,
                                 desc.output_height, desc.quality,      0,
-                                0,                  desc.hdr ? 1 : 0};
+                                desc.preset,        desc.hdr ? 1 : 0};
     if (!impl->api->CreateFeature(command, &feature)) {
         return false;
     }
@@ -460,6 +474,9 @@ std::string Dlss::Problem() const {
 }
 bool Dlss::IsDlss45() const {
     return false;
+}
+std::string Dlss::LibraryVersion() const {
+    return {};
 }
 bool Dlss::HasFeature(const FeatureDesc&) const {
     return false;

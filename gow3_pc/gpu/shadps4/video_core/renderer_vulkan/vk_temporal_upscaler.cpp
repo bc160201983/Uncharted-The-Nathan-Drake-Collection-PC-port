@@ -182,18 +182,41 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
     : instance{instance_}, scheduler{scheduler_}, texture_cache{texture_cache_},
       runtime{runtime_}, camera_motion{camera_motion_}, scene_targets{scene_targets_} {
     // Reject unsupported shaders before allocating resources or recording a frame.
-    const bool fsr4_gpu = instance.IsFsr4Int8Supported();
-    const bool fsr4_assets = Fsr4Upscaler::AssetsPresent();
-    const bool fsr411_gpu = instance.IsFsr411Supported();
-    const bool fsr411_assets = Fsr4Upscaler::Fsr411AssetsPresent();
-    const char* fsr4_reason = !fsr4_gpu
-        ? "the GPU lacks INT8 dot-product support"
-        : !fsr4_assets ? "model files not installed (run tools/fetch_aa_files.sh fsr4)" : nullptr;
-    const char* fsr411_reason = !fsr411_gpu
-        ? "needs INT8 dot products and VK_VALVE_shader_mixed_float_dot_product"
-        : !fsr411_assets ? "captured asset sets not installed (tools/fsr4cap)" : nullptr;
-    Gow3Settings::ConfigureUpscalerSupport(fsr4_gpu && fsr4_assets, fsr411_gpu && fsr411_assets,
-                                           fsr4_reason, fsr411_reason);
+    const bool fsr4_v07_gpu = instance.IsFsr4Int8Supported();
+    const bool fsr4_v07_assets = Fsr4Upscaler::AssetsPresent();
+    std::vector<FfxOfficial::Version> official_versions;
+    std::string official_fsr4_problem;
+    if (FfxOfficial::Installed(false)) {
+        official_versions =
+            FfxOfficial::QueryUpscaleVersions(instance, false, &official_fsr4_problem);
+    }
+    static std::string fsr4_official_problem;
+    fsr4_official_problem = official_fsr4_problem;
+    const bool fsr3_official_available = FfxOfficial::HasMajor(official_versions, 3);
+    const bool fsr4_official_available = FfxOfficial::HasMajor(official_versions, 4);
+    fsr3_official = fsr3_official_available;
+    static std::string fsr4_reason_kept, fsr4lite_reason_kept, fsr4v07_reason_kept;
+    fsr4_reason_kept = !FfxOfficial::Installed(false)
+                           ? FfxOfficial::InstallHint(false)
+                           : !official_fsr4_problem.empty()
+                                 ? official_fsr4_problem
+                                 : !fsr4_official_available
+                                       ? "AMD's official provider does not offer FSR 4 on this GPU"
+                                       : "";
+    fsr4lite_reason_kept = !FfxOfficial::Installed(false)
+                               ? FfxOfficial::InstallHint(false)
+                               : !instance.IsFsr4Int8Supported()
+                                     ? "the GPU lacks the INT8/dot-product features FSR 4 Lite needs"
+                                     : "";
+    fsr4v07_reason_kept = !fsr4_v07_gpu
+                              ? "the GPU lacks INT8 dot-product support"
+                              : !fsr4_v07_assets
+                                    ? "model files not installed (run tools/fetch_aa_files.sh fsr4)"
+                                    : "";
+    Gow3Settings::ConfigureUpscalerSupport(
+        fsr4_official_available, instance.IsFsr4Int8Supported() && FfxOfficial::Installed(false),
+        fsr4_v07_gpu && fsr4_v07_assets, fsr4_reason_kept.c_str(), fsr4lite_reason_kept.c_str(),
+        fsr4v07_reason_kept.c_str());
     fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
     {
         const Dlss* dlss = Dlss::Get();
@@ -212,6 +235,24 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
                       : "compute shader derivatives are not supported on this GPU";
         Gow3Settings::ConfigureFsr3FrameGenSupport(fsr3_frame_gen_supported,
                                                    fsr3_frame_gen_problem.c_str());
+        static std::string fsr4_frame_gen_problem;
+        bool fsr4_frame_gen_supported = false;
+        fsr4_frame_gen_problem.clear();
+        if (FfxOfficial::Installed(true)) {
+            std::string problem;
+            const auto versions = FfxOfficial::QueryFrameGenVersions(instance, &problem);
+            fsr4_frame_gen_supported = FfxOfficial::HasMajor(versions, 4);
+            if (!fsr4_frame_gen_supported) {
+                fsr4_frame_gen_problem =
+                    problem.empty() ? "AMD's official provider does not offer FSR 4.0.2 "
+                                      "Frame Generation on this GPU"
+                                    : problem;
+            }
+        } else {
+            fsr4_frame_gen_problem = FfxOfficial::InstallHint(true);
+        }
+        Gow3Settings::ConfigureFsr4FrameGenSupport(fsr4_frame_gen_supported,
+                                                   fsr4_frame_gen_problem.c_str());
         static std::string frame_gen_problem;
         frame_gen_problem = !dlss ? "not installed (DLSS files missing)"
                             : !dlss->Available() ? problem
@@ -673,14 +714,23 @@ void TemporalUpscaler::OnDispatch(u64 cs_hash) {
 
 bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
     // DLSS, like FSR 4, has its own context: no portable FSR 3 context is made.
+    const int selected_upscaler = Gow3Settings::Get().upscaler.load();
     const bool use_fsr4 = UseFsr4() || UseDlss() || UseXess();
     const bool use_taa = Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa;
+    const bool use_official_fsr4 =
+        (selected_upscaler == Gow3Settings::UpscalerFsr4 && Gow3Settings::Get().fsr4_supported) ||
+        (selected_upscaler == Gow3Settings::UpscalerFsr4Lite &&
+         Gow3Settings::Get().fsr4lite_supported);
+    const bool use_official_fsr3 =
+        selected_upscaler == Gow3Settings::UpscalerFsr3 && fsr3_official;
+    const bool use_official = use_official_fsr3 || use_official_fsr4;
     if (use_taa && (w != ow || h != oh)) {
         std::printf("TAA: remove GOW3_RENDER_RES to use native-resolution TAA\n");
         return false;
     }
     if (resources_ready && w == width && h == height && ow == out_width && oh == out_height &&
-        hdr == context_hdr && use_fsr4 == resources_fsr4 && use_taa == resources_taa) {
+        hdr == context_hdr && use_fsr4 == resources_fsr4 && use_taa == resources_taa &&
+        selected_upscaler == resources_upscaler) {
         return true;
     }
     const auto device = instance.GetDevice();
@@ -691,6 +741,7 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
         ffxVkPortableUpscaleContextDestroy(context);
         context = nullptr;
     }
+    official_upscaler.reset();
     width = w;
     height = h;
     out_width = ow;
@@ -719,7 +770,7 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
     create_info.maxRenderSize = {w, h};
     create_info.maxOutputSize = {ow, oh};
     // FSR 4 has its own model context (vk_fsr4); the images below are shared.
-    if (!use_fsr4 && !use_taa) {
+    if (!use_fsr4 && !use_taa && !use_official) {
         if (const u64 issues = ffxVkPortableValidateUpscaleCreateInfo(&create_info)) {
             PrintIssues("create info", issues);
             return false;
@@ -730,6 +781,16 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
             context = nullptr;
             return false;
         }
+    }
+    if (use_official) {
+        const FfxOfficial::Upscaler::Role role =
+            selected_upscaler == Gow3Settings::UpscalerFsr3
+                ? FfxOfficial::Upscaler::Role::Fsr3
+                : selected_upscaler == Gow3Settings::UpscalerFsr4
+                      ? FfxOfficial::Upscaler::Role::Fsr4
+                      : FfxOfficial::Upscaler::Role::Fsr4Lite;
+        official_upscaler =
+            std::make_unique<FfxOfficial::Upscaler>(instance, scheduler, role);
     }
 
     const auto allocator = instance.GetAllocator();
@@ -821,6 +882,7 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
     resources_ready = true;
     resources_fsr4 = use_fsr4;
     resources_taa = use_taa;
+    resources_upscaler = selected_upscaler;
     if (use_taa) {
         std::printf("TAA: context %ux%u -> %ux%u, no FSR model\n", w, h, ow, oh);
         return true;
@@ -1403,8 +1465,10 @@ void TemporalUpscaler::Run() {
         RecordTaa(cmdbuf, input_color_view, input_depth_view);
         dispatched = true;
     } else if (UseFsr4()) {
-        dispatched = RecordFsr4(cmdbuf, {input_color, input_color_view, w, h},
-                                {input_depth, input_depth_view, w, h}, w, h, ow, oh, frame_ms);
+        dispatched = RecordFsr4(
+            cmdbuf,
+            {input_color, input_color_view, w, h, color.info.pixel_format},
+            {input_depth, input_depth_view, w, h, depth_format}, w, h, ow, oh, frame_ms);
     } else if (UseDlss()) {
         dispatched = RecordDlss(
             cmdbuf,
@@ -1419,6 +1483,22 @@ void TemporalUpscaler::Run() {
             {vk::Image(output_image), *output_view, vk::Format::eR16G16B16A16Sfloat,
              vk::ImageAspectFlagBits::eColor, ow, oh},
             w, h, frame_ms, true);
+    } else if (official_upscaler) {
+        // AMD's official FSR 3.1.6 provider (the 8-bit SDR path and HDR chain above use it).
+        dispatched = RecordOfficialUpscaler(
+            cmdbuf, {input_color, input_color_view, color.info.pixel_format, w, h},
+            {input_depth, input_depth_view, depth_format, w, h},
+            {vk::Image(output_image), *output_view, vk::Format::eR16G16B16A16Sfloat, ow, oh}, w, h,
+            frame_ms, true, false, reset);
+        if (!dispatched) {
+            if (!official_upscaler->Fatal()) {
+                std::printf("Upscaler: FSR 3.1 official dispatch failed; retrying next frame\n");
+            } else {
+                fsr3_official = false;
+                resources_upscaler = -1;
+            }
+            reset = true;
+        }
     } else if (context) { // (none when made for FSR 4, DLSS, XeSS or TAA: FSR 3 chosen since)
         FfxVkPortableUpscaleDispatchInfo info{};
         info.structSize = sizeof(info);
@@ -2117,11 +2197,13 @@ void TemporalUpscaler::RunScaled() {
             ok4 = RecordFsr4(cmdbuf,
                              hdr_input ? Fsr4Upscaler::Image{vk::Image(scene_shadow.image),
                                                              *scene_shadow.view, source_width,
-                                                             source_height}
+                                                             source_height,
+                                                             vk::Format::eR16G16B16A16Sfloat}
                                        : Fsr4Upscaler::Image{color_image, color_view,
-                                                             source_width, source_height},
-                             {depth_image, depth_view, source_width, source_height}, w, h, ow,
-                             oh, frame_ms);
+                                                             source_width, source_height,
+                                                             LdrFormat(color.info.pixel_format)},
+                             {depth_image, depth_view, source_width, source_height, depth_format},
+                             w, h, ow, oh, frame_ms);
         } else {
             ok4 = false; // FSR 3 chosen since: its context is made next frame
         }
@@ -2310,7 +2392,34 @@ void TemporalUpscaler::RunScaled() {
     create_info.maxRenderSize = {w, h};
     create_info.maxOutputSize = {ow, oh};
     bool ok = false;
-    if (const u64 issues = ffxVkPortableValidateUpscaleDispatchInfo(&create_info, &info)) {
+    if (official_upscaler) {
+        const auto ldr_format = LdrFormat(color.info.pixel_format);
+        const FfxOfficial::Image official_color =
+            fsr3_hdr
+                ? FfxOfficial::Image{vk::Image(scene_shadow.image), *scene_shadow.view,
+                                     vk::Format::eR16G16B16A16Sfloat, source_width, source_height}
+                : FfxOfficial::Image{color_image, color_view, ldr_format, source_width,
+                                     source_height};
+        const FfxOfficial::Image official_output =
+            fsr3_hdr
+                ? FfxOfficial::Image{vk::Image(output_image), *output_view,
+                                     vk::Format::eR16G16B16A16Sfloat, ow, oh}
+                : FfxOfficial::Image{vk::Image(ui_image),
+                                     ui_storage_view ? *ui_storage_view : vk::ImageView{},
+                                     ldr_format, ow, oh};
+        ok = RecordOfficialUpscaler(
+            cmdbuf, official_color,
+            {depth_image, depth_view, depth_format, source_width, source_height},
+            official_output, w, h, frame_ms, fsr3_hdr, false, reset);
+        if (!ok) {
+            std::printf("Upscaler: FSR 3.1 official scaled dispatch failed\n");
+            if (official_upscaler->Fatal()) {
+                fsr3_official = false;
+                resources_upscaler = -1;
+            }
+            failed = true;
+        }
+    } else if (const u64 issues = ffxVkPortableValidateUpscaleDispatchInfo(&create_info, &info)) {
         PrintIssues("scaled dispatch", issues);
         failed = true;
     } else if (ffxVkPortableUpscaleContextRecordDispatch(context, &info) != FFX_VK_PORTABLE_OK) {
@@ -2318,6 +2427,8 @@ void TemporalUpscaler::RunScaled() {
         failed = true;
     } else {
         ok = true;
+    }
+    if (ok) {
         reset = false;
         dispatched_last_frame = true;
         hdr_output = fsr3_hdr;
@@ -2373,7 +2484,8 @@ void TemporalUpscaler::RunScaled() {
 
 // gow3: the first frame each upscaler (or the stretch without one) upscales the HDR scene.
 void TemporalUpscaler::LogHdrUpscale(bool hdr, const char* name) {
-    static constexpr std::array names{"off", "FSR 3", "FSR 4", "FSR 4.1.1", "TAA", "DLSS", "XeSS"};
+    static constexpr std::array names{"off",           "FSR 3.1.6", "FSR 4.1.2",
+                                      "FSR 4.1.2 Lite", "FSR 4.0 INT8 v07", "TAA", "DLSS", "XeSS"};
     const int upscaler = Gow3Settings::Get().upscaler.load();
     const u32 bit = name ? 1u << names.size() : 1u << u32(upscaler);
     if (!hdr || (hdr_logged & bit) || (!name && u32(upscaler) >= names.size())) {
@@ -3417,10 +3529,51 @@ namespace Vulkan {
 bool TemporalUpscaler::UseFsr4() const {
     const auto& settings = Gow3Settings::Get();
     const int selected = settings.upscaler;
-    const bool supported = selected == Gow3Settings::UpscalerFsr411
-                               ? settings.fsr411_supported.load()
-                               : settings.fsr4_supported.load();
+    const bool supported =
+        selected == Gow3Settings::UpscalerFsr4
+            ? settings.fsr4_supported.load()
+            : selected == Gow3Settings::UpscalerFsr4Lite
+                  ? settings.fsr4lite_supported.load()
+                  : selected == Gow3Settings::UpscalerFsr4V07
+                        ? settings.fsr4v07_supported.load()
+                        : false;
     return Gow3Settings::IsFsr4(selected) && supported && !fsr4_failed;
+}
+
+bool TemporalUpscaler::RecordOfficialUpscaler(vk::CommandBuffer cmdbuf, FfxOfficial::Image color,
+                                              FfxOfficial::Image depth,
+                                              FfxOfficial::Image output, u32 w, u32 h,
+                                              float frame_ms, bool hdr, bool non_linear_srgb,
+                                              bool reset_frame) {
+    if (!official_upscaler) {
+        return false;
+    }
+    const auto& settings = Gow3Settings::Get();
+    const float sign =
+        Gow3Toggle::Disabled(1u << 26) != settings.fsr4_invert_jitter.load() ? -1.0f : 1.0f;
+    FfxOfficial::Upscaler::Frame frame{};
+    frame.cmdbuf = cmdbuf;
+    frame.color = color;
+    frame.depth = depth;
+    frame.motion = {vk::Image(motion_image), *motion_view, vk::Format::eR16G16Sfloat, w, h};
+    frame.output = output;
+    frame.render_width = w;
+    frame.render_height = h;
+    frame.jitter = {sign * jitter[0], sign * jitter[1]};
+    frame.frame_ms = frame_ms;
+    frame.near_plane = camera_motion.Near();
+    frame.far_plane = 3000.0f;
+    frame.vertical_fov = camera_motion.VerticalFov();
+    frame.sharpness = std::min(Gow3Settings::EffectiveSharpness(), 1.0f);
+    frame.sharpen = Gow3Settings::SharpenActive();
+    frame.reset = reset_frame;
+    frame.auto_exposure = settings.fsr4_auto_exposure;
+    frame.hdr = hdr;
+    frame.non_linear_srgb = non_linear_srgb;
+    if (ReactiveOn() && mask_ready && reactive_image) {
+        frame.reactive = {vk::Image(reactive_image), *reactive_view, vk::Format::eR8Unorm, w, h};
+    }
+    return official_upscaler->Record(frame);
 }
 
 bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image color,
@@ -3430,6 +3583,35 @@ bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image 
     // Same jitter convention as FSR 3; the menu (or toggle 1 << 26) flips it for tests.
     const float sign =
         Gow3Toggle::Disabled(1u << 26) != settings.fsr4_invert_jitter.load() ? -1.0f : 1.0f;
+    if (settings.upscaler == Gow3Settings::UpscalerFsr4 ||
+        settings.upscaler == Gow3Settings::UpscalerFsr4Lite) {
+        const bool hdr = color.format == vk::Format::eR16G16B16A16Sfloat;
+        const bool ok4 = RecordOfficialUpscaler(
+            cmdbuf,
+            {color.image, color.view, color.format, color.width, color.height},
+            {depth.image, depth.view, depth.format, depth.width, depth.height},
+            {vk::Image(output_image), *output_view, vk::Format::eR16G16B16A16Sfloat, ow, oh}, w, h,
+            frame_ms, hdr, !hdr, reset);
+        static std::string shown;
+        const char* problem = official_upscaler ? official_upscaler->Problem() : nullptr;
+        if (!problem) {
+            Gow3Settings::Get().fsr4_problem = nullptr;
+        } else if (shown != problem) {
+            shown = problem;
+            static std::array<std::string, 8> kept;
+            static u32 next = 0;
+            kept[next] = shown;
+            Gow3Settings::Get().fsr4_problem = kept[next].c_str();
+            next = (next + 1) % kept.size();
+        }
+        if (!ok4 && official_upscaler && official_upscaler->Fatal()) {
+            std::printf("Upscaler: falling back to FSR 3.1\n");
+            Gow3Settings::Get().upscaler = Gow3Settings::UpscalerFsr3;
+            fsr4_failed = true;
+            reset = true;
+        }
+        return ok4;
+    }
     const bool ok = fsr4->Record({
         .cmdbuf = cmdbuf,
         .color = color,
@@ -3463,9 +3645,14 @@ bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image 
         next = (next + 1) % kept.size();
     }
     if (!ok && fsr4->Fatal()) {
-        std::printf("Upscaler: falling back to FSR 3.1\n");
-        Gow3Settings::Get().upscaler = Gow3Settings::UpscalerFsr3;
-        fsr4_failed = true; // EnsureResources creates the FSR 3 context next frame
+        const bool lite_fallback =
+            settings.upscaler == Gow3Settings::UpscalerFsr4V07 &&
+            settings.fsr4lite_supported.load();
+        std::printf("Upscaler: falling back to %s\n",
+                    lite_fallback ? "FSR 4.1.2 Lite" : "FSR 3.1.6");
+        Gow3Settings::Get().upscaler =
+            lite_fallback ? Gow3Settings::UpscalerFsr4Lite : Gow3Settings::UpscalerFsr3;
+        fsr4_failed = !lite_fallback;
         reset = true;
     }
     return ok;
@@ -3481,7 +3668,14 @@ bool TemporalUpscaler::RecordDlss(vk::CommandBuffer cmdbuf, const Dlss::Resource
                                   const Dlss::Resource& depth, u32 w, u32 h, u32 ow, u32 oh,
                                   float frame_ms, bool hdr) {
     Dlss* dlss = Dlss::Get();
-    const Dlss::FeatureDesc desc{w, h, ow, oh, Dlss::QualityForScale(float(ow) / float(w)), hdr};
+    const auto& dlss_settings = Gow3Settings::Get();
+    const Dlss::FeatureDesc desc{w,
+                                 h,
+                                 ow,
+                                 oh,
+                                 Dlss::QualityForScale(float(ow) / float(w)),
+                                 hdr,
+                                 static_cast<u32>(dlss_settings.dlss_preset.load())};
     bool ok = true;
     if (!dlss->HasFeature(desc)) {
         // The previous feature may still be in use by submitted work; `cmdbuf` stays open.

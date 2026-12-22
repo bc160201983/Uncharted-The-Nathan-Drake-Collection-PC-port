@@ -59,12 +59,15 @@ class PresetDefinitionTests(unittest.TestCase):
             ("NVIDIA GeForce GTX 1660 SUPER", "fsr3"),
             ("AMD Radeon RX 9070 XT", "fsr4"),
             ("AMD Radeon RX 9060 XT", "fsr4"),
-            ("AMD Radeon RX 7900 XTX", "fsr3"),
+            ("AMD Radeon RX 7900 XTX", "fsr4"),
+            ("AMD Radeon RX 6800 XT", "fsr4"),
             ("AMD Radeon RX 580", "fsr3"),
             ("Intel(R) Arc(TM) B580 Graphics", "xess"),
             ("Intel(R) Arc(TM) A770 Graphics", "xess"),
             ("Intel(R) Iris(R) Xe Graphics", "fsr3"),
-            ("AMD Radeon 890M", "fsr3"),
+            ("AMD Radeon 890M", "fsr4"),
+            ("AMD Radeon(TM) 860M Graphics", "fsr4lite"),
+            ("AMD Radeon 610M", "fsr3"),
             ("", "fsr3"),
         )
         for gpu, expected in cases:
@@ -133,6 +136,8 @@ class ApplyPresetTests(unittest.TestCase):
             ("AMD Radeon RX 9070 XT", "high", "fsr4", "2560x1440", "1", "1712x960"),
             ("Intel(R) Arc(TM) B580 Graphics", "ultra", "xess", "3840x2160", "1",
              "2560x1440"),
+            ("AMD Radeon RX 7900 XTX", "medium", "fsr4", "1920x1080", "1",
+             "1280x720"),
             ("NVIDIA GeForce GTX 1660 SUPER", "medium", "fsr3", "1920x1080", "1",
              "1280x720"),
         )

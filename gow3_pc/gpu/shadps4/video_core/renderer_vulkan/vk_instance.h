@@ -380,11 +380,6 @@ public:
                features.shaderStorageImageExtendedFormats;
     }
 
-    /// gow3: FSR 4.1.1 (INT8 model passes and VK_VALVE_shader_mixed_float_dot_product).
-    bool IsFsr411Supported() const {
-        return IsFsr4Int8Supported() && mixed_float_dot_product;
-    }
-
     /// gow3: AMD FSR 3.1.6 analytical Frame Generation (bundled ffx-vulkan module): its
     /// compute shaders need compute derivative groups and formatless storage-image writes.
     bool IsFsr3FrameGenSupported() const {
@@ -711,7 +706,6 @@ private:
     bool image_view_min_lod{};
     bool shader_clock{};
     bool compute_shader_derivatives{};
-    bool mixed_float_dot_product{}; // gow3: VK_VALVE_shader_mixed_float_dot_product (FSR 4.1.1)
     bool supports_memory_budget{};
     bool supports_block_texel_view{};
     u64 total_memory_budget{};

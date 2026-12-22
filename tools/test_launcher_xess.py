@@ -47,30 +47,21 @@ class LauncherXessTest(unittest.TestCase):
         self.assertEqual([label for value, label in options if value == "xess"], ["XeSS"])
         self.assertIn("xess", self.launcher.TEMPORAL_UPSCALERS)
         self.assertEqual(self.launcher.upscaling_choice({"upscaler": "xess"}), "xess")
-        self.assertEqual(self.launcher.INI_DEFAULTS["xess_dll"], "")
+        self.assertNotIn("xess_dll", self.launcher.INI_DEFAULTS)
+        source = LAUNCHER.read_text(encoding="utf-8")
+        self.assertNotIn('Row("XeSS version")', source)
+        self.assertNotIn("xess_version_row", source)
 
-    def test_xess_version_picker_lists_default_and_installed_versions(self):
-        self.assertEqual(self.display.xess_version_options(self.root),
-                         [("", "Default (libxess.dll)")])
+    def test_xess_upscaling_label_lists_downloaded_runtime_version(self):
+        self.assertEqual(self.display.xess_label(self.root), "XeSS")
         self.touch("libxess.dll")
-        self.touch("libxess-2.9.0.dll")
-        self.touch("libxess-2.10.0.dll")
         self.touch("libxess-3.0.2.dll")
         self.touch("libxess_fg.dll")  # Frame Generation DLL: not an SR runtime
-        self.assertEqual(self.display.xess_version_options(self.root), [
-            ("", "Default (libxess.dll)"),
-            ("libxess-3.0.2.dll", "XeSS 3.0.2"),
-            ("libxess-2.10.0.dll", "XeSS 2.10.0"),
-            ("libxess-2.9.0.dll", "XeSS 2.9.0"),
-        ])
-
-    def test_xess_version_picker_without_default_runtime(self):
-        self.touch("libxess-3.0.2.dll")
-        self.assertEqual(self.display.xess_version_options(self.root), [
-            ("", "Default (libxess.dll)"),
-            ("libxess-3.0.2.dll", "XeSS 3.0.2"),
-        ])
-        self.assertIn(("xess", "XeSS"), self.launcher.upscaling_options())
+        from unittest import mock
+        with mock.patch.object(self.display.dlls, "read_file_version",
+                               return_value=(3, 0, 2, 0)):
+            self.assertEqual(self.display.xess_label(self.root), "XeSS 3.0.2")
+            self.assertIn(("xess", "XeSS 3.0.2"), self.launcher.upscaling_options())
 
     def test_aa_sharpening_supports_xess_but_not_taa_off_or_fsr1(self):
         self.assertEqual(self.display.aa_sharpen_effective(True, 0.3, "xess", False), (True, 0.3))

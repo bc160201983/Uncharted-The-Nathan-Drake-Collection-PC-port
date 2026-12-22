@@ -19,7 +19,9 @@ class UnifiedPickerTests(unittest.TestCase):
             ({"upscaler": "taa", "fsr1": "1"}, "fsr1"),
             ({"upscaler": "fsr3", "fsr1": "0"}, "fsr3"),
             ({"upscaler": "fsr4", "fsr1": "0"}, "fsr4"),
-            ({"upscaler": "fsr411", "fsr1": "0"}, "fsr411"),
+            ({"upscaler": "fsr4lite", "fsr1": "0"}, "fsr4lite"),
+            ({"upscaler": "fsr4v07", "fsr1": "0"}, "fsr4v07"),
+            ({"upscaler": "fsr411", "fsr1": "0"}, "fsr4"),  # removed replay migration
             ({"upscaler": "dlss", "fsr1": "0"}, "dlss"),
             ({"upscaler": "xess", "fsr1": "0"}, "xess"),
         ]
@@ -30,7 +32,7 @@ class UnifiedPickerTests(unittest.TestCase):
     def test_anti_aliasing_is_off_taa_and_locked_with_temporal(self):
         self.assertEqual(display.anti_aliasing_choice({"upscaler": "taa", "fsr1": "0"}), "taa")
         self.assertEqual(display.anti_aliasing_choice({"upscaler": "taa", "fsr1": "1"}), "taa")
-        for temporal in ("fsr3", "fsr4", "fsr411", "dlss", "xess"):
+        for temporal in ("fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess"):
             ini = {"upscaler": temporal, "fsr1": "0"}
             self.assertEqual(display.anti_aliasing_choice(ini), "off")
             self.assertTrue(display.anti_aliasing_locked(ini))
@@ -45,7 +47,7 @@ class UnifiedPickerTests(unittest.TestCase):
         self.assertEqual(display.choice_updates("off", taa=True),
                          {"upscaler": "taa", "fsr1": "0"})
         # Temporal upscalers force TAA and FSR 1 off even if TAA was selected.
-        for temporal in ("fsr3", "fsr4", "fsr411", "dlss", "xess"):
+        for temporal in ("fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess"):
             self.assertEqual(display.choice_updates(temporal, taa=True),
                              {"upscaler": temporal, "fsr1": "0"})
         # Switching back from a temporal upscaler to Off/FSR 1 does not resurrect TAA.
@@ -66,11 +68,15 @@ class UnifiedPickerTests(unittest.TestCase):
         self.assertEqual(display.normalize_upscaling({"upscaler": "xess", "fsr1": "1"}), {"fsr1": "0"})
         self.assertEqual(display.normalize_upscaling({"upscaler": "taa", "fsr1": "1"}), {})
         self.assertEqual(display.normalize_upscaling({"upscaler": "off", "fsr1": "1"}), {})
+        self.assertEqual(display.normalize_upscaling({"upscaler": "fsr411", "fsr1": "1"}),
+                         {"upscaler": "fsr4", "fsr1": "0"})
+        self.assertEqual(display.normalize_upscaling({"upscaler": "fsr411", "fsr1": "0"}),
+                         {"upscaler": "fsr4"})
 
     def test_upscaling_activity(self):
         for choice in ("off",):
             self.assertFalse(display.upscaling_active(choice))
-        for choice in ("fsr1", "fsr3", "fsr4", "fsr411", "dlss", "xess"):
+        for choice in ("fsr1", "fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess"):
             self.assertTrue(display.upscaling_active(choice))
 
     def test_quality_preset_maps_to_runtime_preset(self):
@@ -101,19 +107,92 @@ class AvailabilityTests(unittest.TestCase):
         options = dict(display.upscaling_options(self.root))
         self.assertEqual(list(options), ["off", "fsr1", "fsr3", "xess"])
         self.assertNotIn("fsr4", options)
-        self.assertNotIn("fsr411", options)
+        self.assertNotIn("fsr4lite", options)
+        self.assertNotIn("fsr4v07", options)
         self.assertNotIn("dlss", options)
         # XeSS is offered before its runtime DLL is downloaded so the launcher can fetch it;
         # it works on any Vulkan GPU libxess.dll supports, not just Intel.
         self.assertIn("xess", options)
 
     def test_options_detected_from_installed_files(self):
+        self.touch("gow3_pc/out/amd_fidelityfx_upscaler_vk.dll")
         self.touch("gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv")
-        self.touch("gow3_pc/fsr4_411/t1080_m0/initializer.bin")
         self.touch("gow3_pc/out/gow3_dlss.dll")
         self.touch("gow3_pc/out/libxess.dll")
         options = dict(display.upscaling_options(self.root))
-        self.assertEqual(list(options), ["off", "fsr1", "fsr3", "fsr4", "fsr411", "dlss", "xess"])
+        self.assertEqual(list(options),
+                         ["off", "fsr1", "fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess"])
+        self.assertEqual(options["fsr4"], "FSR 4.1.2")
+        self.assertEqual(options["fsr4lite"], "FSR 4.1.2 Lite")
+        self.assertEqual(options["fsr4v07"], "FSR 4.0 INT8 v07 (unofficial)")
+
+    def test_dlss_and_xess_labels_use_runtime_versions(self):
+        self.touch("gow3_pc/out/gow3_dlss.dll")
+        self.touch("gow3_pc/out/nvngx_dlss.dll")
+        self.touch("gow3_pc/out/libxess.dll")
+        with mock.patch.object(display, "installed_dlss_version",
+                               return_value=(310, 9, 16, 0)), \
+                mock.patch.object(display, "xess_runtime_version", return_value="3.0.2"):
+            options = dict(display.upscaling_options(self.root))
+        self.assertEqual(options["dlss"], "DLSS 4.5 (310.9.16)")
+        self.assertEqual(options["xess"], "XeSS 3.0.2")
+        with mock.patch.object(display, "installed_dlss_version",
+                               return_value=(3, 7, 20, 0)):
+            self.assertEqual(display.dlss_label(self.root), "DLSS 3.7.20")
+        with mock.patch.object(display, "installed_dlss_version", return_value=None):
+            self.assertEqual(display.dlss_label(self.root), "DLSS")
+
+    def test_xess_label_reads_downloaded_libxess_version(self):
+        self.touch("gow3_pc/out/libxess-2.1.1.dll")  # side-by-side copies do not label the selector
+        with mock.patch.object(display.dlls, "read_file_version", return_value=None):
+            self.assertEqual(display.xess_label(self.root), "XeSS")
+        self.touch("gow3_pc/out/libxess.dll")
+        with mock.patch.object(display.dlls, "read_file_version",
+                               return_value=(3, 0, 2, 0)):
+            self.assertEqual(display.xess_label(self.root), "XeSS 3.0.2")
+
+    def test_gpu_filtering_hides_unavailable_upscalers(self):
+        self.touch("gow3_pc/out/amd_fidelityfx_upscaler_vk.dll")
+        self.touch("gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv")
+        self.touch("gow3_pc/out/gow3_dlss.dll")
+        self.touch("gow3_pc/out/libxess.dll")
+        amd_igpu = dict(display.upscaling_options(self.root, gpu_name="AMD Radeon(TM) 860M Graphics"))
+        self.assertIn("fsr4lite", amd_igpu)
+        self.assertNotIn("fsr4", amd_igpu)
+        self.assertNotIn("dlss", amd_igpu)
+        nvidia = dict(display.upscaling_options(self.root, gpu_name="NVIDIA GeForce RTX 5060 Laptop GPU"))
+        self.assertIn("dlss", nvidia)
+        self.assertIn("fsr4lite", nvidia)
+        self.assertNotIn("fsr4", nvidia)
+        rdna4 = dict(display.upscaling_options(self.root, gpu_name="AMD Radeon RX 9070 XT"))
+        self.assertIn("fsr4", rdna4)
+        self.assertIn("fsr4lite", rdna4)
+        self.assertNotIn("dlss", rdna4)
+        old = dict(display.upscaling_options(self.root, gpu_name="NVIDIA GeForce GTX 1660 SUPER"))
+        self.assertNotIn("fsr4lite", old)
+        self.assertNotIn("fsr4", old)
+        self.assertNotIn("fsr4v07", old)
+        self.assertNotIn("dlss", old)
+
+    def test_frame_gen_options_follow_gpu(self):
+        self.assertEqual([v for v, _ in display.frame_gen_options("AMD Radeon RX 9070 XT")],
+                         ["0", "2", "4"])
+        self.assertEqual([v for v, _ in display.frame_gen_options("NVIDIA GeForce RTX 5060")],
+                         ["0", "1", "2"])
+        self.assertEqual([v for v, _ in display.frame_gen_options("NVIDIA GeForce RTX 3060")],
+                         ["0", "2"])
+        self.assertEqual([v for v, _ in display.frame_gen_options("AMD Radeon(TM) 860M Graphics")],
+                         ["0", "2"])
+        self.assertEqual([v for v, _ in display.frame_gen_options(None)], ["0", "1", "2", "4"])
+
+    def test_dlss_preset_options_and_normalization(self):
+        labels = dict(display.DLSS_PRESET_OPTIONS)
+        self.assertEqual(set(labels), {"default", "e", "f", "j", "k", "l", "m"})
+        self.assertIn("Transformer", labels["j"])
+        self.assertIn("CNN", labels["e"])
+        self.assertEqual(display.normalize_dlss_preset({"dlss_preset": "k"}), {})
+        self.assertEqual(display.normalize_dlss_preset({"dlss_preset": "bad"}),
+                         {"dlss_preset": "default"})
 
 
 class DlssSharpeningTests(unittest.TestCase):

@@ -38,6 +38,7 @@ extern "C" void runtime_pad_effective_maps(const char* pad_spec, const char* key
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_xess.h"
 
 // DejaVu Sans (Cyrillic), embedded (third_party/fonts, Bitstream Vera license).
@@ -368,25 +369,35 @@ void SliderRow(const char* label, std::atomic<int>& value, int lo, int hi, const
     ImGui::PopID();
 }
 
+std::string DlssUpscalerLabel() {
+    if (const auto* dlss = Vulkan::Dlss::Get(); dlss && !dlss->LibraryVersion().empty()) {
+        return dlss->IsDlss45() ? "DLSS 4.5 (" + dlss->LibraryVersion() + ")"
+                                : "DLSS " + dlss->LibraryVersion();
+    }
+    return "DLSS";
+}
+
+std::string XessUpscalerLabel() {
+    if (const auto* xess = Vulkan::Xess::Get(); xess && !xess->LibraryVersion().empty()) {
+        return "XeSS " + xess->LibraryVersion();
+    }
+    return "XeSS";
+}
+
 std::string UpscalerLabel(const Gow3Settings::Values& s) {
     const int upscaler = s.upscaler.load();
     std::string label;
     switch (upscaler) {
-    case Gow3Settings::UpscalerFsr3: return "FSR 3.1";
-    case Gow3Settings::UpscalerFsr4: return "FSR 4";
-    case Gow3Settings::UpscalerFsr411: return "FSR 4.1.1";
+    case Gow3Settings::UpscalerFsr3: return "FSR 3.1.6";
+    case Gow3Settings::UpscalerFsr4: return "FSR 4.1.2";
+    case Gow3Settings::UpscalerFsr4Lite: return "FSR 4.1.2 Lite";
+    case Gow3Settings::UpscalerFsr4V07:
+        return "FSR 4.0 INT8 v07 (unofficial)";
     case Gow3Settings::UpscalerTaa: label = "TAA"; break;
-    case Gow3Settings::UpscalerDlss: return s.dlss45.load() ? "DLSS 4.5" : "DLSS";
+    case Gow3Settings::UpscalerDlss: return DlssUpscalerLabel();
     case Gow3Settings::UpscalerXess: {
-        // The runtime actually loaded (xessGetVersion), falling back to the selected file name.
-        label = "XeSS";
-        if (const auto* xess = Vulkan::Xess::Get(); xess && !xess->LibraryVersion().empty()) {
-            label += " " + xess->LibraryVersion();
-        } else if (s.xess_dll.starts_with("libxess-") && s.xess_dll.ends_with(".dll") &&
-                   s.xess_dll.size() > 12) {
-            label += " " + s.xess_dll.substr(8, s.xess_dll.size() - 12);
-        }
-        return label;
+        // The downloaded libxess.dll actually loaded (xessGetVersion).
+        return XessUpscalerLabel();
     }
     default: break;
     }
@@ -435,7 +446,10 @@ std::string FrameGenLabel(const Gow3Settings::Values& s) {
         return "DLSS FG " + std::to_string(std::min(requested, supported)) + "x";
     }
     if (provider == Gow3Settings::FrameGenFsr3) {
-        return "FSR 3 FG 2x";
+        return "FSR 3.1.6 FG 2x";
+    }
+    if (provider == Gow3Settings::FrameGenFsr4) {
+        return "FSR 4.0.2 FG 2x";
     }
     return {};
 }
@@ -479,6 +493,24 @@ std::string VrrLabel(const Gow3Settings::Values& s) {
 
 // The unified Upscaling picker: Off, FSR 1 and the temporal upscalers. TAA lives in the
 // separate Anti-aliasing picker below.
+void DlssPresetRow() {
+    auto& s = Gow3Settings::Get();
+    static constexpr const char* labels[] = {
+        "Default (driver)",       "Preset E - CNN (legacy)", "Preset F - CNN (legacy)",
+        "Preset J - Transformer", "Preset K - Transformer",  "Preset L - Transformer (2nd gen)",
+        "Preset M - Transformer (2nd gen)"};
+    static constexpr int values[] = {
+        Gow3Settings::DlssPresetDefault, Gow3Settings::DlssPresetE, Gow3Settings::DlssPresetF,
+        Gow3Settings::DlssPresetJ,       Gow3Settings::DlssPresetK, Gow3Settings::DlssPresetL,
+        Gow3Settings::DlssPresetM};
+    ChoiceRow("DLSS preset", s.dlss_preset, labels, values, 7,
+              "NVIDIA DLSS model preset hint passed to nvngx_dlss.dll "
+              "(NVSDK_NGX_DLSS_Hint_Render_Preset). Default follows the driver profile. "
+              "E/F are the remaining legacy CNN presets (deprecated in the 310.x SDK); "
+              "J/K are the first Transformer presets and L/M the second-generation Transformer "
+              "presets. Changing it recreates the DLSS feature live.");
+}
+
 void UpscalingPickerRow(const char* help) {
     auto& s = Gow3Settings::Get();
     const char* labels[9];
@@ -490,11 +522,20 @@ void UpscalingPickerRow(const char* help) {
     };
     add("Off", Gow3Settings::UpscalerOff, false);
     add("FSR 1", Gow3Settings::UpscalerOff, true);
-    add("FSR 3.1", Gow3Settings::UpscalerFsr3, false);
-    if (s.fsr4_supported) add("FSR 4", Gow3Settings::UpscalerFsr4, false);
-    if (s.fsr411_supported) add("FSR 4.1.1", Gow3Settings::UpscalerFsr411, false);
-    if (s.dlss_supported) add("DLSS", Gow3Settings::UpscalerDlss, false);
-    if (s.xess_supported) add("XeSS", Gow3Settings::UpscalerXess, false);
+    add("FSR 3.1.6", Gow3Settings::UpscalerFsr3, false);
+    if (s.fsr4_supported) add("FSR 4.1.2", Gow3Settings::UpscalerFsr4, false);
+    if (s.fsr4lite_supported) add("FSR 4.1.2 Lite", Gow3Settings::UpscalerFsr4Lite, false);
+    if (s.fsr4v07_supported)
+        add("FSR 4.0 INT8 v07 (unofficial)", Gow3Settings::UpscalerFsr4V07, false);
+    std::string dlss_label, xess_label;
+    if (s.dlss_supported) {
+        dlss_label = DlssUpscalerLabel();
+        add(dlss_label.c_str(), Gow3Settings::UpscalerDlss, false);
+    }
+    if (s.xess_supported) {
+        xess_label = XessUpscalerLabel();
+        add(xess_label.c_str(), Gow3Settings::UpscalerXess, false);
+    }
     const int current_upscaler = s.upscaler.load();
     const int shown_upscaler =
         current_upscaler == Gow3Settings::UpscalerTaa ? Gow3Settings::UpscalerOff : current_upscaler;
@@ -721,9 +762,13 @@ void ImageTab() {
     if (s.temporal_aa_available) {
         ImGui::SeparatorText("Upscaling");
         if (BeginRows("##upscaling")) {
-            UpscalingPickerRow("Off, FSR 1 or a temporal upscaler (FSR 3.1, FSR 4, FSR 4.1.1, "
-                               "DLSS, XeSS). Temporal upscalers include TAA/anti-aliasing and "
+            UpscalingPickerRow("Off, FSR 1 or a temporal upscaler (FSR 3.1.6, FSR 4.1.2, "
+                               "FSR 4.1.2 Lite, unofficial FSR 4.0 INT8 v07, DLSS, XeSS). "
+                               "Temporal upscalers include TAA/anti-aliasing and "
                                "draw the scene below the output size by the live Quality preset.");
+            if (upscaler == Gow3Settings::UpscalerDlss) {
+                DlssPresetRow();
+            }
             QualityPresetRow();
             AntiAliasingPickerRow();
             CheckRow("FSR 1 for movies", s.movie_fsr1,
@@ -740,69 +785,36 @@ void ImageTab() {
             SliderRow("Movie sharpening strength", s.movie_rcas_strength, 0, 100, "%d%%",
                       "How strong the movie sharpening is (75% by default).");
             ImGui::EndDisabled();
-            // XeSS runtime/model version: each official SDK version ships its own XeSS model.
-            if (upscaler == Gow3Settings::UpscalerXess) {
-                // InstalledDlls scans the executable directory: cache it and its UI labels once.
-                struct XessVersions {
-                    std::vector<Vulkan::Xess::DllChoice> choices;
-                    std::vector<std::string> labels;
-                    std::vector<const char*> label_ptrs;
-                };
-                static const XessVersions xess_versions = [] {
-                    XessVersions list;
-                    list.choices = Vulkan::Xess::InstalledDlls();
-                    list.labels.reserve(list.choices.size());
-                    for (const auto& choice : list.choices) {
-                        list.labels.push_back(choice.label);
-                    }
-                    list.label_ptrs.reserve(list.labels.size());
-                    for (const auto& label : list.labels) {
-                        list.label_ptrs.push_back(label.c_str());
-                    }
-                    return list;
-                }();
-                const auto& installed = xess_versions.choices;
-                int current = 0;
-                bool found = false;
-                for (int i = 0; i < int(installed.size()); ++i) {
-                    if (installed[i].file == s.xess_dll) {
-                        current = i;
-                        found = true;
-                    }
-                }
-                Row("XeSS version");
-                if (ImGui::BeginCombo("##value", xess_versions.label_ptrs[current])) {
-                    for (int i = 0; i < int(installed.size()); ++i) {
-                        if (ImGui::Selectable(xess_versions.label_ptrs[i], i == current)) {
-                            s.xess_dll = installed[i].file;
-                            dirty = true;
-                        }
-                        if (i == current) ImGui::SetItemDefaultFocus();
-                    }
-                    ImGui::EndCombo();
-                }
-                Help("Official XeSS SDK runtime used on the next restart: Default uses libxess.dll; "
-                     "other installed versions are libxess-<version>.dll beside gow3-probe.exe. "
-                     "Each version carries its own XeSS model.");
-                ImGui::PopID();
-                if (!found && !s.xess_dll.empty()) {
-                    InfoRow("XeSS version", "the selected file is not installed; Default will be used");
-                }
-            }
             const int provider = s.frame_gen.load();
             const bool dlss_available = s.dlss_frame_gen_supported.load();
             const bool fsr3_available = s.fsr3_frame_gen_supported.load();
+            const bool fsr4_available = s.fsr4_frame_gen_supported.load();
             const bool dlss_upscaler = upscaler == Gow3Settings::UpscalerDlss;
             const bool any_upscaler = upscaler != Gow3Settings::UpscalerOff;
-            const char* provider_labels[] = {"Off", "NVIDIA DLSS", "AMD FSR 3"};
-            const int provider_values[] = {Gow3Settings::FrameGenOff, Gow3Settings::FrameGenDlss,
-                                           Gow3Settings::FrameGenFsr3};
+            const char* provider_labels[4] = {};
+            int provider_values[4] = {};
+            int provider_count = 0;
+            provider_labels[provider_count] = "Off";
+            provider_values[provider_count++] = Gow3Settings::FrameGenOff;
+            if (dlss_available) {
+                provider_labels[provider_count] = "NVIDIA DLSS";
+                provider_values[provider_count++] = Gow3Settings::FrameGenDlss;
+            }
+            if (fsr3_available) {
+                provider_labels[provider_count] = "AMD FSR 3.1.6";
+                provider_values[provider_count++] = Gow3Settings::FrameGenFsr3;
+            }
+            if (fsr4_available) {
+                provider_labels[provider_count] = "AMD FSR 4.0.2";
+                provider_values[provider_count++] = Gow3Settings::FrameGenFsr4;
+            }
             ChoiceRow("Frame Generation", s.frame_gen, provider_labels,
-                      provider_values, 3,
+                      provider_values, provider_count,
                       "Off by default. Generates in-between frames from the final frame, depth "
                       "and camera motion. NVIDIA DLSS needs DLSS selected and an RTX 40/50 GPU "
-                      "with nvngx_dlssg.dll; AMD FSR 3 is 2x and needs any upscaler/AA other than "
-                      "Off (FSR 3.1, FSR 4, TAA or DLSS). Experimental; costs some GPU time.");
+                      "with nvngx_dlssg.dll; AMD FSR 3.1.6 and FSR 4.0.2 are 2x and need any "
+                      "upscaler/AA other than Off (FSR 3.1.6, FSR 4.1.2 or Lite, unofficial "
+                      "FSR 4.0, TAA or DLSS). Experimental; costs some GPU time.");
             if (provider == Gow3Settings::FrameGenDlss && !dlss_available) {
                 const char* problem = s.dlss_frame_gen_problem.load();
                 InfoRow("DLSS Frame Generation",
@@ -810,19 +822,27 @@ void ImageTab() {
             }
             if (provider == Gow3Settings::FrameGenFsr3 && !fsr3_available) {
                 const char* problem = s.fsr3_frame_gen_problem.load();
-                InfoRow("AMD FSR 3 Frame Generation",
+                InfoRow("AMD FSR 3.1.6 Frame Generation",
+                        problem ? problem : "not supported on this GPU");
+            }
+            if (provider == Gow3Settings::FrameGenFsr4 && !fsr4_available) {
+                const char* problem = s.fsr4_frame_gen_problem.load();
+                InfoRow("AMD FSR 4.0.2 Frame Generation",
                         problem ? problem : "not supported on this GPU");
             }
             if (provider == Gow3Settings::FrameGenDlss && dlss_available && !dlss_upscaler) {
                 InfoRow("Frame Generation", "select DLSS as the anti-aliasing/upscaler first");
-            } else if (provider == Gow3Settings::FrameGenFsr3 && fsr3_available && !any_upscaler) {
+            } else if ((provider == Gow3Settings::FrameGenFsr3 && fsr3_available ||
+                        provider == Gow3Settings::FrameGenFsr4 && fsr4_available) &&
+                       !any_upscaler) {
                 InfoRow("Frame Generation",
-                        "select an anti-aliasing/upscaler other than Off (FSR 3.1, FSR 4, "
-                        "FSR 4.1.1, TAA, DLSS or XeSS)");
+                        "select an anti-aliasing/upscaler other than Off (FSR 3.1.6, "
+                        "FSR 4.1.2 or Lite, unofficial FSR 4.0, TAA, DLSS or XeSS)");
             }
-            // Multiplier: 2x..8x, clamped to what the selected provider supports (FSR 3 is 2x).
+            // Multiplier: 2x..8x, clamped to what the selected provider supports (FSR is 2x).
             int max_multiplier = 8;
-            if (provider == Gow3Settings::FrameGenFsr3) {
+            if (provider == Gow3Settings::FrameGenFsr3 ||
+                provider == Gow3Settings::FrameGenFsr4) {
                 max_multiplier = 2;
             } else if (provider == Gow3Settings::FrameGenDlss) {
                 max_multiplier = dlss_available
@@ -848,7 +868,7 @@ void ImageTab() {
             ChoiceRow("Frame Generation multiplier", s.frame_gen_multiplier, fg_labels, fg_values,
                       max_multiplier - 1,
                       "Total output multiplier: 2x presents one generated frame per rendered "
-                      "frame, up to 8x. AMD FSR 3 is 2x only; NVIDIA DLSS is capped at the "
+                      "frame, up to 8x. AMD FSR is 2x only; NVIDIA DLSS is capped at the "
                       "maximum the GPU/driver reports (3x and above need Multi Frame "
                       "Generation; newer RTX 50 runtimes offer up to 6x).");
             ImGui::EndDisabled();
@@ -867,7 +887,8 @@ void ImageTab() {
         ImGui::EndDisabled();
         Help(dlss45 ? "Off for DLSS 4.5: sharpness is fixed at 0%."
                     : aa_sharpens ? "Sharpens the anti-aliased image (FSR, DLAA and XeSS; TAA has none)."
-                                  : "Available with FSR 3.1/4/4.1.1, DLSS and XeSS.");
+                                  : "Available with FSR 3.1.6, FSR 4.1.2 (including Lite), "
+                                    "unofficial FSR 4.0 v07, DLSS and XeSS.");
         ImGui::PopID();
         Row("Anti-aliasing sharpness");
         int sharpness = int(std::lround(Gow3Settings::EffectiveSharpness() * 100.0f));

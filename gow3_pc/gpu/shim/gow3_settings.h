@@ -18,16 +18,21 @@
 
 namespace Gow3Settings {
 
-enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, UpscalerFsr411 = 3,
-                      UpscalerTaa = 4, UpscalerDlss = 5, UpscalerXess = 6, UpscalerCount };
+/// Upscaler selection. `fsr4` is the official AMD FidelityFX SDK 4.1.2 provider,
+/// `fsr4lite` its on-demand INT8 Lite selection, `fsr4v07` the unofficial INT8 FSR 4.0
+/// fallback. Old `fsr411` configs migrate to `fsr4`.
+enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, UpscalerFsr4Lite = 3,
+                      UpscalerFsr4V07 = 4, UpscalerTaa = 5, UpscalerDlss = 6, UpscalerXess = 7,
+                      UpscalerCount };
 /// Frame Generation provider setting (the `frame_gen` ini key): 0 off (default), 1 NVIDIA
-/// DLSS, 2 AMD FSR 3. Old `frame_gen=1` configs therefore mean enabled with DLSS; legacy
-/// `frame_gen=3`/XeSS Frame Generation configs are safely Off.
+/// DLSS, 2 AMD FSR 3.1.6, 4 AMD FSR 4.0.2. Old `frame_gen=1` configs therefore mean enabled
+/// with DLSS; legacy `frame_gen=3`/XeSS Frame Generation configs remain safely Off.
 enum FrameGenProvider : int { FrameGenOff = 0, FrameGenDlss = 1, FrameGenFsr3 = 2,
-                              FrameGenProviderCount };
-/// FSR 4 v07 or FSR 4.1.1: the same inputs, settings and placement in the frame.
+                              FrameGenFsr4 = 4, FrameGenProviderCount = 5 };
+/// FSR 4 (official 4.1.2 / Lite) and the unofficial FSR 4.0 v07 fallback share inputs/placement.
 inline bool IsFsr4(int upscaler) {
-    return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr411;
+    return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr4Lite ||
+           upscaler == UpscalerFsr4V07;
 }
 /// Anti-aliasing sharpening applies to the temporal providers (not TAA/Off/FSR 1).
 inline bool UpscalerSharpens(int upscaler) {
@@ -70,6 +75,17 @@ inline constexpr int OutputHeights[] = {720, 1080, 1440, 2160};
 inline constexpr int OutputCount = 4;
 inline constexpr int OutputDefault = 1; ///< 1920x1080, the game's own size
 
+/// NVIDIA DLSS render preset hints (NVSDK_NGX_DLSS_Hint_Render_Preset values).
+/// A/B/C/D were removed from the 310.x SDK; E/F are the remaining legacy CNN presets, and
+/// J/K/L/M are the Transformer-model presets (J/K first generation, L/M second generation).
+inline constexpr int DlssPresetDefault = 0;
+inline constexpr int DlssPresetE = 5;
+inline constexpr int DlssPresetF = 6;
+inline constexpr int DlssPresetJ = 10;
+inline constexpr int DlssPresetK = 11;
+inline constexpr int DlssPresetL = 12;
+inline constexpr int DlssPresetM = 13;
+
 /// Gyro aiming option ranges shared by the settings clamps, the in-game Controls tab and the
 /// launcher's Controls tab. Sensitivity 25..500%, up/down 25..300%, noise threshold 0..30 deg/s,
 /// smoothing 0..90%.
@@ -83,7 +99,9 @@ inline constexpr float GyroSmoothingMax = 0.9f;
 inline constexpr int GyroSmoothingMaxPercent = 90;
 
 struct Values {
-    std::atomic<int> upscaler{UpscalerFsr3};
+    // Default: official FSR 4.1.2 Lite when the GPU supports it (fallback FSR 3.1.6 in
+    // ConfigureUpscalerSupport), never plain FSR 3.1.6 merely because it is the baseline.
+    std::atomic<int> upscaler{UpscalerFsr4Lite};
     std::atomic<int> preset{NativeAA};
     std::atomic<bool> sharpen{true};
     std::atomic<float> sharpness{0.3f};
@@ -201,7 +219,8 @@ struct Values {
     std::atomic<int> live_resolution{0};
     /// Why FSR 4 cannot run (assets, device features), or null. Set by the renderer.
     std::atomic<const char*> fsr4_problem{nullptr};
-    std::atomic<bool> fsr4_supported{false}, fsr411_supported{false};
+    std::atomic<bool> fsr4_supported{false}, fsr4lite_supported{false},
+        fsr4v07_supported{false};
     /// DLSS (gow3_dlss.dll, NVIDIA RTX) is ready, or why not (null before the device exists).
     std::atomic<bool> dlss_supported{false};
     std::atomic<const char*> dlss_problem{nullptr};
@@ -215,6 +234,8 @@ struct Values {
     /// The installed nvngx_dlss.dll is version 310.x (DLSS 4.5): AA sharpening and RCAS are
     /// effectively off/0 while DLSS is selected.
     std::atomic<bool> dlss45{false};
+    /// NVIDIA DLSS driver preset hint (DlssPreset*); 0 follows the driver's default model.
+    std::atomic<int> dlss_preset{DlssPresetDefault};
     /// Frame Generation provider (FrameGenProvider enum; off by default): NVIDIA DLSS
     /// (nvngx_dlssg.dll, RTX 40/50, DLSS upscaler) or AMD FSR 3.1.6 native Vulkan.
     std::atomic<int> frame_gen{FrameGenOff};
@@ -226,6 +247,8 @@ struct Values {
     /// other than Off so the temporal inputs are captured).
     std::atomic<bool> fsr3_frame_gen_supported{false};
     std::atomic<const char*> fsr3_frame_gen_problem{nullptr};
+    std::atomic<bool> fsr4_frame_gen_supported{false};
+    std::atomic<const char*> fsr4_frame_gen_problem{nullptr};
     /// Set by the renderer: temporal anti-aliasing can run in this game (Uncharted: the camera
     /// from the motion blur's velocity pass; off with UNCHARTED_TEMPORAL_AA=0).
     std::atomic<bool> temporal_aa_available{false};
@@ -300,8 +323,10 @@ int ParsePrompts(const std::string& value);
 /// Reads the file, then the environment overrides. Called once at start.
 void Load();
 /// Checks the loaded choice before the first frame; unsupported FSR 4 uses FSR 3.1.
-void ConfigureUpscalerSupport(bool fsr4, bool fsr411, const char* fsr4_reason = nullptr,
-                              const char* fsr411_reason = nullptr);
+void ConfigureUpscalerSupport(bool fsr4, bool fsr4lite, bool fsr4v07,
+                              const char* fsr4_reason = nullptr,
+                              const char* fsr4lite_reason = nullptr,
+                              const char* fsr4v07_reason = nullptr);
 /// After device creation: DLSS availability; a DLSS setting falls back to FSR 3.1 without it.
 void ConfigureDlssSupport(bool available, const char* problem, bool dlss45 = false);
 /// After device creation: Intel XeSS Super Resolution availability; falls back to FSR 3.1.
@@ -309,7 +334,8 @@ void ConfigureXessSupport(bool available, const char* problem);
 /// After device creation: DLSS Frame Generation availability.
 void ConfigureFrameGenSupport(bool available, const char* problem, int max_frames);
 /// After device creation: native AMD FSR 3.1.6 Frame Generation availability.
-void ConfigureFsr3FrameGenSupport(bool available, const char* problem);
+    void ConfigureFsr3FrameGenSupport(bool available, const char* problem);
+    void ConfigureFsr4FrameGenSupport(bool available, const char* problem);
 /// DLSS 4.5 is the selected upscaler on an installed 310.x nvngx_dlss.dll.
 bool Dlss45Active();
 /// Effective anti-aliasing sharpening: off/0 for DLSS 4.5, else the stored setting.
@@ -340,6 +366,8 @@ void Save();
 float PresetScale(int preset);
 const char* PresetName(int preset);
 const char* UpscalerName(int upscaler);
+const char* DlssPresetName(int preset);
+int ParseDlssPreset(const std::string& value);
 const char* FrameGenProviderName(int provider);
 int ParseFrameGenProvider(const std::string& value);
 
