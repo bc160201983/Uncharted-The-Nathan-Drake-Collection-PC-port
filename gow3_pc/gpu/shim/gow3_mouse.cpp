@@ -19,7 +19,7 @@ bool look_paused = false; ///< the pad gives the mouse to the stick: hooks get n
 bool injected = false;
 unsigned held = 0; // bits 0-4: SDL buttons 1-5
 std::chrono::steady_clock::time_point wheel_until[2];
-bool captured = false;
+std::atomic<bool> captured{false}; // also read by the pad/camera threads
 
 constexpr unsigned WheelUp = 1u << 5, WheelDown = 1u << 6;
 
@@ -33,10 +33,9 @@ bool Enabled() {
 void Update(SDL_Window* window, bool may_capture) {
     const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
     const bool want = Enabled() && may_capture && focused;
-    if (want == captured) {
+    if (want == captured.load(std::memory_order_relaxed)) {
         return;
     }
-    captured = want;
     if (want) {
         // gow3 24 Oct 2026: raw, linear counts. SDL3 relative mode reads raw input and leaves the
         // system acceleration curve off by default; the hints and a user's SDL_* environment
@@ -47,15 +46,19 @@ void Update(SDL_Window* window, bool may_capture) {
         SDL_SetHintWithPriority(SDL_HINT_MOUSE_RELATIVE_SPEED_SCALE, "1", SDL_HINT_OVERRIDE);
         SDL_SetHintWithPriority(SDL_HINT_MOUSE_RELATIVE_WARP_MOTION, "0", SDL_HINT_OVERRIDE);
     }
-    SDL_SetWindowRelativeMouseMode(window, want);
+    if (!SDL_SetWindowRelativeMouseMode(window, want)) {
+        return; // never claim input the relative mode did not take; retry next update
+    }
     std::scoped_lock lock{mutex};
+    captured.store(want, std::memory_order_relaxed);
     acc_x = acc_y = 0;
     look_x = look_y = 0;
     held = 0; // no button stays pressed across a release (Alt+Tab with the trigger held)
+    look_paused = false;
 }
 
 bool OnEvent(const SDL_Event& event) {
-    if (!captured) {
+    if (!captured.load(std::memory_order_relaxed)) {
         return false;
     }
     std::scoped_lock lock{mutex};
@@ -101,7 +104,7 @@ extern "C" int gow3gpu_mouse_take_look(float* dx, float* dy) {
     *dx = fresh ? look_x : 0.0f;
     *dy = fresh ? look_y : 0.0f;
     look_x = look_y = 0;
-    return captured || injected ? 1 : 0;
+    return captured.load(std::memory_order_relaxed) || injected ? 1 : 0;
 }
 
 extern "C" void gow3gpu_mouse_inject(float dx, float dy) {
@@ -124,6 +127,11 @@ extern "C" void gow3gpu_mouse_look_pause(int paused) {
     using namespace Gow3Mouse;
     std::scoped_lock lock{mutex};
     look_paused = paused != 0;
+    if (look_paused) {
+        // This delta belongs to the right stick now. Do not retain it for a later direct hook
+        // (a fast release could otherwise replay stale movement).
+        look_x = look_y = 0;
+    }
 }
 
 extern "C" int gow3gpu_mouse_look_recent(void) {
@@ -144,5 +152,5 @@ extern "C" int gow3gpu_mouse_take(float* dx, float* dy, unsigned* buttons) {
     }
     const auto now = std::chrono::steady_clock::now();
     *buttons = held | (now < wheel_until[0] ? WheelUp : 0) | (now < wheel_until[1] ? WheelDown : 0);
-    return captured ? 1 : 0;
+    return captured.load(std::memory_order_relaxed) ? 1 : 0;
 }

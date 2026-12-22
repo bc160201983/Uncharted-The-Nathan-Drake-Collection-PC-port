@@ -756,6 +756,7 @@ static void u1_camera_trace(const unsigned char *camera, const unsigned char *pa
     static unsigned lines;
     if (++lines % 256 == 0) fflush(file);
 }
+static void u1_zoom_mark_older(void);
 static ABI void *u1_follow_camera_input(unsigned char *location, unsigned char *camera, unsigned char *params) {
     (void)location;
     if (look_debug()) u1_follow_debug(camera, params);
@@ -770,6 +771,14 @@ static ABI void *u1_follow_camera_input(unsigned char *location, unsigned char *
         /* An older camera still blending out: the newest camera's turn of this frame. The stick turns
          * every camera of the blend (they get the same pad input), so the view does not jump back
          * when the game returns to this one (standing <-> moving follow cameras while walking). */
+        if (usable && runtime_pad_aim_held()) {
+            /* U1 aim zoom-in blends this older follow camera; the aim direction is rebuilt each
+             * frame, so keep the mouse on the game's native right-stick path (the controller path)
+             * until the stack settles. */
+            u1_zoom_mark_older();
+            mouse_trace("u1f", camera, 0, heading, arc, 0.0f, 0.0f, '-');
+            return NULL;
+        }
         if (usable && u1_frame_turn.frame == u1_frame() && u1_frame_turn.camera != camera) {
             u1_queue_turn(camera, tune, u1_frame_turn.dx, u1_frame_turn.dy, u1_frame_turn.per_count, 0);
             u1_steer_notes(camera);
@@ -1374,6 +1383,112 @@ static int u1_aim_enabled(void) {
     return enabled;
 }
 static U1Look u1_aim = {.name = "U1 aim"};
+/* U1 aim zoom-in transition state (CameraControlZoom::Update 0xc43b0). The camera stack updates
+ * the newest CameraControlZoom (params+8 == 1) first, then older stack members (params+8 == 0),
+ * including the follow camera. While any older member exists during RMB aim, the newest aim
+ * direction is rebuilt every frame and direct turns are discarded, so the pad routes the mouse
+ * through the game's native right-stick aim path (the same path a gamepad uses, which works
+ * throughout the transition). Once the stack settles on the persistent aim camera, direct mouse
+ * aim resumes. */
+static struct {
+    const unsigned char *current; /* CameraControlZoom currently inside 0xc43b0 */
+    int current_newest;
+    int aiming_prev;              /* aiming at the previous newest-camera entry */
+    int direct_ready;             /* a complete settled aim frame has run: direct hook owns mouse */
+    unsigned older_seen_this;
+    unsigned older_seen_prev;
+} u1_zoom;
+/* U1 aim zoom-in stick path. Native aim rates are 45/30 degrees per second; while the mouse drives
+ * the transition runtime_pad.c supplies the exact angular turn wanted this frame and the processed
+ * stick the native input layer will produce. The aim machine's rate fields are then set so
+ * rate * processed_stick * dt * 0.5 equals that requested turn (the machine's quaternion half-angle
+ * applies the 0.5). The original rate values are restored when the transition ends. */
+static float u1_stick_base_yaw, u1_stick_base_pitch;
+static int u1_rate_overridden;
+static float u1_target_yaw_deg, u1_target_pitch_deg;
+static float u1_target_px, u1_target_py;
+static int u1_target_active;
+static int u1_stick_curve_enabled;
+int runtime_mouselook_aim_stick(void);
+static void u1_zoom_mark_older(void) {
+    u1_zoom.older_seen_this = 1;
+    u1_zoom.direct_ready = 0;
+}
+static ABI void *u1_zoom_update(unsigned char *out, unsigned char *cam, unsigned char *params) {
+    (void)out;
+    if (!cam || !params) return NULL;
+    u1_zoom.current = cam;
+    u1_zoom.current_newest = params[8] != 0;
+    if (u1_zoom.current_newest) {
+        if (runtime_pad_aim_held()) {
+            /* direct_ready only after a complete frame with no older blend member. */
+            u1_zoom.direct_ready = u1_zoom.aiming_prev && u1_zoom.older_seen_this == 0;
+            u1_zoom.aiming_prev = 1;
+        } else {
+            u1_zoom.aiming_prev = 0;
+            u1_zoom.direct_ready = 0;
+        }
+        u1_zoom.older_seen_prev = u1_zoom.older_seen_this;
+        u1_zoom.older_seen_this = 0;
+    }
+    if (!runtime_pad_aim_held()) {
+        u1_zoom.aiming_prev = 0;
+        u1_zoom.direct_ready = 0;
+        u1_zoom.older_seen_this = 0;
+        u1_zoom.older_seen_prev = 0;
+        u1_target_active = 0;
+    } else {
+        float *rate_yaw = (float *)(cam + 0xa50 + 0xcc8);
+        float *rate_pitch = (float *)(cam + 0xa50 + 0xccc);
+        if (u1_rate_overridden) {
+            *rate_yaw = u1_stick_base_yaw;
+            *rate_pitch = u1_stick_base_pitch;
+            u1_rate_overridden = 0;
+        }
+        const float yaw = *rate_yaw;
+        const float pitch = *rate_pitch;
+        const float dt = *(const float *)(image + 0xa4cb10);
+        if (yaw > 0.0f && yaw < 10000.0f && pitch > 0.0f && pitch < 10000.0f && dt > 0.0f && dt < 1.0f) {
+            u1_stick_curve_enabled = image[0xaa66e0] != 0;
+            if (runtime_mouselook_aim_stick() && u1_target_active) {
+                u1_stick_base_yaw = yaw;
+                u1_stick_base_pitch = pitch;
+                float want_yaw = yaw, want_pitch = pitch;
+                if (fabsf(u1_target_px) > 1e-6f) {
+                    const float v = 2.0f * u1_target_yaw_deg / (u1_target_px * dt);
+                    const float max_yaw = yaw * 10.0f;
+                    if (v > 0.01f) want_yaw = v < max_yaw ? v : max_yaw;
+                }
+                if (fabsf(u1_target_py) > 1e-6f) {
+                    const float v = 2.0f * u1_target_pitch_deg / (u1_target_py * dt);
+                    const float max_pitch = pitch * 10.0f;
+                    if (v > 0.01f) want_pitch = v < max_pitch ? v : max_pitch;
+                }
+                *rate_yaw = want_yaw;
+                *rate_pitch = want_pitch;
+                u1_rate_overridden = 1;
+            }
+        }
+    }
+    return NULL;
+}
+/* runtime_pad.c: while this returns 1, mouse aim must stay on the native right-stick path. */
+int runtime_mouselook_aim_stick(void) {
+    return runtime_pad_aim_held() && u1_zoom.current && !u1_zoom.direct_ready;
+}
+/* runtime_pad.c: U1 aim camera is persistent; the direct aim hook owns the mouse immediately. */
+int runtime_mouselook_aim_direct(void) {
+    return runtime_pad_aim_held() && u1_zoom.current && u1_zoom.direct_ready && u1_aim_enabled();
+}
+int runtime_mouselook_u1_stick_curve(void) { return u1_stick_curve_enabled; }
+/* runtime_pad.c: exact angular turn wanted this frame and the native processed stick it wrote. */
+void runtime_mouselook_u1_set_stick_target(float yaw_deg, float pitch_deg, float px, float py) {
+    u1_target_yaw_deg = yaw_deg;
+    u1_target_pitch_deg = pitch_deg;
+    u1_target_px = px;
+    u1_target_py = py;
+    u1_target_active = (yaw_deg != 0.0f || pitch_deg != 0.0f);
+}
 static struct {
     int held;                    /* aiming at the last call */
     float dx, dy;                /* this press's mouse turn so far (counts, game invert applied) */
@@ -1393,6 +1508,21 @@ static ABI void *u1_aim_input(unsigned char *out, unsigned char *controller, voi
     if (!runtime_pad_aim_held()) {
         u1_press.held = 0;
         return NULL;
+    }
+    {
+        const unsigned char *cam = controller - 0xa50;
+        if (u1_zoom.current == cam) {
+            if (!u1_zoom.current_newest) {
+                u1_zoom.older_seen_this = 1;
+                u1_zoom.direct_ready = 0;
+                u1_press.held = 0;
+                return NULL;
+            }
+            if (!u1_zoom.direct_ready) {
+                u1_press.held = 0;
+                return NULL;
+            }
+        }
     }
     if (!u1_press.held) {
         memset(&u1_press, 0, sizeof(u1_press));
@@ -1639,6 +1769,13 @@ static const MouseLookSite sites[] = {
      (void *)u1_step_input},
     /* gow3 25 Oct 2026: the aim function (its 4th argument, the remembered aim direction, also reaches
      * the handler: the stub leaves rcx as it was). */
+    {"Uncharted 1 (zoom camera update)",
+     0xc43b0,
+     6,
+     {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec,
+      0x68, 0x02, 0x00, 0x00, 0x49, 0x89, 0xd7, 0x48},
+     24,
+     (void *)u1_zoom_update},
     {"Uncharted 1 (aim)",
      0x276a10,
      6,

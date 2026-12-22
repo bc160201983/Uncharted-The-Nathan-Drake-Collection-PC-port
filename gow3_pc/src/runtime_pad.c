@@ -572,13 +572,37 @@ static int mouse_look_debug(void) {
 int runtime_pad_aim_held(void) { return __atomic_load_n(&pad_aim_held,__ATOMIC_RELAXED); }
 /* gow3 1 Nov 2026: GOW3_MOUSE_TRACE pad lines (runtime_mouselook.c). */
 void runtime_mouselook_trace_pad(int direct,float stick_x,float stick_y);
+int runtime_mouselook_aim_stick(void);
+int runtime_mouselook_aim_direct(void);
+int runtime_mouselook_u1_stick_curve(void);
+void runtime_mouselook_u1_set_stick_target(float yaw_deg,float pitch_deg,float px,float py);
+/* Forward model of Uncharted 1's native right-stick processing (0x277cb0): per-axis response
+ * curve (0.15/0.25..0.65/0.95..1.0) plus the radial 0.05 dead-zone. The mouse feeds a full-
+ * direction stick vector and the aim machine's rate fields are adjusted so the resulting angular
+ * turn is exactly the requested mouse turn, avoiding the response curve's steep segments. */
+static float u1_stick_curve_forward(float a,int curve) {
+    const float sign=a<0.0f ? -1.0f : 1.0f;
+    a=fabsf(a); if (a>1.0f) a=1.0f;
+    if (!curve) return sign*a;
+    if (a<=0.5f) return sign*(0.15f*(a/0.5f));
+    if (a<=0.8f) return sign*(0.25f+0.4f*((a-0.5f)/0.3f));
+    return sign*(0.95f+0.05f*((a-0.8f)/0.2f));
+}
+static void u1_native_stick_process(float rx,float ry,int curve,float *px,float *py) {
+    float len=sqrtf(rx*rx+ry*ry);
+    if (len>1.0f) len=1.0f;
+    float n=len>0.05f ? (len-0.05f)/0.95f : 0.0f;
+    if (n>1.0f) n=1.0f;
+    const float ax=fabsf(rx)<0.05f ? 0.0f : rx-copysignf(0.05f*(1.0f-n),rx);
+    const float ay=fabsf(ry)<0.05f ? 0.0f : ry-copysignf(0.05f*(1.0f-n),ry);
+    *px=u1_stick_curve_forward(ax,curve);
+    *py=u1_stick_curve_forward(ay,curve);
+}
 static int sample_mouse(PadData *d) {
     if (!mouse_enabled()) return 0;
-    /* 20 Oct 2026: the aim sensitivity while aiming, the up/down speed and the left/right invert
-     * (the mouse look handlers apply the same). */
-    const float aim=runtime_pad_aim_held() ? gow3gpu_controls_mouse_aim_sens() : 1.0f;
+    /* 20 Oct 2026: the up/down speed and the left/right invert (the mouse look handlers apply
+     * the same). The aim sensitivity is applied after this sample's buttons are known. */
     const float vertical=gow3gpu_controls_mouse_vertical();
-    const float sensitivity=(controls.mouse_sens>0.0f ? controls.mouse_sens : 1.0f)*(aim>0.0f ? aim : 1.0f);
     const float invert=controls.mouse_invert ? -1.0f : 1.0f;
     const float invert_x=gow3gpu_controls_mouse_invert_x() ? -1.0f : 1.0f;
     float dx=0, dy=0; unsigned held=0;
@@ -586,7 +610,13 @@ static int sample_mouse(PadData *d) {
     const int used=captured && (held || fabsf(dx)+fabsf(dy)>2.0f);
     for (size_t i=0;i<mouse_map.count;++i)
         if (held & (1u<<(mouse_map.entries[i].source-1))) d->buttons|=mouse_map.entries[i].ps;
+    /* RMB mapped to Aim (or a keyboard/gamepad Aim button) is already in d->buttons here. Using
+     * last read's pad_aim_held made the first aim sample use the wrong sensitivity and route. */
+    const int aiming=(d->buttons & BTN_L2) || d->l2>30;
+    const float aim=aiming ? gow3gpu_controls_mouse_aim_sens() : 1.0f;
+    const float sensitivity=(controls.mouse_sens>0.0f ? controls.mouse_sens : 1.0f)*(aim>0.0f ? aim : 1.0f);
     static float vx, vy; static uint64_t last, last_motion;
+    static unsigned seen_calls, history;
     const uint64_t now=d->timestamp;
     float dt=last ? (float)(now-last)/1000.0f : 16.0f;
     last=now;
@@ -597,24 +627,68 @@ static int sample_mouse(PadData *d) {
     vx+=(dx/dt-vx)*blend;
     vy+=(dy/dt-vy)*blend;
     if (!captured || now-last_motion>60000) { vx=vy=0; return used; }
-    /* Mouse look drives the game's camera directly (src/runtime_mouselook.c): no stick. While
-     * aiming the games turn their aim cameras by the right stick, so the mouse is the stick then
-     * (20 Oct 2026: the follow camera's hook kept being called while aiming, which switched this
-     * path off most of the time: aiming with the mouse was choppy). */
-    const int aiming=runtime_pad_aim_held();
+    if (aiming && runtime_mouselook_aim_stick()) {
+        /* U1 aim zoom-in: the game's native aim machine (0x276a10) rotates the view from the
+         * right stick. Convert this sample's mouse counts to the same angle direct aim would
+         * produce (look_scale = 0.0011 rad/count * sensitivities), feed a full-direction stick,
+         * and tell runtime_mouselook.c the exact angle and processed stick so it sets the aim
+         * machine's rate fields to deliver that angle. */
+        if (dx!=0.0f || dy!=0.0f) {
+            const float per_count=0.0011f*sensitivity;
+            const float dx_eff=dx*invert_x;
+            const float dy_eff=dy*(vertical>0.0f ? vertical : 1.0f)*invert;
+            float yaw_deg=dx_eff*per_count*57.29578f;
+            float pitch_deg=dy_eff*per_count*57.29578f;
+            /* Clamp the transition's per-frame turn so a very fast flick or a tiny processed
+             * component cannot produce an outsized spike before direct aim takes over. */
+            if (yaw_deg>5.0f) yaw_deg=5.0f; else if (yaw_deg<-5.0f) yaw_deg=-5.0f;
+            if (pitch_deg>4.0f) pitch_deg=4.0f; else if (pitch_deg<-4.0f) pitch_deg=-4.0f;
+            const float m=sqrtf(yaw_deg*yaw_deg+pitch_deg*pitch_deg);
+            const float rx=m>1e-6f ? yaw_deg/m : 0.0f, ry=m>1e-6f ? pitch_deg/m : 0.0f;
+            float px=0.0f, py=0.0f;
+            u1_native_stick_process(rx,ry,runtime_mouselook_u1_stick_curve(),&px,&py);
+            runtime_mouselook_u1_set_stick_target(yaw_deg,pitch_deg,px,py);
+            vx=vy=0;
+            runtime_mouselook_trace_pad(0,rx,ry);
+            d->right_x=(uint8_t)(rx<-1.0f ? 0 : rx>1.0f ? 255 : (int)(128.0f+rx*127.0f));
+            d->right_y=(uint8_t)(ry<-1.0f ? 0 : ry>1.0f ? 255 : (int)(128.0f+ry*127.0f));
+        } else {
+            runtime_mouselook_u1_set_stick_target(0.0f,0.0f,0.0f,0.0f);
+        }
+        /* Keep direct ownership disarmed while the native stick path owns this transition.
+         * Dropping look_x here is essential: otherwise the entire transition's mouse delta
+         * stays queued and is applied as one extra jump when direct aim takes over. */
+        history=0;
+        seen_calls=gow3gpu_mouse_look_calls();
+        gow3gpu_mouse_look_pause(1);
+        return used;
+    }
+    if (aiming && runtime_mouselook_aim_direct()) {
+        /* The aim camera just settled: hand ownership straight to the direct aim hook without
+         * waiting for the four-read history. The old route cleared look_x while it was in charge,
+         * so the direct hook receives only fresh movement from this sample on. */
+        history=15;
+        seen_calls=gow3gpu_mouse_look_calls();
+        gow3gpu_mouse_look_pause(0);
+        runtime_mouselook_trace_pad(1,0.0f,0.0f);
+        vx=vy=0;
+        return used;
+    }
     /* The follow camera's hook turns the camera directly only while that camera runs at every pad
      * read (the last 4); climbing, hanging, scripted and aim cameras read the stick, and the hook
      * may still be called now and then for a camera not on screen (20 Oct 2026: the mouse looked
      * stuck there behind the old 200 ms rule). Otherwise the mouse is the stick and the hook gets
      * nothing, so it never turns twice. */
-    static unsigned seen_calls, history;
     const unsigned calls=gow3gpu_mouse_look_calls();
     history=((history<<1)|(calls!=seen_calls ? 1u : 0u))&15u;
     seen_calls=calls;
     /* gow3 24 Oct 2026: while aiming only the aim cameras' hooks count (Uncharted 2 and 3, see
      * runtime_mouselook.c; the follow hooks neither take nor count then), so direct while aiming
-     * means an aim hook took the mouse at every pad read. Without one (Uncharted 1, the hook off, the
-     * game putting the direction back while it zooms in) the mouse is the stick, as before. */
+     * means an aim hook took the mouse at every pad read. Uncharted 1's zoom-in transition rebuilds
+     * its newest aim direction every frame; the camera hook explicitly marks that transition and
+     * the mouse stays on the game's native right-stick aim path (the controller path) until the
+     * aim camera is persistent. */
+    if (aiming && runtime_mouselook_aim_stick()) history=0;
     const int direct=history==15u;
     gow3gpu_mouse_look_pause(!direct);
     if (mouse_look_debug()) {
