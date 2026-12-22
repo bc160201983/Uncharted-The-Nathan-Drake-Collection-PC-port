@@ -29,6 +29,18 @@ enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, Upsca
 /// with DLSS; legacy `frame_gen=3`/XeSS Frame Generation configs remain safely Off.
 enum FrameGenProvider : int { FrameGenOff = 0, FrameGenDlss = 1, FrameGenFsr3 = 2,
                               FrameGenFsr4 = 4, FrameGenProviderCount = 5 };
+/// Live state of the selected Frame Generation provider, set by the presenter every frame so
+/// the overlay can say whether generated frames are actually being produced and why not.
+enum FrameGenRuntimeStatus : int {
+    FrameGenRuntimeOff = 0,
+    FrameGenRuntimeWaiting = 1,
+    FrameGenRuntimeActive = 2,
+    FrameGenRuntimeNoHudless = 3,
+    FrameGenRuntimeNoUiAlpha = 4,
+    FrameGenRuntimeCreateFailed = 5,
+    FrameGenRuntimeEvalFailed = 6,
+    FrameGenRuntimeProviderFailed = 7,
+};
 /// FSR 4 (official 4.1.2 / Lite) and the unofficial FSR 4.0 v07 fallback share inputs/placement.
 inline bool IsFsr4(int upscaler) {
     return upscaler == UpscalerFsr4 || upscaler == UpscalerFsr4Lite ||
@@ -224,9 +236,16 @@ struct Values {
     /// DLSS (gow3_dlss.dll, NVIDIA RTX) is ready, or why not (null before the device exists).
     std::atomic<bool> dlss_supported{false};
     std::atomic<const char*> dlss_problem{nullptr};
+    /// An RTX GPU is present but the NVIDIA runtime DLLs are missing: the overlay tells the
+    /// player they can be downloaded in the launcher.
+    std::atomic<bool> dlss_download_hint{false};
+    /// The detected GPU is an NVIDIA RTX model (DLSS may be usable once its runtime is installed).
+    std::atomic<bool> dlss_rtx_gpu{false};
     /// Intel XeSS Super Resolution (libxess.dll) is ready, or why not.
     std::atomic<bool> xess_supported{false};
     std::atomic<const char*> xess_problem{nullptr};
+    /// XeSS is unavailable because its runtime is missing/unusable; download it in the launcher.
+    std::atomic<bool> xess_download_hint{false};
     /// XeSS runtime selected for the next launch: empty = Default (libxess.dll), or an installed
     /// libxess-<version>.dll beside gow3-probe.exe (official XeSS SDK 2.x/3.x DLLs).
     std::string xess_dll;
@@ -240,6 +259,8 @@ struct Values {
     /// (nvngx_dlssg.dll, RTX 40/50, DLSS upscaler) or AMD FSR 3.1.6 native Vulkan.
     std::atomic<int> frame_gen{FrameGenOff};
     std::atomic<int> frame_gen_multiplier{2}; // total output multiplier: 2..8 (FSR 3: 2 only)
+    std::atomic<int> frame_gen_status{FrameGenRuntimeOff};
+    std::atomic<int> frame_gen_generated{0}; // generated frames produced for the last presented frame
     std::atomic<bool> dlss_frame_gen_supported{false};
     std::atomic<int> dlss_frame_gen_max_multiplier{2};
     std::atomic<const char*> dlss_frame_gen_problem{nullptr};

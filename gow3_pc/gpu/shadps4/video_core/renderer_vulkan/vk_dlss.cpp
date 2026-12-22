@@ -318,6 +318,16 @@ bool Dlss::FrameGenAvailable() const {
     return impl->available && impl->frame_gen_available;
 }
 
+std::string Dlss::FrameGenProblem() const {
+    if (!impl->available || impl->frame_gen_available) {
+        return {};
+    }
+    if (!std::filesystem::is_regular_file(ExecutableDirectory() / L"nvngx_dlssg.dll")) {
+        return "nvngx_dlssg.dll is not installed (download the NVIDIA DLSS runtime in the launcher)";
+    }
+    return "not supported on this GPU or driver";
+}
+
 int Dlss::FrameGenMaxFrames() const {
     return FrameGenAvailable() ? impl->frame_gen_max_frames : 0;
 }
@@ -490,6 +500,9 @@ bool Dlss::Evaluate(vk::CommandBuffer, const Frame&) {
 void Dlss::ReleaseFeature() {}
 bool Dlss::FrameGenAvailable() const {
     return false;
+}
+std::string Dlss::FrameGenProblem() const {
+    return "DLSS is not available on this platform";
 }
 int Dlss::FrameGenMaxFrames() const {
     return 0;

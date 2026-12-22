@@ -121,10 +121,10 @@ class AvailabilityTests(unittest.TestCase):
         self.touch("gow3_pc/out/libxess.dll")
         options = dict(display.upscaling_options(self.root))
         self.assertEqual(list(options),
-                         ["off", "fsr1", "fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess"])
+                         ["off", "fsr1", "fsr3", "fsr4v07", "fsr4", "fsr4lite", "dlss", "xess"])
         self.assertEqual(options["fsr4"], "FSR 4.1.2")
         self.assertEqual(options["fsr4lite"], "FSR 4.1.2 Lite")
-        self.assertEqual(options["fsr4v07"], "FSR 4.0 INT8 v07 (unofficial)")
+        self.assertEqual(options["fsr4v07"], "FSR 4.0 INT8 (unofficial)")
 
     def test_dlss_and_xess_labels_use_runtime_versions(self):
         self.touch("gow3_pc/out/gow3_dlss.dll")
@@ -193,6 +193,19 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual(display.normalize_dlss_preset({"dlss_preset": "k"}), {})
         self.assertEqual(display.normalize_dlss_preset({"dlss_preset": "bad"}),
                          {"dlss_preset": "default"})
+
+    def test_fsr1_is_inside_the_fsr_family_and_fsr_version_preference(self):
+        self.assertEqual(display.upscaling_family("fsr1"), "fsr")
+        self.assertEqual(display.upscaling_family("fsr4lite"), "fsr")
+        self.assertEqual(display.upscaling_family("dlss"), "dlss")
+        options = display.upscaling_options(self.root)
+        families = display.upscaling_family_options(options)
+        self.assertEqual([value for value, _ in families], ["off", "fsr", "xess"])
+        fsr_versions = [value for value, _ in options if value in display.FSR_VERSION_CHOICES]
+        self.assertEqual(fsr_versions, ["fsr1", "fsr3"])
+        self.assertEqual(display.preferred_fsr_choice(fsr_versions), "fsr3")
+        self.assertEqual(display.preferred_fsr_choice(
+            ["fsr1", "fsr3", "fsr4lite", "fsr4"]), "fsr4")
 
 
 class DlssSharpeningTests(unittest.TestCase):

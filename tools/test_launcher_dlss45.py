@@ -221,17 +221,59 @@ class LauncherDlss45Tests(unittest.TestCase):
         self.assertEqual(app.ini["rcas_strength"], "75")
         self.assert_dlss45_disabled(app)
 
-    def test_long_upscaling_and_dlss_preset_lists_use_compact_dropdowns(self):
+    def test_upscaling_control_has_provider_version_and_preset_slots(self):
         app = self.make_app("upscaler=dlss\nfsr1=0\nsharpen=1\nsharpness=0.30\n"
                             "rcas=1\nrcas_strength=75\n", DLSS45)
-        self.assertIsInstance(app.widgets["upscaling"], launcher.Dropdown)
-        self.assertIsInstance(app.widgets["dlss_preset"], launcher.Dropdown)
-        self.assertIn("DLSS 4.5 (310.9.16)", app.widgets["upscaling"].cget("text"))
-        self.assertTrue(app.dlss_preset_row.winfo_manager())
-        app.widgets["dlss_preset"].set("k")
-        self.assertIn("Preset K - Transformer", app.widgets["dlss_preset"].cget("text"))
+        control = app.widgets["upscaling"]
+        self.assertIsInstance(control, launcher.UpscalingControl)
+        self.assertIsInstance(control.primary, launcher.Segmented)
+        self.assertEqual(list(control.primary.labels), ["off", "fsr", "dlss", "xess"])
+        self.assertEqual(control.primary.value, "dlss")
+        self.assertEqual(control.version_label.cget("text"), "DLSS 4.5 (310.9.16)")
+        self.assertEqual(control.version_label.winfo_manager(), "pack")
+        self.assertEqual(control.version_slot.winfo_manager(), "grid")
+        self.assertEqual(app.widgets["upscale"].labels["off"].cget("text"), "Native AA")
+        self.assertIsInstance(control.secondary, launcher.Dropdown)
+        self.assertEqual(control.secondary.winfo_manager(), "grid")
+        self.assertTrue(control.secondary.enabled)
+        self.assertEqual(control.secondary.value, "default")
+        self.assertFalse(hasattr(app, "dlss_preset_row"))
+        app.change_dlss_preset("m")
+        self.assertEqual(app.ini["dlss_preset"], "m")
+        self.assertEqual(control.secondary.value, "m")
+        self.assertIn("Transformer 2nd Gen (M)", control.secondary.cget("text"))
         app.change_upscaling("fsr3")
-        self.assertFalse(app.dlss_preset_row.winfo_manager())
+        self.assertEqual(control.primary.value, "fsr")
+        self.assertEqual(control.version_label.cget("text"), "")
+        self.assertEqual(control.version_label.winfo_manager(), "pack")
+        self.assertEqual(control.secondary.winfo_manager(), "grid")
+        self.assertEqual(control.secondary.value, "fsr3")
+        self.assertIn("FSR 3.1.6", control.secondary.cget("text"))
+        app.change_upscaling("xess")
+        self.assertEqual(control.version_label.cget("text"), "")
+        self.assertEqual(control.version_button.cget("text"), "DOWNLOAD")
+        self.assertEqual(control.version_button.winfo_manager(), "pack")
+        self.assertFalse(control.secondary.enabled)
+        self.assertEqual(control.secondary.cget("text").split()[0], "\u2014")
+        app.change_upscaling("fsr1")
+        self.assertEqual(control.primary.value, "fsr")
+        self.assertEqual(control.secondary.value, "fsr1")
+        self.assertIn("off", app.widgets["upscale"].labels)
+        self.assertIn("off", app.widgets["upscale"].disabled)
+        app.change_upscaling("fsr3")
+        self.assertEqual(app.widgets["upscale"].disabled, set())
+        app.change_upscaling("dlss")
+        self.assertEqual(control.secondary.value, "m")
+        self.assertEqual(control.version_label.cget("text"), "DLSS 4.5 (310.9.16)")
+        self.assertEqual(control.version_button.winfo_manager(), "")
+
+    def test_missing_xess_download_button_uses_the_launcher_downloader(self):
+        app = self.make_app("upscaler=xess\nfsr1=0\n", DLSS_OLD, create_dll=False)
+        control = app.widgets["upscaling"]
+        self.assertEqual(control.version_button.winfo_manager(), "pack")
+        with mock.patch.object(app, "update_dll") as update:
+            control._download_clicked()
+        update.assert_called_once_with("intel_xess")
 
 
 if __name__ == "__main__":

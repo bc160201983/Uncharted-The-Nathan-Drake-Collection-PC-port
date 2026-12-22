@@ -47,7 +47,7 @@ Notes
   No download or online check is required to open the launcher; it falls back to the
   built-in catalog, and failures are reported. Close the game while updating.
   AMD FSR is bundled: official FidelityFX SDK v2.4.0 Vulkan providers for FSR 3.1.6 / 4.1.2 /
-  4.1.2 Lite and Frame Generation 3.1.6 / 4.0.2, plus the unofficial FSR 4.0 INT8 v07 fallback
+  4.1.2 Lite and Frame Generation 3.1.6 / 4.0.2, plus the unofficial FSR 4.0 INT8 fallback
   model. Only NVIDIA DLSS and Intel XeSS runtimes are launcher downloads. On a game's first
   start the launcher offers to download the best DLSS/XeSS runtime for the detected GPU and
   selects it with the Native AA preset before the game starts; a selected vendor runtime that
@@ -116,7 +116,7 @@ Known issues
   (VK_AMD_anti_lag, off by default, when the driver exposes the extension and its antiLag
   feature). Frame Generation forces Reflex on automatically when available.
 - Upscaling: the launcher and in-game Image tab have one Upscaling picker (Off, FSR 1,
-  FSR 3.1.6, FSR 4.1.2, FSR 4.1.2 Lite, unofficial FSR 4.0 INT8 v07, DLSS, XeSS), with the
+  FSR 3.1.6, FSR 4.1.2, FSR 4.1.2 Lite, unofficial FSR 4.0 INT8, DLSS, XeSS), with the
   Quality preset directly below it. FSR ships with the package; DLSS and XeSS runtimes are
   downloaded by the launcher. The picker shows the installed runtime versions (for example
   `DLSS 4.5 (310.9.16)`, `XeSS 3.0.2`) and hides choices the detected GPU cannot run. When
@@ -215,7 +215,7 @@ Licenses
   Advanced Micro Devices, Inc. AMD's official FidelityFX SDK v2.4.0 signed Vulkan providers
   are bundled under the FidelityFX SDK license (licenses\ffx_api\). The portable FSR-Vulkan
   provider is based on Q2RTX's FSR Vulkan work and AMD's MIT-licensed FidelityFX SDK sources
-  (licenses\fsr-vulkan\). The unofficial FSR 4.0 INT8 v07 fallback uses the v07 model as
+  (licenses\fsr-vulkan\). The unofficial FSR 4.0 INT8 fallback uses the v07 model as
   built by Q2RTX from AMD's MIT-licensed FidelityFX source (licenses\fsr4\). No FSR component
   is a launcher download.
 - Intel XeSS: uses Intel XeSS technology; Intel, Intel Arc and XeSS are trademarks of Intel

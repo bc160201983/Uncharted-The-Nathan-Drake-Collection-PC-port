@@ -111,6 +111,8 @@ public:
     };
     [[nodiscard]] bool FrameGenAvailable() const;
     [[nodiscard]] int FrameGenMaxFrames() const;
+    /// Why Frame Generation is not available (missing nvngx_dlssg.dll vs unsupported GPU/driver).
+    [[nodiscard]] std::string FrameGenProblem() const;
     [[nodiscard]] bool HasFrameGen(const FrameGenDesc& desc) const;
     bool CreateFrameGen(vk::CommandBuffer command, const FrameGenDesc& desc);
     bool EvaluateFrameGen(vk::CommandBuffer command, const FrameGenFrame& frame);

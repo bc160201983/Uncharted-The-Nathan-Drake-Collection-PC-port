@@ -218,6 +218,18 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         fsr4_v07_gpu && fsr4_v07_assets, fsr4_reason_kept.c_str(), fsr4lite_reason_kept.c_str(),
         fsr4v07_reason_kept.c_str());
     fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
+    bool nvidia_rtx = false;
+    if (instance.GetVendorID() == 0x10de) {
+        const std::string_view model = instance.GetModelName();
+        for (size_t i = 0; i + 3 <= model.size(); ++i) {
+            if ((model[i] == 'R' || model[i] == 'r') &&
+                (model[i + 1] == 'T' || model[i + 1] == 't') &&
+                (model[i + 2] == 'X' || model[i + 2] == 'x')) {
+                nvidia_rtx = true;
+                break;
+            }
+        }
+    }
     {
         const Dlss* dlss = Dlss::Get();
         static std::string problem;
@@ -225,31 +237,54 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
                         : dlss->Problem();
         Gow3Settings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str(),
                                            dlss && dlss->IsDlss45());
+        Gow3Settings::Get().dlss_rtx_gpu = nvidia_rtx;
+        const bool dlss_files_missing =
+            !dlss || (!dlss->Available() ? false
+                                         : !dlss->FrameGenAvailable() &&
+                                               dlss->FrameGenProblem().find("not installed") !=
+                                                   std::string::npos);
+        Gow3Settings::Get().dlss_download_hint = nvidia_rtx && dlss_files_missing;
         static std::string fsr3_frame_gen_problem;
-        const bool fsr3_frame_gen_supported = instance.IsFsr3FrameGenSupported();
-        fsr3_frame_gen_problem =
-            fsr3_frame_gen_supported
-                ? ""
-                : !instance.IsStorageImageWriteWithoutFormatEnabled()
-                      ? "shaderStorageImageWriteWithoutFormat is not enabled"
-                      : "compute shader derivatives are not supported on this GPU";
+        const bool fsr3_gpu_supported = instance.IsFsr3FrameGenSupported();
+        const bool frame_gen_installed = FfxOfficial::Installed(true);
+        static std::string frame_gen_query_problem;
+        std::vector<FfxOfficial::Version> frame_gen_versions;
+        if (!frame_gen_installed) {
+            frame_gen_query_problem = FfxOfficial::InstallHint(true);
+        } else {
+            frame_gen_versions = FfxOfficial::QueryFrameGenVersions(instance, &frame_gen_query_problem);
+        }
+        const bool fsr3_frame_gen_supported =
+            fsr3_gpu_supported && frame_gen_installed && FfxOfficial::HasMajor(frame_gen_versions, 3);
+        if (fsr3_frame_gen_supported) {
+            fsr3_frame_gen_problem = "";
+        } else if (!fsr3_gpu_supported) {
+            fsr3_frame_gen_problem =
+                !instance.IsStorageImageWriteWithoutFormatEnabled()
+                    ? "shaderStorageImageWriteWithoutFormat is not enabled"
+                    : "compute shader derivatives are not supported on this GPU";
+        } else if (!frame_gen_installed) {
+            fsr3_frame_gen_problem = frame_gen_query_problem;
+        } else {
+            fsr3_frame_gen_problem =
+                frame_gen_query_problem.empty()
+                    ? "AMD's official provider does not offer FSR 3.1.6 Frame Generation on this GPU"
+                    : frame_gen_query_problem;
+        }
         Gow3Settings::ConfigureFsr3FrameGenSupport(fsr3_frame_gen_supported,
                                                    fsr3_frame_gen_problem.c_str());
         static std::string fsr4_frame_gen_problem;
-        bool fsr4_frame_gen_supported = false;
-        fsr4_frame_gen_problem.clear();
-        if (FfxOfficial::Installed(true)) {
-            std::string problem;
-            const auto versions = FfxOfficial::QueryFrameGenVersions(instance, &problem);
-            fsr4_frame_gen_supported = FfxOfficial::HasMajor(versions, 4);
-            if (!fsr4_frame_gen_supported) {
-                fsr4_frame_gen_problem =
-                    problem.empty() ? "AMD's official provider does not offer FSR 4.0.2 "
-                                      "Frame Generation on this GPU"
-                                    : problem;
-            }
-        } else {
+        const bool fsr4_frame_gen_supported =
+            frame_gen_installed && FfxOfficial::HasMajor(frame_gen_versions, 4);
+        if (fsr4_frame_gen_supported) {
+            fsr4_frame_gen_problem.clear();
+        } else if (!frame_gen_installed) {
             fsr4_frame_gen_problem = FfxOfficial::InstallHint(true);
+        } else {
+            fsr4_frame_gen_problem =
+                frame_gen_query_problem.empty() ? "AMD's official provider does not offer FSR 4.0.2 "
+                                                  "Frame Generation on this GPU"
+                                                : frame_gen_query_problem;
         }
         Gow3Settings::ConfigureFsr4FrameGenSupport(fsr4_frame_gen_supported,
                                                    fsr4_frame_gen_problem.c_str());
@@ -257,7 +292,7 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         frame_gen_problem = !dlss ? "not installed (DLSS files missing)"
                             : !dlss->Available() ? problem
                             : dlss->FrameGenAvailable() ? ""
-                                                        : "not supported on this GPU or driver";
+                                                        : dlss->FrameGenProblem();
         Gow3Settings::ConfigureFrameGenSupport(
             dlss && dlss->Available() && dlss->FrameGenAvailable(), frame_gen_problem.c_str(),
             dlss && dlss->Available() ? dlss->FrameGenMaxFrames() : 0);
@@ -269,6 +304,9 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
                                                        ? "libxess.dll missing or GPU/driver unsupported"
                                                        : xess->Problem();
         Gow3Settings::ConfigureXessSupport(xess && xess->Available(), xess_problem.c_str());
+        Gow3Settings::Get().xess_download_hint =
+            xess && !xess->Available() &&
+            xess->Problem().find("disabled by") == std::string::npos;
     }
     // Available unless GOW3_UPSCALER=none; on/off and the parameters are the menu's settings.
     const char* env = std::getenv("GOW3_UPSCALER");

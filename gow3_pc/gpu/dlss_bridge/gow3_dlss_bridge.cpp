@@ -385,8 +385,7 @@ int32_t CreateFrameGen(VkCommandBuffer command, const Gow3DlssgFeature* desc) {
     NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_Height,
                               desc->height);
     const uint32_t multi_frame_count = std::clamp<uint32_t>(
-        desc->multi_frame_count ? desc->multi_frame_count : 1u, 1u,
-        static_cast<uint32_t>(std::max(state.fg_max_frames, 1)));
+        desc->multi_frame_count ? desc->multi_frame_count : 1u, 1u, 7u);
     // This is an input parameter; NGX reads it from the create parameter map as well as the
     // per-evaluate options. Without it a 3x/4x feature is created as 2x (generated frames can
     // duplicate/hold the real frame).
@@ -482,7 +481,7 @@ int32_t EvaluateFrameGen(VkCommandBuffer command, const Gow3DlssgEvaluate* evalu
     NVSDK_NGX_DLSSG_Opt_Eval_Params options{};
     const uint32_t created_frames = std::max(state.fg_created_frames, 1u);
     options.multiFrameCount = std::clamp(evaluate->frame_count ? evaluate->frame_count : 1u, 1u,
-                                         std::min(created_frames, unsigned(state.fg_max_frames)));
+                                         std::min(created_frames, 7u));
     options.multiFrameIndex = std::clamp(evaluate->frame_index ? evaluate->frame_index : 1u, 1u,
                                          options.multiFrameCount);
     for (int r = 0; r < 4; ++r) {

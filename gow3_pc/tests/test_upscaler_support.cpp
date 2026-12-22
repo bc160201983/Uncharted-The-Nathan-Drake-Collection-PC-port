@@ -236,7 +236,9 @@ int main() {
         assert(s.frame_gen == FrameGenDlss && s.frame_gen_multiplier == 8);
         ConfigureFrameGenSupport(true, nullptr, 3);
         assert(s.dlss_frame_gen_supported && s.dlss_frame_gen_max_multiplier == 4);
-        assert(s.frame_gen_multiplier == 4);  // clamped to what the provider supports
+        // Reported driver cap is recorded, but the chosen multiplier stays available so MFG
+        // mods on older GPUs can request 3x+ even when stock NGX reports only 2x.
+        assert(s.frame_gen_multiplier == 8);
         assert(FrameGenActive() && FrameGenSelected());
         ConfigureFrameGenSupport(false, "missing", 0);
         assert(s.frame_gen == FrameGenOff && !FrameGenActive() && !FrameGenSelected());

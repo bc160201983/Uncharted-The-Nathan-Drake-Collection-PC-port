@@ -73,6 +73,16 @@ struct Frame {
     vk::Format hudless_format{};
     u32 hudless_width{0}, hudless_height{0};
     bool hudless_valid{false};
+    /// gow3 Frame Generation UI coverage alpha at the presentation frame's size. Temporal
+    /// upscaling composes UI at the game's output size (for example 1920x1080 even when a
+    /// borderless 16:10 window presents at 2560x1440); DLSS-G UIR requires the UI coverage
+    /// layer to match the colour backbuffer, so it is scaled here after all UI draws.
+    vk::Image ui_alpha_image{};
+    VmaAllocation ui_alpha_allocation{};
+    vk::ImageView ui_alpha_view{};
+    vk::ImageLayout ui_alpha_layout{vk::ImageLayout::eUndefined};
+    u32 ui_alpha_width{0}, ui_alpha_height{0};
+    bool ui_alpha_valid{false};
 };
 
 enum SchedulerType {

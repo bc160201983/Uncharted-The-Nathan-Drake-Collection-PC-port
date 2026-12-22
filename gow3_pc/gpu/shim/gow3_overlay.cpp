@@ -355,7 +355,9 @@ void ChoiceRow(const char* label, std::atomic<int>& target, const char* const* l
 
 void InfoRow(const char* label, const char* text) {
     Row(label);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x);
     ImGui::TextDisabled("%s", text);
+    ImGui::PopTextWrapPos();
     ImGui::PopID();
 }
 
@@ -392,7 +394,7 @@ std::string UpscalerLabel(const Gow3Settings::Values& s) {
     case Gow3Settings::UpscalerFsr4: return "FSR 4.1.2";
     case Gow3Settings::UpscalerFsr4Lite: return "FSR 4.1.2 Lite";
     case Gow3Settings::UpscalerFsr4V07:
-        return "FSR 4.0 INT8 v07 (unofficial)";
+        return "FSR 4.0 INT8 (unofficial)";
     case Gow3Settings::UpscalerTaa: label = "TAA"; break;
     case Gow3Settings::UpscalerDlss: return DlssUpscalerLabel();
     case Gow3Settings::UpscalerXess: {
@@ -440,18 +442,44 @@ std::string UpscalerDetail(const Gow3Settings::Values& s) {
 /// when Frame Generation is off or unavailable.
 std::string FrameGenLabel(const Gow3Settings::Values& s) {
     const int provider = Gow3Settings::ActiveFrameGenProvider();
+    const bool generating = s.frame_gen_status.load() == Gow3Settings::FrameGenRuntimeActive &&
+                            s.frame_gen_generated.load() > 0;
     if (provider == Gow3Settings::FrameGenDlss) {
         const int requested = std::clamp(s.frame_gen_multiplier.load(), 2, 8);
-        const int supported = std::max(2, s.dlss_frame_gen_max_multiplier.load());
-        return "DLSS FG " + std::to_string(std::min(requested, supported)) + "x";
+        return "DLSS FG " + std::to_string(requested) + "x" +
+               (generating ? "" : " (0 generated)");
     }
     if (provider == Gow3Settings::FrameGenFsr3) {
-        return "FSR 3.1.6 FG 2x";
+        return generating ? "FSR 3.1.6 FG 2x" : "FSR 3.1.6 FG 2x (0 generated)";
     }
     if (provider == Gow3Settings::FrameGenFsr4) {
-        return "FSR 4.0.2 FG 2x";
+        return generating ? "FSR 4.0.2 FG 2x" : "FSR 4.0.2 FG 2x (0 generated)";
     }
     return {};
+}
+
+const char* FrameGenStatusText(const Gow3Settings::Values& s) {
+    static thread_local char text[160];
+    switch (s.frame_gen_status.load()) {
+    case Gow3Settings::FrameGenRuntimeWaiting:
+        return "waiting for upscaled game frames (0 generated frames so far)";
+    case Gow3Settings::FrameGenRuntimeActive:
+        std::snprintf(text, sizeof(text), "active: generating %d frame%s per rendered frame",
+                      s.frame_gen_generated.load(), s.frame_gen_generated.load() == 1 ? "" : "s");
+        return text;
+    case Gow3Settings::FrameGenRuntimeNoHudless:
+        return "0 generated frames: HUDless snapshot unavailable";
+    case Gow3Settings::FrameGenRuntimeNoUiAlpha:
+        return "0 generated frames: UI coverage alpha unavailable";
+    case Gow3Settings::FrameGenRuntimeCreateFailed:
+        return "0 generated frames: feature creation failed";
+    case Gow3Settings::FrameGenRuntimeEvalFailed:
+        return "0 generated frames: evaluation failed";
+    case Gow3Settings::FrameGenRuntimeProviderFailed:
+        return "0 generated frames: provider failed";
+    default:
+        return "off";
+    }
 }
 
 /// The low-latency API the presenter actually enables this frame, with Frame Generation's forced
@@ -523,10 +551,10 @@ void UpscalingPickerRow(const char* help) {
     add("Off", Gow3Settings::UpscalerOff, false);
     add("FSR 1", Gow3Settings::UpscalerOff, true);
     add("FSR 3.1.6", Gow3Settings::UpscalerFsr3, false);
+    if (s.fsr4v07_supported)
+        add("FSR 4.0 INT8 (unofficial)", Gow3Settings::UpscalerFsr4V07, false);
     if (s.fsr4_supported) add("FSR 4.1.2", Gow3Settings::UpscalerFsr4, false);
     if (s.fsr4lite_supported) add("FSR 4.1.2 Lite", Gow3Settings::UpscalerFsr4Lite, false);
-    if (s.fsr4v07_supported)
-        add("FSR 4.0 INT8 v07 (unofficial)", Gow3Settings::UpscalerFsr4V07, false);
     std::string dlss_label, xess_label;
     if (s.dlss_supported) {
         dlss_label = DlssUpscalerLabel();
@@ -761,9 +789,22 @@ void ImageTab() {
     const bool dlss45 = Gow3Settings::Dlss45Active();
     if (s.temporal_aa_available) {
         ImGui::SeparatorText("Upscaling");
+        if (s.dlss_download_hint || s.xess_download_hint) {
+            const char* hint =
+                s.dlss_download_hint && s.xess_download_hint
+                    ? "NVIDIA DLSS is supported on this GPU; download the DLSS and XeSS "
+                      "runtimes in the launcher."
+                : s.dlss_download_hint
+                    ? "NVIDIA DLSS is supported on this GPU; download the DLSS runtime in the "
+                      "launcher."
+                    : "Intel XeSS can be downloaded in the launcher.";
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.85f, 0.72f, 0.45f, 1.0f));
+            ImGui::TextWrapped("%s", hint);
+            ImGui::PopStyleColor();
+        }
         if (BeginRows("##upscaling")) {
             UpscalingPickerRow("Off, FSR 1 or a temporal upscaler (FSR 3.1.6, FSR 4.1.2, "
-                               "FSR 4.1.2 Lite, unofficial FSR 4.0 INT8 v07, DLSS, XeSS). "
+                               "FSR 4.1.2 Lite, unofficial FSR 4.0 INT8, DLSS, XeSS). "
                                "Temporal upscalers include TAA/anti-aliasing and "
                                "draw the scene below the output size by the live Quality preset.");
             if (upscaler == Gow3Settings::UpscalerDlss) {
@@ -785,29 +826,45 @@ void ImageTab() {
             SliderRow("Movie sharpening strength", s.movie_rcas_strength, 0, 100, "%d%%",
                       "How strong the movie sharpening is (75% by default).");
             ImGui::EndDisabled();
-            const int provider = s.frame_gen.load();
+            int provider = s.frame_gen.load();
             const bool dlss_available = s.dlss_frame_gen_supported.load();
             const bool fsr3_available = s.fsr3_frame_gen_supported.load();
             const bool fsr4_available = s.fsr4_frame_gen_supported.load();
             const bool dlss_upscaler = upscaler == Gow3Settings::UpscalerDlss;
             const bool any_upscaler = upscaler != Gow3Settings::UpscalerOff;
+            const auto provider_usable = [&](int value) {
+                return value == Gow3Settings::FrameGenOff ||
+                       (value == Gow3Settings::FrameGenDlss && dlss_available && dlss_upscaler) ||
+                       ((value == Gow3Settings::FrameGenFsr3 ||
+                         value == Gow3Settings::FrameGenFsr4) &&
+                        any_upscaler &&
+                        (value == Gow3Settings::FrameGenFsr3 ? fsr3_available : fsr4_available));
+            };
+            if (provider != Gow3Settings::FrameGenOff && !provider_usable(provider)) {
+                // Never leave a provider selected that cannot engage with the current upscaler
+                // or installed runtimes. The rows below explain why it is unavailable.
+                s.frame_gen = Gow3Settings::FrameGenOff;
+                provider = Gow3Settings::FrameGenOff;
+                dirty = true;
+            }
             const char* provider_labels[4] = {};
             int provider_values[4] = {};
             int provider_count = 0;
             provider_labels[provider_count] = "Off";
             provider_values[provider_count++] = Gow3Settings::FrameGenOff;
-            if (dlss_available) {
+            if (dlss_available && dlss_upscaler) {
                 provider_labels[provider_count] = "NVIDIA DLSS";
                 provider_values[provider_count++] = Gow3Settings::FrameGenDlss;
             }
-            if (fsr3_available) {
+            if (fsr3_available && any_upscaler) {
                 provider_labels[provider_count] = "AMD FSR 3.1.6";
                 provider_values[provider_count++] = Gow3Settings::FrameGenFsr3;
             }
-            if (fsr4_available) {
+            if (fsr4_available && any_upscaler) {
                 provider_labels[provider_count] = "AMD FSR 4.0.2";
                 provider_values[provider_count++] = Gow3Settings::FrameGenFsr4;
             }
+            ImGui::BeginDisabled(provider_count <= 1);
             ChoiceRow("Frame Generation", s.frame_gen, provider_labels,
                       provider_values, provider_count,
                       "Off by default. Generates in-between frames from the final frame, depth "
@@ -815,39 +872,39 @@ void ImageTab() {
                       "with nvngx_dlssg.dll; AMD FSR 3.1.6 and FSR 4.0.2 are 2x and need any "
                       "upscaler/AA other than Off (FSR 3.1.6, FSR 4.1.2 or Lite, unofficial "
                       "FSR 4.0, TAA or DLSS). Experimental; costs some GPU time.");
-            if (provider == Gow3Settings::FrameGenDlss && !dlss_available) {
+            ImGui::EndDisabled();
+            if (s.dlss_rtx_gpu && !dlss_available) {
                 const char* problem = s.dlss_frame_gen_problem.load();
-                InfoRow("DLSS Frame Generation",
+                InfoRow("DLSS Frame Generation unavailable",
                         problem ? problem : "needs an NVIDIA RTX 40/50 GPU and nvngx_dlssg.dll");
             }
-            if (provider == Gow3Settings::FrameGenFsr3 && !fsr3_available) {
+            if (dlss_available && !dlss_upscaler) {
+                InfoRow("DLSS Frame Generation",
+                        "select NVIDIA DLSS as Upscaling to enable it");
+            }
+            if (!fsr3_available) {
                 const char* problem = s.fsr3_frame_gen_problem.load();
-                InfoRow("AMD FSR 3.1.6 Frame Generation",
-                        problem ? problem : "not supported on this GPU");
+                if (problem) InfoRow("AMD FSR 3.1.6 Frame Generation unavailable", problem);
             }
-            if (provider == Gow3Settings::FrameGenFsr4 && !fsr4_available) {
+            if (!fsr4_available) {
                 const char* problem = s.fsr4_frame_gen_problem.load();
-                InfoRow("AMD FSR 4.0.2 Frame Generation",
-                        problem ? problem : "not supported on this GPU");
+                if (problem) InfoRow("AMD FSR 4.0.2 Frame Generation unavailable", problem);
             }
-            if (provider == Gow3Settings::FrameGenDlss && dlss_available && !dlss_upscaler) {
-                InfoRow("Frame Generation", "select DLSS as the anti-aliasing/upscaler first");
-            } else if ((provider == Gow3Settings::FrameGenFsr3 && fsr3_available ||
-                        provider == Gow3Settings::FrameGenFsr4 && fsr4_available) &&
-                       !any_upscaler) {
-                InfoRow("Frame Generation",
-                        "select an anti-aliasing/upscaler other than Off (FSR 3.1.6, "
-                        "FSR 4.1.2 or Lite, unofficial FSR 4.0, TAA, DLSS or XeSS)");
+            if ((fsr3_available || fsr4_available) && !any_upscaler) {
+                InfoRow("AMD FSR Frame Generation",
+                        "select an upscaler/AA other than Off (FSR 3.1.6, FSR 4.1.2 or Lite, "
+                        "unofficial FSR 4.0, TAA, DLSS or XeSS)");
+            }
+            const int fg_status = s.frame_gen_status.load();
+            if (provider != Gow3Settings::FrameGenOff ||
+                fg_status >= Gow3Settings::FrameGenRuntimeNoHudless) {
+                InfoRow("Frame Generation status", FrameGenStatusText(s));
             }
             // Multiplier: 2x..8x, clamped to what the selected provider supports (FSR is 2x).
             int max_multiplier = 8;
             if (provider == Gow3Settings::FrameGenFsr3 ||
                 provider == Gow3Settings::FrameGenFsr4) {
                 max_multiplier = 2;
-            } else if (provider == Gow3Settings::FrameGenDlss) {
-                max_multiplier = dlss_available
-                                     ? std::clamp(s.dlss_frame_gen_max_multiplier.load(), 2, 8)
-                                     : 2;
             }
             if (s.frame_gen_multiplier.load() > max_multiplier) {
                 s.frame_gen_multiplier = max_multiplier;
@@ -860,18 +917,22 @@ void ImageTab() {
             static constexpr int all_values[] = {2, 3, 4, 5, 6, 7, 8};
             const char* fg_labels[7];
             int fg_values[7];
-            for (int i = 0; i < max_multiplier - 1; ++i) {
-                fg_labels[i] = all_labels[i];
-                fg_values[i] = all_values[i];
+            const bool hide_multiplier =
+                provider == Gow3Settings::FrameGenFsr3 || provider == Gow3Settings::FrameGenFsr4;
+            if (!hide_multiplier) {
+                for (int i = 0; i < max_multiplier - 1; ++i) {
+                    fg_labels[i] = all_labels[i];
+                    fg_values[i] = all_values[i];
+                }
+                ImGui::BeginDisabled(provider == Gow3Settings::FrameGenOff);
+                ChoiceRow("Frame Generation multiplier", s.frame_gen_multiplier, fg_labels,
+                          fg_values, max_multiplier - 1,
+                          "Total output multiplier: 2x presents one generated frame per rendered "
+                          "frame, up to 8x. AMD FSR is 2x only. NVIDIA DLSS uses the requested "
+                          "multiplier; 3x and above need Multi Frame Generation support (an "
+                          "older GPU may need a driver/runtime mod for it).");
+                ImGui::EndDisabled();
             }
-            ImGui::BeginDisabled(provider == Gow3Settings::FrameGenOff);
-            ChoiceRow("Frame Generation multiplier", s.frame_gen_multiplier, fg_labels, fg_values,
-                      max_multiplier - 1,
-                      "Total output multiplier: 2x presents one generated frame per rendered "
-                      "frame, up to 8x. AMD FSR is 2x only; NVIDIA DLSS is capped at the "
-                      "maximum the GPU/driver reports (3x and above need Multi Frame "
-                      "Generation; newer RTX 50 runtimes offer up to 6x).");
-            ImGui::EndDisabled();
             ImGui::EndTable();
         }
     }
@@ -888,7 +949,7 @@ void ImageTab() {
         Help(dlss45 ? "Off for DLSS 4.5: sharpness is fixed at 0%."
                     : aa_sharpens ? "Sharpens the anti-aliased image (FSR, DLAA and XeSS; TAA has none)."
                                   : "Available with FSR 3.1.6, FSR 4.1.2 (including Lite), "
-                                    "unofficial FSR 4.0 v07, DLSS and XeSS.");
+                                    "unofficial FSR 4.0 INT8, DLSS and XeSS.");
         ImGui::PopID();
         Row("Anti-aliasing sharpness");
         int sharpness = int(std::lround(Gow3Settings::EffectiveSharpness() * 100.0f));

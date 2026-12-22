@@ -354,6 +354,14 @@ void ApplyUpscaling(bool fsr1, int upscaler) {
     }
     v.upscaler = upscaler;
     v.fsr1 = fsr1 && (upscaler == UpscalerOff || upscaler == UpscalerTaa);
+    // Do not leave an incompatible Frame Generation provider selected: DLSS Frame Generation
+    // needs the DLSS upscaler, and AMD FSR Frame Generation needs temporal inputs (Off has none).
+    if (v.frame_gen.load() == FrameGenDlss && upscaler != UpscalerDlss) {
+        v.frame_gen = FrameGenOff;
+    } else if ((v.frame_gen.load() == FrameGenFsr3 || v.frame_gen.load() == FrameGenFsr4) &&
+               upscaler == UpscalerOff) {
+        v.frame_gen = FrameGenOff;
+    }
 }
 
 const char* HdrToneMapperName(int mapper) {
@@ -600,9 +608,9 @@ void ConfigureFrameGenSupport(bool available, const char* problem, int max_frame
     auto& v = Get();
     v.dlss_frame_gen_supported = available;
     v.dlss_frame_gen_max_multiplier = available ? std::clamp(max_frames + 1, 2, 8) : 0;
-    if (available && v.frame_gen_multiplier > v.dlss_frame_gen_max_multiplier) {
-        v.frame_gen_multiplier = v.dlss_frame_gen_max_multiplier.load();
-    }
+    // Keep the player's selected multiplier (2x..8x) intact even when the driver reports 2x:
+    // Multi Frame Generation can be enabled on older GPUs by mods, and the runtime/Bridge must
+    // pass the requested frame count through rather than silently clamping it to the stock cap.
     static std::string kept;
     kept = problem ? problem : "";
     v.dlss_frame_gen_problem = available || kept.empty() ? nullptr : kept.c_str();

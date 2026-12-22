@@ -486,6 +486,19 @@ void Presenter::DestroyFrameHudless(Frame* frame) {
     frame->hudless_format = {};
     frame->hudless_width = frame->hudless_height = 0;
     frame->hudless_valid = false;
+    if (frame->ui_alpha_view) {
+        device.destroyImageView(frame->ui_alpha_view);
+        frame->ui_alpha_view = nullptr;
+    }
+    if (frame->ui_alpha_image) {
+        vmaDestroyImage(instance.GetAllocator(), frame->ui_alpha_image,
+                        frame->ui_alpha_allocation);
+        frame->ui_alpha_image = nullptr;
+        frame->ui_alpha_allocation = {};
+    }
+    frame->ui_alpha_layout = vk::ImageLayout::eUndefined;
+    frame->ui_alpha_width = frame->ui_alpha_height = 0;
+    frame->ui_alpha_valid = false;
 }
 
 void Presenter::PrepareFrameGenHudless(Frame* frame, vk::CommandBuffer cmdbuf,
@@ -493,6 +506,7 @@ void Presenter::PrepareFrameGenHudless(Frame* frame, vk::CommandBuffer cmdbuf,
                                        const HostPasses::PostProcessingPass::Settings& render_settings,
                                        bool encode_hdr) {
     frame->hudless_valid = false;
+    frame->ui_alpha_valid = false;
     if (!Gow3Settings::FrameGenActive() || frame->movie) {
         return;
     }
@@ -513,6 +527,142 @@ void Presenter::PrepareFrameGenHudless(Frame* frame, vk::CommandBuffer cmdbuf,
     // presenter consumes them in RecordFrameGen.
     if (!rasterizer->GetUpscaler().FinalizeFrameGen(cmdbuf)) {
         return;
+    }
+    // DLSS-G User Interface Recomposition takes HUDless and UI coverage alpha at the
+    // presentation frame size. The upscaler's UI coverage alpha is rendered at the game's
+    // output size, which can differ from the window/swapchain frame when the aspect or window
+    // scaling differs (for example a 1920x1080 output in a 2560x1440 borderless frame).
+    // Scale that coverage layer to the frame size instead of dropping every generated frame.
+    if (inputs.ui_alpha_valid && inputs.ui_alpha_image && inputs.ui_alpha_view &&
+        inputs.ui_alpha_format == vk::Format::eR8Unorm && inputs.ui_alpha_width &&
+        inputs.ui_alpha_height && inputs.ui_alpha_serial == inputs.serial &&
+        (inputs.ui_alpha_width != frame->width || inputs.ui_alpha_height != frame->height)) {
+        if (!frame->ui_alpha_image || frame->ui_alpha_width != frame->width ||
+            frame->ui_alpha_height != frame->height) {
+            if (frame->ui_alpha_view) {
+                instance.GetDevice().destroyImageView(frame->ui_alpha_view);
+                frame->ui_alpha_view = nullptr;
+            }
+            if (frame->ui_alpha_image) {
+                vmaDestroyImage(instance.GetAllocator(), frame->ui_alpha_image,
+                                frame->ui_alpha_allocation);
+                frame->ui_alpha_image = nullptr;
+                frame->ui_alpha_allocation = {};
+            }
+            const VkImageCreateInfo image_info = static_cast<VkImageCreateInfo>(vk::ImageCreateInfo{
+                .imageType = vk::ImageType::e2D,
+                .format = vk::Format::eR8Unorm,
+                .extent = {frame->width, frame->height, 1},
+                .mipLevels = 1,
+                .arrayLayers = 1,
+                .samples = vk::SampleCountFlagBits::e1,
+                .tiling = vk::ImageTiling::eOptimal,
+                .usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst |
+                         vk::ImageUsageFlagBits::eTransferSrc,
+                .initialLayout = vk::ImageLayout::eUndefined,
+            });
+            const VmaAllocationCreateInfo alloc_info{};
+            VkImage unsafe_image{};
+            if (vmaCreateImage(instance.GetAllocator(), &image_info, &alloc_info, &unsafe_image,
+                               &frame->ui_alpha_allocation, nullptr) != VK_SUCCESS) {
+                static bool logged_alpha = false;
+                if (!logged_alpha) {
+                    logged_alpha = true;
+                    std::printf("Frame Generation: could not allocate the %ux%u UI coverage "
+                                "image; DLSS UIR treats it as unavailable\n", frame->width,
+                                frame->height);
+                    std::fflush(stdout);
+                }
+                frame->ui_alpha_allocation = {};
+                return;
+            }
+            frame->ui_alpha_image = vk::Image{unsafe_image};
+            SetObjectName(instance.GetDevice(), frame->ui_alpha_image,
+                          "Frame UI coverage image #{}", frame->id);
+            auto [result, view] = instance.GetDevice().createImageView({
+                .image = frame->ui_alpha_image,
+                .viewType = vk::ImageViewType::e2D,
+                .format = vk::Format::eR8Unorm,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            });
+            if (result != vk::Result::eSuccess) {
+                vmaDestroyImage(instance.GetAllocator(), frame->ui_alpha_image,
+                                frame->ui_alpha_allocation);
+                frame->ui_alpha_image = nullptr;
+                frame->ui_alpha_allocation = {};
+                return;
+            }
+            frame->ui_alpha_view = view;
+            frame->ui_alpha_width = frame->width;
+            frame->ui_alpha_height = frame->height;
+            frame->ui_alpha_layout = vk::ImageLayout::eUndefined;
+        }
+        const std::array copy_before{
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite |
+                                 vk::AccessFlagBits2::eShaderWrite |
+                                 vk::AccessFlagBits2::eTransferWrite | vk::AccessFlagBits2::eMemoryWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+                .image = inputs.ui_alpha_image,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            },
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eNone,
+                .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .oldLayout = frame->ui_alpha_layout,
+                .newLayout = vk::ImageLayout::eTransferDstOptimal,
+                .image = frame->ui_alpha_image,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            },
+        };
+        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = u32(copy_before.size()),
+                                 .pImageMemoryBarriers = copy_before.data()});
+        vk::ImageBlit blit{};
+        blit.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+        blit.srcOffsets[0] = vk::Offset3D{0, 0, 0};
+        blit.srcOffsets[1] = vk::Offset3D{int32_t(inputs.ui_alpha_width),
+                                          int32_t(inputs.ui_alpha_height), 1};
+        blit.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+        blit.dstOffsets[0] = vk::Offset3D{0, 0, 0};
+        blit.dstOffsets[1] = vk::Offset3D{int32_t(frame->width), int32_t(frame->height), 1};
+        cmdbuf.blitImage(inputs.ui_alpha_image, vk::ImageLayout::eTransferSrcOptimal,
+                         frame->ui_alpha_image, vk::ImageLayout::eTransferDstOptimal, blit,
+                         vk::Filter::eLinear);
+        const std::array copy_after{
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eNone,
+                .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite |
+                                 vk::AccessFlagBits2::eShaderWrite |
+                                 vk::AccessFlagBits2::eTransferWrite | vk::AccessFlagBits2::eMemoryWrite,
+                .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = inputs.ui_alpha_image,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            },
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader |
+                                vk::PipelineStageFlagBits2::eAllCommands,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+                .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = frame->ui_alpha_image,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            },
+        };
+        cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = u32(copy_after.size()),
+                                 .pImageMemoryBarriers = copy_after.data()});
+        frame->ui_alpha_layout = vk::ImageLayout::eGeneral;
+        frame->ui_alpha_valid = true;
     }
     // The HUDless result uses the same swapchain format and size as frame->image so it is the
     // provider's display-domain HUDless backbuffer.
@@ -655,8 +805,12 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         fresh && frame->hudless_valid && frame->hudless_image &&
         FgHudless::HudlessFresh(inputs.valid, inputs.serial, inputs.hudless_valid,
                                 inputs.hudless_serial);
-    const auto& settings = Gow3Settings::Get();
+    auto& settings = Gow3Settings::Get();
     const int provider = Gow3Settings::ActiveFrameGenProvider();
+    auto set_frame_gen_status = [&settings](int status, int generated = 0) {
+        settings.frame_gen_status = status;
+        settings.frame_gen_generated = generated;
+    };
     if (provider != Gow3Settings::FrameGenDlss &&
         last_frame_gen_provider == Gow3Settings::FrameGenDlss) {
         // DLSS Frame Generation is no longer active: release its feature only after the GPU is
@@ -681,12 +835,18 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     if (frame->movie) {
         // Prerecorded movie frames have no scene depth/motion for generated frames.
         frame_gen_reset = true;
+        set_frame_gen_status(Gow3Settings::FrameGenRuntimeWaiting);
         return;
     }
     if (provider < 0) {
         frame_gen_reset = true;
         TrimFrameGenOutputs(frame, 0);
         DestroyFrameHudless(frame);
+        if (settings.frame_gen_status.load() < Gow3Settings::FrameGenRuntimeNoHudless) {
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeOff);
+        } else {
+            settings.frame_gen_generated = 0;
+        }
         return;
     }
     Dlss* dlss = nullptr;
@@ -706,6 +866,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         // The upscaler did not capture inputs for this presentation frame (menus, loading,
         // movies, or a disabled/unsupported path). Never evaluate from a stale snapshot.
         frame_gen_reset = true;
+        set_frame_gen_status(Gow3Settings::FrameGenRuntimeWaiting);
         return;
     }
     // gow3 Frame Generation policy: post-upscale UI (HUD, menus, 3D UI geometry) never pauses FG.
@@ -720,6 +881,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
             std::fflush(stdout);
         }
         frame_gen_reset = true;
+        set_frame_gen_status(Gow3Settings::FrameGenRuntimeNoHudless);
         return;
     }
     // The frame image was created with the format of frame->is_hdr (RecreateFrame, under
@@ -746,6 +908,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         have_last_fsr3_frame = true;
         if (!EnsureFrameGenImage(frame, 0, frame->width, frame->height, format, false)) {
             frame_gen_reset = true;
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeCreateFailed);
             return;
         }
         auto& out = frame->fg_outputs[0];
@@ -798,15 +961,18 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
                 }
             }
             frame_gen_reset = true;
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeProviderFailed);
             return;
         }
         case Fsr3FrameGen::Result::ResetDispatched:
             frame->fg_count = 0;
             frame_gen_reset = false;
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeWaiting);
             return;
         case Fsr3FrameGen::Result::Generated:
             frame->fg_count = 1;
             frame_gen_reset = false;
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeActive, 1);
             if (static bool noted = false; !noted) {
                 noted = true;
                 std::printf("Frame Generation: AMD FSR %s generates %ux%u from %ux%u, 2x total "
@@ -821,18 +987,23 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         return;
     }
 
-    const u32 max_generated = u32(std::clamp(dlss->FrameGenMaxFrames(), 1, 7));
     const u32 requested_multiplier = u32(std::clamp(settings.frame_gen_multiplier.load(), 2, 8));
-    const u32 generated = std::min(max_generated, requested_multiplier - 1);
+    // Pass the requested multiplier through (1..7 generated frames): Multi Frame Generation
+    // may be enabled on older GPUs by mods even when stock NGX reports a lower limit.
+    const u32 generated = requested_multiplier - 1;
     TrimFrameGenOutputs(frame, generated);
     // DLSS-G User Interface Recomposition (HUDless + UI coverage alpha). Enabled only with both
     // inputs present for this frame; the wrapper falls back to the standard creation if the
     // installed runtime/driver rejects the UIR parameter. Native non-composite frames keep the
     // legacy full-frame evaluation.
-    const bool uir_inputs =
-        hudless_ok && inputs.ui_alpha_valid && inputs.ui_alpha_view && inputs.ui_alpha_image &&
+    const bool direct_alpha =
+        inputs.ui_alpha_valid && inputs.ui_alpha_view && inputs.ui_alpha_image &&
         inputs.ui_alpha_serial == inputs.serial && inputs.ui_alpha_format == vk::Format::eR8Unorm &&
         inputs.ui_alpha_width == frame->width && inputs.ui_alpha_height == frame->height;
+    const bool scaled_alpha =
+        frame->ui_alpha_valid && frame->ui_alpha_view && frame->ui_alpha_image &&
+        frame->ui_alpha_width == frame->width && frame->ui_alpha_height == frame->height;
+    const bool uir_inputs = hudless_ok && (direct_alpha || scaled_alpha);
     const bool dlss_uir =
         DlssUirRequested() &&
         FgHudless::UiRecompositionEligible(Gow3Settings::FrameGenActive(), true, inputs.composite,
@@ -842,10 +1013,18 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         if (!noted_alpha) {
             noted_alpha = true;
             std::printf("Frame Generation: DLSS UIR needs the HUDless snapshot and the UI "
-                        "coverage-alpha layer; generated frames skipped until they are available\n");
+                        "coverage-alpha layer; generated frames skipped until they are "
+                        "available\n");
             std::fflush(stdout);
         }
         frame_gen_reset = true;
+        if (!hudless_ok) {
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeNoHudless);
+        } else if (!direct_alpha && !scaled_alpha) {
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeNoUiAlpha);
+        } else {
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeNoUiAlpha);
+        }
         return;
     }
     const Dlss::FrameGenDesc desc{frame->width, frame->height, inputs.render_width,
@@ -858,6 +1037,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
                         vk::to_string(format).c_str());
             Gow3Settings::Get().frame_gen = Gow3Settings::FrameGenOff;
             frame_gen_reset = true;
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeCreateFailed);
             return;
         }
         frame_gen_reset = true;
@@ -895,8 +1075,12 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         barrier(frame->hudless_image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
                 vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eColorAttachmentWrite | write,
                 compute | all, vk::AccessFlagBits2::eShaderRead);
-        barrier(inputs.ui_alpha_image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
-                vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eColorAttachmentWrite | write,
+        const vk::Image alpha_image = scaled_alpha ? frame->ui_alpha_image : inputs.ui_alpha_image;
+        const vk::AccessFlags2 alpha_write = scaled_alpha ? vk::AccessFlagBits2::eTransferWrite
+                                                           : (vk::AccessFlagBits2::eColorAttachmentWrite |
+                                                              write);
+        barrier(alpha_image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
+                vk::ImageLayout::eGeneral, all, alpha_write,
                 compute | all, vk::AccessFlagBits2::eShaderRead);
     }
 
@@ -906,6 +1090,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     for (u32 i = 0; i < generated; ++i) {
         if (!EnsureFrameGenImage(frame, i, frame->width, frame->height, format, true)) {
             frame_gen_reset = true;
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeCreateFailed);
             break;
         }
         auto& out = frame->fg_outputs[i];
@@ -931,9 +1116,15 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         if (dlss_uir) {
             frame_gen.hudless = {frame->hudless_image, frame->hudless_view, format,
                                  vk::ImageAspectFlagBits::eColor, frame->width, frame->height};
-            frame_gen.ui_alpha = {inputs.ui_alpha_image, inputs.ui_alpha_view,
-                                  inputs.ui_alpha_format, vk::ImageAspectFlagBits::eColor,
-                                  inputs.ui_alpha_width, inputs.ui_alpha_height};
+            if (scaled_alpha) {
+                frame_gen.ui_alpha = {frame->ui_alpha_image, frame->ui_alpha_view,
+                                      vk::Format::eR8Unorm, vk::ImageAspectFlagBits::eColor,
+                                      frame->ui_alpha_width, frame->ui_alpha_height};
+            } else {
+                frame_gen.ui_alpha = {inputs.ui_alpha_image, inputs.ui_alpha_view,
+                                      inputs.ui_alpha_format, vk::ImageAspectFlagBits::eColor,
+                                      inputs.ui_alpha_width, inputs.ui_alpha_height};
+            }
         }
         frame_gen.camera = inputs.camera;
         frame_gen.camera.hdr = frame->is_hdr;
@@ -950,6 +1141,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
                             i + 1, generated);
             }
             frame_gen_reset = true;
+            set_frame_gen_status(Gow3Settings::FrameGenRuntimeEvalFailed, int(ready));
             break;
         }
         barrier(out.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
@@ -961,6 +1153,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     frame->fg_count = ready;
     if (ready == generated) {
         frame_gen_reset = false;
+        set_frame_gen_status(Gow3Settings::FrameGenRuntimeActive, int(ready));
         if (!noted) {
             noted = true;
             std::printf("Frame Generation: DLSS generates %ux%u frames from %ux%u, %ux total (%s, %s)\n",

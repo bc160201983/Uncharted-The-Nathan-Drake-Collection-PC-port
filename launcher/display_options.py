@@ -6,7 +6,7 @@ The runtime persists the two pickers as the existing keys:
     fsr1=0|1
 
 The Upscaling picker lists Off, FSR 1, the bundled official FSR 3.1.6 / 4.1.2 / 4.1.2 Lite,
-the unofficial FSR 4.0 INT8 v07 when its model assets are installed, DLSS and XeSS. The
+the unofficial FSR 4.0 INT8 when its model assets are installed, DLSS and XeSS. The
 Anti-aliasing picker is Off/TAA and is available only with Off/FSR 1: upscaler=taa is
 TAA-only, fsr1=1 with upscaler=taa is FSR 1 + TAA. Temporal upscalers are TAA-equivalent
 underneath, so they force TAA and FSR 1 off and leave Anti-aliasing disabled at Off.
@@ -30,17 +30,18 @@ except ImportError:  # pragma: no cover - only when imported outside the launche
 
 TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess")
 
-# NVIDIA DLSS driver render-preset hints (NVSDK_NGX_DLSS_Hint_Render_Preset). E/F are the
-# remaining legacy CNN presets (deprecated in the 310.x SDK); J/K are the first Transformer
-# presets and L/M the second-generation Transformer presets. "default" follows the driver.
+# NVIDIA DLSS driver render-preset hints (NVSDK_NGX_DLSS_Hint_Render_Preset), grouped and
+# labelled by model family: second-generation Transformer (L/M, DLSS 4.5), first-generation
+# Transformer (J/K, DLSS 4), and legacy CNN (E/F, deprecated in the 310.x SDK). "default"
+# follows the driver profile.
 DLSS_PRESET_OPTIONS = (
-    ("default", "Default (driver)"),
-    ("e", "Preset E - CNN (legacy)"),
-    ("f", "Preset F - CNN (legacy)"),
-    ("j", "Preset J - Transformer"),
-    ("k", "Preset K - Transformer"),
-    ("l", "Preset L - Transformer (2nd gen)"),
-    ("m", "Preset M - Transformer (2nd gen)"),
+    ("default", "Default"),
+    ("l", "Transformer 2nd Gen (L)"),
+    ("m", "Transformer 2nd Gen (M)"),
+    ("j", "Transformer (J)"),
+    ("k", "Transformer (K)"),
+    ("e", "CNN (E, legacy)"),
+    ("f", "CNN (F, legacy)"),
 )
 _DLSS_PRESETS = {value for value, _ in DLSS_PRESET_OPTIONS}
 
@@ -58,7 +59,7 @@ UPSCALING_LABELS = (
     ("fsr3", "FSR 3.1.6"),
     ("fsr4", "FSR 4.1.2"),
     ("fsr4lite", "FSR 4.1.2 Lite"),
-    ("fsr4v07", "FSR 4.0 INT8 v07 (unofficial)"),
+    ("fsr4v07", "FSR 4.0 INT8 (unofficial)"),
     ("dlss", "DLSS"),
     ("xess", "XeSS"),
 )
@@ -242,7 +243,7 @@ def fsr1_only(choice):
 
 
 def _fsr4_assets(root):
-    """The unofficial FSR 4.0 INT8 v07 model assets."""
+    """The unofficial FSR 4.0 INT8 model assets (v07 files)."""
     return (Path(root) / "gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv").is_file()
 
 
@@ -301,19 +302,52 @@ def upscaling_options(root, gpu_name=None):
         return gpu_name is None or check(gpu_name)
 
     options = [entry for entry in UPSCALING_LABELS[:3]]  # Off, FSR 1, FSR 3.1.6
+    if _fsr4_assets(root) and capable(fsr4_lite_capable_gpu):
+        options.append(("fsr4v07", "FSR 4.0 INT8 (unofficial)"))
     if _fsr_official(root):
         if capable(fsr4_official_capable_gpu):
             options.append(("fsr4", "FSR 4.1.2"))
         if capable(fsr4_lite_capable_gpu):
             options.append(("fsr4lite", "FSR 4.1.2 Lite"))
-    if _fsr4_assets(root) and capable(fsr4_lite_capable_gpu):
-        options.append(("fsr4v07", "FSR 4.0 INT8 v07 (unofficial)"))
     if _dlss_bridge(root) and capable(dlss_capable_gpu):
         options.append(("dlss", dlss_label(root)))
     # XeSS is offered before the optional runtime is installed: without the downloaded
     # libxess.dll the runtime reports why and falls back to FSR 3.1.
     options.append(("xess", xess_label(root)))
     return options
+
+
+FSR_CHOICES = ("fsr3", "fsr4", "fsr4lite", "fsr4v07")
+FSR_VERSION_CHOICES = ("fsr1",) + FSR_CHOICES
+
+
+def upscaling_family(choice):
+    """The launcher's provider family for a persisted unified upscaler choice."""
+    return "fsr" if choice in FSR_VERSION_CHOICES else choice
+
+
+def upscaling_family_options(options):
+    """The regular provider picker beside the version/preset control: Off, FSR,
+    DLSS and XeSS (only families that have at least one available choice)."""
+    values = {value for value, _ in options}
+    families = [("off", "Off")]
+    if any(value in values for value in FSR_VERSION_CHOICES):
+        families.append(("fsr", "FSR"))
+    if "dlss" in values:
+        families.append(("dlss", "DLSS"))
+    if "xess" in values:
+        families.append(("xess", "XeSS"))
+    return families
+
+
+def preferred_fsr_choice(choices):
+    """Default FSR version when choosing the FSR family: official 4.1.2, then Lite, then
+    3.1.6, then the unofficial FSR 4.0 INT8 model."""
+    available = set(choices)
+    for choice in ("fsr4", "fsr4lite", "fsr3", "fsr4v07"):
+        if choice in available:
+            return choice
+    return None
 
 
 def frame_gen_options(gpu_name=None):

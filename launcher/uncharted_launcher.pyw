@@ -1242,7 +1242,7 @@ def new_game_ini_upscaling(gpu_name, upscale):
 
 def upscaling_options(gpu_name=None):
     """Off, FSR 1 and FSR 3.1.6 always; official FSR 4.1.2 / 4.1.2 Lite when the bundled AMD
-    FidelityFX Vulkan provider is installed; unofficial FSR 4.0 v07 when its model assets are
+    FidelityFX Vulkan provider is installed; unofficial FSR 4.0 INT8 when its model assets are
     installed; DLSS when our gow3_dlss.dll bridge is beside Uncharted.exe; and XeSS. The
     NVIDIA/Intel vendor runtimes are downloaded by the launcher; FSR ships with the package."""
     return display.upscaling_options(ROOT, gpu_name)
@@ -1750,18 +1750,30 @@ class Segmented(tk.Frame):
         self.font = font
         self.display = value
         self.enabled = True
+        self.disabled = set()
         self.set_options(options)
 
     def set_options(self, options, value=None):
         """Replace the available choices (GPU/provider detection can hide unsupported ones)."""
+        options = list(options)
+        if list(self.labels) == [option for option, _ in options]:
+            for option, label in options:
+                self.labels[option].config(text=self.text(option, label))
+            if value is not None:
+                self.value = self.display = value
+            self.show([option for option, _ in options])
+            self.restyle()
+            return
         for item in self.labels.values():
             item.destroy()
         self.labels = {}
         for option, label in options:
             item = tk.Label(self, text=self.text(option, label), font=self.font, padx=12, pady=5,
-                            cursor="hand2", bd=0)
-            item.bind("<Button-1>", lambda e, v=option: self.enabled and self.set(v, notify=True))
-            item.bind("<Enter>", lambda e, w=item, v=option: self.enabled and v != self.value and w.config(bg=PANEL_HI))
+                            cursor="arrow" if option in self.disabled else "hand2", bd=0)
+            item.bind("<Button-1>", lambda e, v=option: self.enabled and v not in self.disabled
+                      and self.set(v, notify=True))
+            item.bind("<Enter>", lambda e, w=item, v=option: self.enabled and v not in self.disabled
+                      and v != self.value and w.config(bg=PANEL_HI))
             item.bind("<Leave>", lambda e: self.restyle())
             self.labels[option] = item
         if value is not None:
@@ -1779,8 +1791,15 @@ class Segmented(tk.Frame):
     def set_enabled(self, enabled):
         """A disabled row shows its choice greyed and takes no clicks."""
         self.enabled = enabled
-        for item in self.labels.values():
-            item.config(cursor="hand2" if enabled else "arrow")
+        for option, item in self.labels.items():
+            item.config(cursor="hand2" if enabled and option not in self.disabled else "arrow")
+        self.restyle()
+
+    def set_disabled(self, options):
+        """Block individual choices (Native AA with FSR 1) while keeping the row usable."""
+        self.disabled = set(options)
+        for option, item in self.labels.items():
+            item.config(cursor="hand2" if self.enabled and option not in self.disabled else "arrow")
         self.restyle()
 
     def text(self, option, label):
@@ -1804,23 +1823,32 @@ class Segmented(tk.Frame):
         shown = self.display if self.display is not None else self.value
         for option, item in self.labels.items():
             selected = option == shown
-            if self.enabled:
-                item.config(bg=GOLD if selected else PANEL, fg=INK if selected else TEXT)
-            else:
+            if not self.enabled:
                 item.config(bg=PANEL_HI if selected else PANEL, fg=MUTED if selected else DIM)
+            elif option in self.disabled:
+                item.config(bg=PANEL_HI if selected else PANEL, fg=DIM)
+            else:
+                item.config(bg=GOLD if selected else PANEL, fg=INK if selected else TEXT)
 
 
 class Dropdown(tk.Label):
     """A choice from a longer list: the current one, and a menu of all on click."""
 
-    def __init__(self, parent, options, value, command, font):
+    def __init__(self, parent, options, value, command, font, width=None):
+        extra = {"width": width} if width is not None else {}
         super().__init__(parent, font=font, bg=PANEL, fg=TEXT, padx=12, pady=5, cursor="hand2", anchor="w",
-                         highlightthickness=1, highlightbackground=LINE)
+                         highlightthickness=1, highlightbackground=LINE, **extra)
         self.options, self.command, self.font = options, command, font
+        self.enabled = True
         self.set(value)
-        self.bind("<Button-1>", lambda e: self.open())
-        self.bind("<Enter>", lambda e: self.config(bg=PANEL_HI))
+        self.bind("<Button-1>", lambda e: self.enabled and self.open())
+        self.bind("<Enter>", lambda e: self.enabled and self.config(bg=PANEL_HI))
         self.bind("<Leave>", lambda e: self.config(bg=PANEL))
+
+    def set_enabled(self, enabled):
+        self.enabled = bool(enabled)
+        self.config(cursor="hand2" if self.enabled else "arrow", bg=PANEL,
+                    fg=TEXT if self.enabled else DIM)
 
     def set_options(self, options, value=None):
         """Replace the available choices/labels (GPU detection or a DLL update changed them)."""
@@ -1837,12 +1865,149 @@ class Dropdown(tk.Label):
             self.command(value)
 
     def open(self):
+        if not self.enabled:
+            return
         menu = tk.Menu(self, tearoff=0, bg=PANEL, fg=TEXT, activebackground=GOLD, activeforeground=INK,
                        font=self.font, bd=0)
         for option, label in self.options:
             menu.add_command(label=("\u2713  " if option == self.value else "     ") + label,
                              command=lambda v=option: self.set(v, notify=True))
         menu.tk_popup(self.winfo_rootx(), self.winfo_rooty() + self.winfo_height())
+
+
+class UpscalingControl(tk.Frame):
+    """Provider picker with a fixed version/preset line underneath.
+
+    The first line is the provider picker (Off, FSR, DLSS, XeSS). The second line keeps a
+    plain version label (DLSS/XeSS) or Download button on the left and a dropdown on the right
+    for the FSR version (including FSR 1) or the DLSS preset. Unused slots stay in place and
+    are greyed out, and the version slot is empty for FSR/Off."""
+
+    def __init__(self, parent, options, choice, dlss_preset, font, family_command,
+                 version_command, preset_command, download_command, download_button):
+        super().__init__(parent, bg=BG)
+        self.font = font
+        self.family_command, self.version_command = family_command, version_command
+        self.preset_command = preset_command
+        self.download_command = download_command
+        self.options = list(options)
+        self.choice = choice
+        self._fsr_value = choice if display.upscaling_family(choice) == "fsr" else None
+        self._preset_value = self._normalized_preset(dlss_preset)
+        self.primary = Segmented(self, [], "off", self._family_changed, font)
+        self.primary.grid(row=0, column=0, columnspan=2, sticky="e")
+        self.version_slot = tk.Frame(self, bg=BG)
+        self.version_slot.grid(row=1, column=0, sticky="w", padx=(0, 8), pady=(6, 0))
+        self.version_slot.grid_propagate(False)
+        self.version_slot.pack_propagate(False)
+        self.version_label = tk.Label(
+            self.version_slot, text="", font=font, bg=BG, fg=TEXT, padx=0, pady=0, anchor="w",
+            bd=0, highlightthickness=0)
+        self.version_label.pack(fill="both", expand=True)
+        self.version_button = download_button(self.version_slot, self._download_clicked)
+        self.secondary = Dropdown(self, [("", "\u2014")], "", self._secondary_changed, font,
+                                  width=24)
+        self.secondary.grid(row=1, column=1, sticky="w", pady=(6, 0))
+        self.secondary.set_enabled(False)
+        # Fixed slots: switching providers, versions, presets or Download/version never moves
+        # the controls around.
+        self.version_button.update_idletasks()
+        self.primary.update_idletasks()
+        self.secondary.update_idletasks()
+        self.version_slot.configure(
+            width=max(self.version_button.winfo_reqwidth(),
+                      tkfont.Font(font=font).measure("DLSS 4.5 (310.9.16)") + 4),
+            height=max(self.primary.winfo_reqheight(), self.secondary.winfo_reqheight(),
+                       self.version_button.winfo_reqheight()))
+        self.set_options(self.options, self.choice, self._preset_value)
+
+    @staticmethod
+    def _normalized_preset(value):
+        value = str(value or "default").strip().lower()
+        return value if value in dict(display.DLSS_PRESET_OPTIONS) else "default"
+
+    def _family_changed(self, family):
+        self.family_command(family)
+
+    def _secondary_changed(self, value):
+        family = display.upscaling_family(self.choice)
+        if family == "fsr":
+            self._fsr_value = value
+            self.version_command(value)
+        elif family == "dlss":
+            self._preset_value = value
+            self.preset_command(value)
+
+    def _download_clicked(self):
+        self.download_command(display.upscaling_family(self.choice))
+
+    def _set_version_text(self, text):
+        self.version_button.pack_forget()
+        self.version_label.config(text=text)
+        if not self.version_label.winfo_manager():
+            self.version_label.pack(fill="both", expand=True)
+
+    def _set_download_button(self):
+        self.version_label.pack_forget()
+        self.version_label.config(text="")
+        if not self.version_button.winfo_manager():
+            self.version_button.pack(fill="both", expand=True)
+
+    def _clear_version_slot(self):
+        self.version_button.pack_forget()
+        self.version_label.config(text="")
+        if not self.version_label.winfo_manager():
+            self.version_label.pack(fill="both", expand=True)
+
+    def _set_secondary(self, options, value, enabled):
+        self.secondary.set_options(options, value)
+        self.secondary.set_enabled(enabled)
+
+    def set_options(self, options, choice, dlss_preset=None):
+        self.options = list(options)
+        self.choice = choice
+        if dlss_preset is not None:
+            self._preset_value = self._normalized_preset(dlss_preset)
+        families = display.upscaling_family_options(self.options)
+        family = display.upscaling_family(choice)
+        if family not in {value for value, _ in families}:
+            family = "off"
+        self.primary.set_options(families, family)
+        labels = dict(self.options)
+        if family == "fsr":
+            self._clear_version_slot()
+            versions = [(value, text) for value, text in self.options
+                        if value in display.FSR_VERSION_CHOICES]
+            values = {value for value, _ in versions}
+            if choice in values:
+                self._fsr_value = choice
+            if self._fsr_value not in values:
+                self._fsr_value = display.preferred_fsr_choice(values)
+            if self._fsr_value is None and versions:
+                self._fsr_value = versions[0][0]
+            self._set_secondary(versions, self._fsr_value, bool(versions))
+        elif family == "dlss":
+            version = labels.get("dlss", "DLSS")
+            if version == "DLSS":
+                self._set_download_button()
+            else:
+                self._set_version_text(version)
+            self._set_secondary(display.DLSS_PRESET_OPTIONS, self._preset_value, True)
+        elif family == "xess":
+            version = labels.get("xess", "XeSS")
+            if version == "XeSS":
+                self._set_download_button()
+            else:
+                self._set_version_text(version)
+            self._set_secondary([("", "\u2014")], "", False)
+        else:
+            self._clear_version_slot()
+            self._set_secondary([("", "\u2014")], "", False)
+
+    def set_preset(self, value):
+        self._preset_value = self._normalized_preset(value)
+        if display.upscaling_family(self.choice) == "dlss":
+            self.secondary.set(self._preset_value)
 
 
 class ScrollBar(tk.Canvas):
@@ -2028,22 +2193,18 @@ class Launcher:
         widgets = getattr(self, "widgets", {})
         gpu = getattr(self, "gpu_name", None)
         upscaling_widget = widgets.get("upscaling")
-        if isinstance(upscaling_widget, (Segmented, Dropdown)):
+        if isinstance(upscaling_widget, UpscalingControl):
             options = upscaling_options(gpu)
             values = {value for value, _ in options}
             choice = upscaling_choice(self.ini)
             if choice not in values:
                 choice = default_fallback_upscaler(gpu)
                 if choice not in values:
-                    choice = "fsr3" if "fsr3" in values else next(iter(values), "off")
+                    choice = "fsr3" if "fsr3" in values else "off"
                 self.ini["upscaler"] = choice
-                if choice == "fsr1":
-                    self.ini["fsr1"] = "1"
-                else:
-                    self.ini["fsr1"] = "0"
+                self.ini["fsr1"] = "0"
                 self.save_ini({"upscaler": self.ini.get("upscaler", "off"),
                                "fsr1": self.ini.get("fsr1", "0")})
-            upscaling_widget.set_options(options, choice)
             self.refresh_render_size()
         frame_gen_widget = widgets.get("frame_gen")
         if isinstance(frame_gen_widget, Segmented):
@@ -2711,16 +2872,21 @@ class Launcher:
         self.render_size_note.pack(side="top", fill="x", pady=(0, self.px(10)))
         self.refresh_render_size()
         def upscaling(parent):
-            return Dropdown(parent, upscaling_options(getattr(self, "gpu_name", None)),
-                            upscaling_choice(self.ini), self.change_upscaling, self.f_small)
+            return UpscalingControl(
+                parent, upscaling_options(getattr(self, "gpu_name", None)),
+                upscaling_choice(self.ini), self.ini.get("dlss_preset", "default"),
+                self.f_small, self.change_upscaling_family, self.change_fsr_version,
+                self.change_dlss_preset, self.download_upscaler_runtime,
+                self.slot_download_button)
         self.widgets["upscaling"] = self.row(
             page, "Upscaling",
             "More FPS: the game draws below the resolution and each frame is upscaled to it; the HUD and "
             "menus stay sharp at the resolution. FSR 1 is the lightest and works on any card; FSR 3.1.6, "
-            "FSR 4.1.2, FSR 4.1.2 Lite, the unofficial FSR 4.0 INT8 v07 and DLSS (NVIDIA RTX cards) use "
-            "the previous frames: more detail, and they include TAA/anti-aliasing themselves. FSR ships "
-            "with the port; DLSS's NVIDIA DLLs and XeSS's Intel runtime are downloaded/updated by the "
-            "launcher when needed. Also in the in-game menu.", upscaling)
+            "FSR 4.1.2, FSR 4.1.2 Lite, the unofficial FSR 4.0 INT8 and DLSS (NVIDIA RTX cards) use "
+            "the previous frames: more detail, and they include TAA/anti-aliasing themselves. The "
+            "dropdown beside FSR picks its version; DLSS shows its installed version and lets you "
+            "pick a preset. FSR ships with the port; DLSS's NVIDIA DLLs and XeSS's Intel runtime are "
+            "downloaded/updated by the launcher when needed. Also in the in-game menu.", upscaling)
 
         # Directly below Upscaling, shown with an upscaler only (refresh_upscale).
         def upscale(parent):
@@ -2739,22 +2905,6 @@ class Launcher:
             "resolution and only smooths edges. Applies when the game starts: the render resolution is "
             "fixed at launch.", upscale)
         self.upscale_row = self.upscale_control.master
-
-        # NVIDIA DLSS driver preset hint: shown when Upscaling is DLSS.
-        def dlss_preset(parent):
-            return Dropdown(parent, display.DLSS_PRESET_OPTIONS,
-                            self.ini.get("dlss_preset", "default"),
-                            lambda v: self.change("dlss_preset", v), self.f_small)
-        self.dlss_preset_control = self.row(
-            page, "DLSS preset",
-            "NVIDIA DLSS model preset hint passed to nvngx_dlss.dll "
-            "(NVSDK_NGX_DLSS_Hint_Render_Preset). Default follows the driver profile. "
-            "E/F are the remaining legacy CNN presets (deprecated in the 310.x SDK); "
-            "J/K are the first Transformer presets and L/M the second-generation Transformer "
-            "presets. Applied live when DLSS is selected.", dlss_preset)
-        self.widgets["dlss_preset"] = self.dlss_preset_control
-        self.dlss_preset_row = self.dlss_preset_control.master
-        self.dlss_preset_row.pack_forget()
 
         def anti_aliasing(parent):
             return Segmented(parent, display.ANTI_ALIASING_LABELS,
@@ -3921,6 +4071,10 @@ class Launcher:
         button.bind("<Leave>", lambda e: button.config(bg=GOLD))
         return button
 
+    def slot_download_button(self, parent, action):
+        """The Download button in the Upscaling version slot for a missing vendor runtime."""
+        return self.gold_button(parent, "DOWNLOAD", action, small=True)
+
     def caps_label(self, parent, text, bg=PANEL):
         return tk.Label(parent, text=text, font=self.f_caps, bg=bg, fg=DIM, anchor="w")
 
@@ -4544,6 +4698,50 @@ class Launcher:
         if hasattr(self, "refresh_dll_ui"):
             self.refresh_dll_ui()
 
+    def _sync_upscaling_picker(self, upscaling=None):
+        control = self.widgets.get("upscaling")
+        if not isinstance(control, UpscalingControl):
+            return
+        if upscaling is None:
+            upscaling = upscaling_choice(self.ini)
+        control.set_options(upscaling_options(getattr(self, "gpu_name", None)), upscaling,
+                            self.ini.get("dlss_preset", "default"))
+
+    def change_upscaling_family(self, family):
+        if family == "fsr":
+            options = upscaling_options(getattr(self, "gpu_name", None))
+            versions = [value for value, _ in options if value in display.FSR_VERSION_CHOICES]
+            control = self.widgets.get("upscaling")
+            remembered = getattr(control, "_fsr_value", None)
+            if remembered not in versions:
+                remembered = display.preferred_fsr_choice(versions) or "fsr3"
+            self.change_upscaling(remembered)
+        else:
+            self.change_upscaling(family)
+
+    def change_fsr_version(self, version):
+        self.change_upscaling(version)
+
+    def change_dlss_preset(self, value):
+        value = str(value or "default").strip().lower()
+        if value not in dict(display.DLSS_PRESET_OPTIONS):
+            value = "default"
+        self.change("dlss_preset", value)
+        control = self.widgets.get("upscaling")
+        if isinstance(control, UpscalingControl):
+            control.set_preset(value)
+
+    def download_upscaler_runtime(self, family):
+        """Download the missing vendor runtime from the Upscaling version slot."""
+        component_id = download_component_for_upscaler(family)
+        if component_id is None:
+            return
+        if self.dlls is None:
+            messagebox.showinfo(APP_TITLE, "This copy is managed by RecompLauncher; download the "
+                                           f"{upscaler_display_label(family)} runtime manually.")
+            return
+        self.update_dll(component_id)
+
     def change_anti_aliasing(self, value):
         if display.anti_aliasing_locked(self.ini):
             self.refresh_upscale()
@@ -4595,7 +4793,7 @@ class Launcher:
             return
         settings = self.game_settings()
         upscaling = upscaling_choice(self.ini)
-        self.widgets["upscaling"].set(upscaling)
+        self._sync_upscaling_picker(upscaling)
         active = display.upscaling_active(upscaling)
         if active:
             if not self.upscale_row.winfo_manager():
@@ -4603,18 +4801,11 @@ class Launcher:
                                       after=self.widgets["upscaling"].master)
         elif self.upscale_row.winfo_manager():
             self.upscale_row.pack_forget()
-        if hasattr(self, "dlss_preset_row"):
-            if upscaling == "dlss":
-                if not self.dlss_preset_row.winfo_manager():
-                    self.dlss_preset_row.pack(side="top", fill="x", pady=(0, self.px(10)),
-                                              after=self.widgets["upscaling"].master,
-                                              before=self.upscale_row)
-            elif self.dlss_preset_row.winfo_manager():
-                self.dlss_preset_row.pack_forget()
         quality = self.widgets["upscale"]
         presets = [option for option, _ in UPSCALE_PRESETS]
-        quality.show(presets[1:] if upscaling == "fsr1" else presets)
-        quality.relabel([("off", "Native AA / DLAA" if upscaling == "dlss" else "Native AA")])
+        quality.show(presets)
+        quality.set_disabled({"off"} if upscaling == "fsr1" else set())
+        quality.relabel([("off", "Native AA")])
         quality.set(settings.get("upscale", "off"))
         aa = self.aa_control
         locked = display.anti_aliasing_locked(self.ini)
@@ -4716,7 +4907,7 @@ class Launcher:
     def _prepare_launch_upscaler(self, new_settings_file):
         """Prompt to download the best provider when its vendor runtime is missing.
 
-        FSR (official 3.1.6 / 4.1.2 / 4.1.2 Lite and the unofficial 4.0 v07 model) ships with
+        FSR (official 3.1.6 / 4.1.2 / 4.1.2 Lite and the unofficial 4.0 INT8 model) ships with
         the port; only NVIDIA DLSS and Intel XeSS are downloaded here. Returns False only when
         a requested download failed (the launch is then cancelled).
         """
