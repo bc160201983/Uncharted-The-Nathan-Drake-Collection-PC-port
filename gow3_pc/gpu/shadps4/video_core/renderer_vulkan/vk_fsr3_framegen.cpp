@@ -81,6 +81,10 @@ struct Fsr3FrameGen::Impl {
     vk::Image color_input{};
     VmaAllocation color_input_allocation{};
     vk::ImageView color_input_view{};
+    /// FSR 3.1.6 hudless input conversion (same normalized RGBA8/RGBA16F domain as color_input).
+    vk::Image hudless_input{};
+    VmaAllocation hudless_input_allocation{};
+    vk::ImageView hudless_input_view{};
     vk::Image depth_input{};
     VmaAllocation depth_input_allocation{};
     vk::ImageView depth_input_view{};
@@ -88,6 +92,7 @@ struct Fsr3FrameGen::Impl {
     VmaAllocation fsr_output_allocation{};
     vk::ImageView fsr_output_view{};
     vk::ImageLayout color_input_layout{vk::ImageLayout::eUndefined};
+    vk::ImageLayout hudless_input_layout{vk::ImageLayout::eUndefined};
     vk::ImageLayout depth_input_layout{vk::ImageLayout::eUndefined};
     vk::ImageLayout fsr_output_layout{vk::ImageLayout::eUndefined};
     u64 pending_error_frame{};
@@ -343,6 +348,8 @@ struct Fsr3FrameGen::Impl {
         const VmaAllocator allocator = instance.GetAllocator();
         if (color_input_view) device.destroyImageView(color_input_view);
         if (color_input) vmaDestroyImage(allocator, color_input, color_input_allocation);
+        if (hudless_input_view) device.destroyImageView(hudless_input_view);
+        if (hudless_input) vmaDestroyImage(allocator, hudless_input, hudless_input_allocation);
         if (depth_input_view) device.destroyImageView(depth_input_view);
         if (depth_input) vmaDestroyImage(allocator, depth_input, depth_input_allocation);
         if (fsr_output_view) device.destroyImageView(fsr_output_view);
@@ -350,6 +357,9 @@ struct Fsr3FrameGen::Impl {
         color_input_view = nullptr;
         color_input = nullptr;
         color_input_allocation = {};
+        hudless_input_view = nullptr;
+        hudless_input = nullptr;
+        hudless_input_allocation = {};
         depth_input_view = nullptr;
         depth_input = nullptr;
         depth_input_allocation = {};
@@ -357,6 +367,7 @@ struct Fsr3FrameGen::Impl {
         fsr_output = nullptr;
         fsr_output_allocation = {};
         color_input_layout = vk::ImageLayout::eUndefined;
+        hudless_input_layout = vk::ImageLayout::eUndefined;
         depth_input_layout = vk::ImageLayout::eUndefined;
         fsr_output_layout = vk::ImageLayout::eUndefined;
     }
@@ -437,6 +448,8 @@ struct Fsr3FrameGen::Impl {
                 vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
             if (!CreateImage(color_format, display_width, display_height, fsr_usage, color_input,
                              color_input_allocation, color_input_view) ||
+                !CreateImage(color_format, display_width, display_height, fsr_usage, hudless_input,
+                             hudless_input_allocation, hudless_input_view) ||
                 !CreateImage(vk::Format::eR32Sfloat, render_width, render_height, fsr_usage,
                              depth_input, depth_input_allocation, depth_input_view) ||
                 !CreateImage(color_format, display_width, display_height,
@@ -491,7 +504,7 @@ void Fsr3FrameGen::RetireFrame(u64 completed_frame_id) {
 void Fsr3FrameGen::Release() {
     auto& m = *impl;
     std::scoped_lock lock{m.mutex};
-    if (!m.context && !m.color_input && !m.depth_input && !m.fsr_output) {
+    if (!m.context && !m.color_input && !m.hudless_input && !m.depth_input && !m.fsr_output) {
         return;
     }
     // Submitted commands may still reference the context, its bridge allocations or the
@@ -532,6 +545,15 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
         !inputs.motion_image || !inputs.motion_view || !inputs.width || !inputs.height ||
         !inputs.render_width || !inputs.render_height || !output_image || !output_view) {
         return fail("FSR 3 Frame Generation: missing frame inputs");
+    }
+    // Optional hudless mode: both the image and its view must be supplied (the presenter passes
+    // the post-processed, post-FSR1/PP HUDless in the same display format as the final colour).
+    if (bool(inputs.hudless_image) != bool(inputs.hudless_view)) {
+        return fail("FSR 3 Frame Generation: incomplete hudless input");
+    }
+    const bool has_hudless = bool(inputs.hudless_image) && bool(inputs.hudless_view);
+    if (has_hudless && inputs.hudless_format != inputs.color_format) {
+        return fail("FSR 3 Frame Generation: hudless input format differs from the final frame");
     }
     const auto& camera = inputs.camera;
     if (!camera.valid || !FiniteVector(camera.pos.data(), 3) ||
@@ -594,6 +616,14 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
             vk::ImageLayout::eGeneral, all,
             write | vk::AccessFlagBits2::eTransferWrite, compute | all,
             vk::AccessFlagBits2::eShaderRead);
+    if (has_hudless) {
+        // The HUDless frame comes from the presenter's post pass (color attachment write, General).
+        barrier(inputs.hudless_image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
+                vk::ImageLayout::eGeneral, all,
+                vk::AccessFlagBits2::eColorAttachmentWrite | vk::AccessFlagBits2::eMemoryWrite |
+                    vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eTransferWrite,
+                compute | all, vk::AccessFlagBits2::eShaderRead);
+    }
 
     // Color conversion into the FSR 3 input image (RGBA8 SDR or RGBA16F PQ HDR10).
     barrier(m.color_input, vk::ImageAspectFlagBits::eColor, m.color_input_layout,
@@ -609,6 +639,40 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
             vk::DescriptorImageInfo{.imageView = inputs.color_view,
                                     .imageLayout = vk::ImageLayout::eGeneral},
             vk::DescriptorImageInfo{.imageView = m.color_input_view,
+                                    .imageLayout = vk::ImageLayout::eGeneral},
+        };
+        const std::array writes{
+            vk::WriteDescriptorSet{.dstBinding = 0,
+                                   .descriptorCount = 1,
+                                   .descriptorType = vk::DescriptorType::eSampledImage,
+                                   .pImageInfo = &infos[0]},
+            vk::WriteDescriptorSet{.dstBinding = 1,
+                                   .descriptorCount = 1,
+                                   .descriptorType = vk::DescriptorType::eStorageImage,
+                                   .pImageInfo = &infos[1]},
+        };
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute,
+                            m.hdr ? *m.color_pipeline_hdr : *m.color_pipeline_ldr);
+        cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute,
+                                    *m.compute_pipeline_layout, 0, writes);
+        cmdbuf.dispatch((m.display_width + 7) / 8, (m.display_height + 7) / 8, 1);
+    }
+
+    // Optional hudless conversion into the same normalized RGBA8/RGBA16F domain (stored transfer
+    // code values copied unchanged, alpha forced to 1) through the same colour pipeline.
+    if (has_hudless) {
+        barrier(m.hudless_input, vk::ImageAspectFlagBits::eColor, m.hudless_input_layout,
+                vk::ImageLayout::eGeneral, all,
+                m.hudless_input_layout == vk::ImageLayout::eUndefined
+                    ? vk::AccessFlagBits2::eNone
+                    : vk::AccessFlagBits2::eMemoryWrite | vk::AccessFlagBits2::eShaderRead |
+                          vk::AccessFlagBits2::eTransferWrite,
+                compute | all, write);
+        m.hudless_input_layout = vk::ImageLayout::eGeneral;
+        const std::array infos{
+            vk::DescriptorImageInfo{.imageView = inputs.hudless_view,
+                                    .imageLayout = vk::ImageLayout::eGeneral},
+            vk::DescriptorImageInfo{.imageView = m.hudless_input_view,
                                     .imageLayout = vk::ImageLayout::eGeneral},
         };
         const std::array writes{
@@ -664,6 +728,11 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
     barrier(m.color_input, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
             vk::ImageLayout::eGeneral, compute, vk::AccessFlagBits2::eShaderWrite, compute | all,
             vk::AccessFlagBits2::eShaderRead);
+    if (has_hudless) {
+        barrier(m.hudless_input, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
+                vk::ImageLayout::eGeneral, compute, vk::AccessFlagBits2::eShaderWrite,
+                compute | all, vk::AccessFlagBits2::eShaderRead);
+    }
     barrier(m.depth_input, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
             vk::ImageLayout::eGeneral, compute, vk::AccessFlagBits2::eShaderWrite, compute | all,
             vk::AccessFlagBits2::eShaderRead);
@@ -687,6 +756,19 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
         VK_IMAGE_LAYOUT_GENERAL,
         sampled_usage,
     };
+    // Optional hudless colour: the bridge validates it (same format/extent as the final colour),
+    // runs optical flow on it and sets currentBackBuffer_HUDLess for UI extraction.
+    FfxVkFsr3_3_1_6FrameGenerationImage hudless_desc{};
+    if (has_hudless) {
+        hudless_desc = FfxVkFsr3_3_1_6FrameGenerationImage{
+            static_cast<VkImage>(m.hudless_input),
+            static_cast<VkFormat>(m.color_format),
+            m.display_width,
+            m.display_height,
+            VK_IMAGE_LAYOUT_GENERAL,
+            sampled_usage,
+        };
+    }
     FfxVkFsr3_3_1_6FrameGenerationImage depth_desc{
         static_cast<VkImage>(m.depth_input),
         VK_FORMAT_R32_SFLOAT,
@@ -717,6 +799,7 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
     FfxVkFsr3_3_1_6FrameGenerationPrepareInfo prepare{};
     prepare.commandBuffer = static_cast<VkCommandBuffer>(cmdbuf);
     prepare.color = color_desc;
+    prepare.hudlessColor = hudless_desc;
     prepare.depth = depth_desc;
     prepare.motionVectors = motion_desc;
     prepare.renderWidth = m.render_width;
@@ -751,6 +834,7 @@ Fsr3FrameGen::Result Fsr3FrameGen::Record(vk::CommandBuffer cmdbuf, const Inputs
     FfxVkFsr3_3_1_6FrameGenerationDispatchInfo dispatch{};
     dispatch.commandBuffer = prepare.commandBuffer;
     dispatch.color = color_desc;
+    dispatch.hudlessColor = hudless_desc;
     dispatch.output = output_desc;
     dispatch.displayWidth = m.display_width;
     dispatch.displayHeight = m.display_height;

@@ -16,6 +16,7 @@
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/hud_layout.h"
 #include "video_core/renderer_vulkan/ui_composition.h"
+#include "video_core/renderer_vulkan/fg_hudless_policy.h"
 #include "gow3_toggles.h"
 #include "gow3_settings.h"
 #include "gow3_watch_range.h"
@@ -2499,16 +2500,6 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         Regs().depth_control.depth_enable || Regs().depth_control.depth_write_enable;
     const bool screen_effect =
         HudLayout::ScreenSpaceEffect(depth_tested, hud_tracker.over_frame, blood_overlay);
-    if (upscaler->Enabled() &&
-        UiComposition::UiBlocksFrameGeneration(hud_tracked, hud_tracker.over_frame,
-                                               hud_tracker.after_copy, depth_tested,
-                                               screen_effect)) {
-        // Post-upscale UI is displayed over the upscaled scene, but the captured scene depth and
-        // motion vectors do not describe it: menu UI drawn after the frame copy (2D or 3D) and
-        // 3D UI/menu geometry drawn over the frame. Pause FG for this frame; the in-game HUD
-        // over the frame stays allowed so gameplay keeps Frame Generation.
-        upscaler->BlockFrameGenerationForUi();
-    }
     if (hud_draw) {
         // gow3: depth-tested HUD draws are either in-game screen-space effects drawn over the
         // finished frame (between the tonemap draw and the frame copy) or 3D menu models drawn
@@ -3068,7 +3059,57 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             draw();
         }
     };
+    // gow3 Frame Generation UIR: a draw redirected to the post-upscale UI layer is also drawn into
+    // the output-size UI coverage-alpha layer (same shaders/geometry/depth state; the coverage
+    // pipeline blends the fragment alpha with ONE/ONE_MINUS_SRC_ALPHA). The guest's own draw and
+    // render target are unchanged; the coverage pass runs right after the main draw and restores
+    // the main render state for the next draw.
+    const auto record_ui_coverage = [&] {
+        vk::Pipeline coverage_handle{};
+        if (!BeginUiCoverage(*pipeline, state, coverage_handle)) {
+            return;
+        }
+        scheduler.Record([=](vk::CommandBuffer cmdbuf) {
+            cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, coverage_handle);
+            if (is_indexed) {
+                cmdbuf.drawIndexed(num_indices, num_instances, 0, s32(first_vertex), first_instance);
+            } else {
+                cmdbuf.draw(num_indices, num_instances, first_vertex, first_instance);
+            }
+        });
+        EndUiCoverage(*pipeline, state);
+    };
+    // gow3 Frame Generation: a post-upscale depth-tested 3D UI geometry draw (not a screen-space
+    // HUD effect) is replayed into the HUDless scene colour with the same pipeline/state, so the
+    // provider interpolates it as scene content using the extended depth/motion inputs. 2D UI
+    // (and 3D geometry whose target domain has no replay image) stays in the UI coverage alpha.
+    const bool ui_scene_geometry =
+        upscaler->Enabled() &&
+        FgHudless::UiIsSceneGeometry(upscaler->DrawRedirectsToUi(), depth_tested, screen_effect);
+    const auto record_ui_scene_replay = [&]() -> bool {
+        if (!ui_scene_geometry) {
+            return false;
+        }
+        const auto domain = upscaler->DrawUiReplayDomain();
+        if (domain == TemporalUpscaler::UiReplayDomain::None) {
+            return false;
+        }
+        const vk::ImageView replay_view =
+            upscaler->UiSceneReplayView(domain, upscaler->DrawUiViewFormat());
+        if (!replay_view) {
+            return false;
+        }
+        if (!BeginUiSceneReplay(replay_view, state)) {
+            return false;
+        }
+        scheduler.Record(record_draw);
+        EndUiSceneReplay(state);
+        return true;
+    };
     scheduler.Record(record_draw);
+    if (!record_ui_scene_replay()) {
+        record_ui_coverage();
+    }
     if (hud_split) {
         // The other two passes: the same draw with the middle and right placement (viewport and
         // scissor re-emitted; the dynamic state tracker only sends what changed). A clip-disabled
@@ -3082,6 +3123,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             }
             UpdateDynamicState(pipeline, is_indexed);
             scheduler.Record(record_draw);
+            if (!record_ui_scene_replay()) {
+                record_ui_coverage();
+            }
         }
         hud_split = false;
         hud_anchor = HudLayout::Anchor::Centre;
@@ -3245,6 +3289,10 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     const VAddr count_address = indirect.count;
     const u32 stride = indirect.stride;
     const u32 max_count = indirect.max_count;
+    const bool depth_tested =
+        Regs().depth_control.depth_enable || Regs().depth_control.depth_write_enable;
+    const bool screen_effect =
+        HudLayout::ScreenSpaceEffect(depth_tested, hud_tracker.over_frame, blood_overlay);
 
     // Indirect arguments may be GPU-written: leave these draws on camera fallback.
     motion_draw = false;
@@ -3340,7 +3388,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     const u64 args_offset = base;
     const vk::Buffer counts = count_address != 0 ? count_buffer->Handle() : vk::Buffer{};
     const u64 counts_offset = count_address != 0 ? count_offset : 0;
-    scheduler.Record([=](vk::CommandBuffer cmdbuf) {
+    const auto record_indirect_draw = [=](vk::CommandBuffer cmdbuf) {
         for (const vk::Pipeline bound : {handle, square}) {
             if (!bound) {
                 break;
@@ -3359,7 +3407,48 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
                 cmdbuf.drawIndirect(args, args_offset, max_count, stride);
             }
         }
-    });
+    };
+    scheduler.Record(record_indirect_draw);
+    // gow3 Frame Generation: a depth-tested 3D UI geometry draw is replayed into the HUDless
+    // scene colour with the same indirect draw and pipeline; 2D UI stays in the coverage alpha.
+    bool scene_replayed = false;
+    if (upscaler->Enabled() &&
+        FgHudless::UiIsSceneGeometry(upscaler->DrawRedirectsToUi(), depth_tested, screen_effect)) {
+        const auto domain = upscaler->DrawUiReplayDomain();
+        const vk::ImageView replay_view =
+            domain != TemporalUpscaler::UiReplayDomain::None
+                ? upscaler->UiSceneReplayView(domain, upscaler->DrawUiViewFormat())
+                : vk::ImageView{};
+        if (replay_view && BeginUiSceneReplay(replay_view, state)) {
+            scheduler.Record(record_indirect_draw);
+            EndUiSceneReplay(state);
+            scene_replayed = true;
+        }
+    }
+    if (!scene_replayed) {
+        // gow3 Frame Generation UIR: same indirect draws replayed into the UI coverage-alpha
+        // target when this draw is redirected to the post-upscale UI layer.
+        vk::Pipeline coverage_handle{};
+        if (BeginUiCoverage(*pipeline, state, coverage_handle)) {
+            scheduler.Record([=](vk::CommandBuffer cmdbuf) {
+                cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, coverage_handle);
+                if (is_indexed) {
+                    if (counts) {
+                        cmdbuf.drawIndexedIndirectCount(args, args_offset, counts, counts_offset,
+                                                        max_count, stride);
+                    } else {
+                        cmdbuf.drawIndexedIndirect(args, args_offset, max_count, stride);
+                    }
+                } else if (counts) {
+                    cmdbuf.drawIndirectCount(args, args_offset, counts, counts_offset, max_count,
+                                             stride);
+                } else {
+                    cmdbuf.drawIndirect(args, args_offset, max_count, stride);
+                }
+            });
+            EndUiCoverage(*pipeline, state);
+        }
+    }
     DebugState.IncDrawCall();
 
     ResetBindings(false);
@@ -6932,6 +7021,11 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
             target_scale = begin_memo.target_scale;
             NoteHudTarget(begin_memo.state);
             float_color0 = begin_memo.float_color0;
+            // RedirectColor is not called on a memo hit: restore whether these targets are the
+            // post-upscale UI layer (coverage-alpha replay) alongside the cached render state.
+            upscaler->RestoreDrawRedirect(
+                begin_memo.ui_layer, static_cast<TemporalUpscaler::UiReplayDomain>(begin_memo.ui_domain),
+                begin_memo.ui_view_format);
             return begin_memo.state;
         }
         ++begin_memo_misses;
@@ -6948,7 +7042,8 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         if (!clears) {
             // Recomputed after the full path: it may have started the scene (scene_started).
             begin_memo = {true, MakeBeginSignature(pipeline), state, push_data.scene_size,
-                          target_scale, float_color0};
+                          target_scale, float_color0, upscaler->DrawRedirectsToUi(),
+                          u8(upscaler->DrawUiReplayDomain()), upscaler->DrawUiViewFormat()};
         }
     }
     NoteHudTarget(state);
@@ -7281,6 +7376,7 @@ void Rasterizer::ApplyHudPushData(Shader::PushData& push_data, HudLayout::Anchor
 RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     attachment_feedback_loop = false;
     float_color0 = false;
+    upscaler->SetDrawRedirectsToUi(false);
     using VulkanUpscalerTarget = TemporalUpscaler::Target;
     VulkanUpscalerTarget redirect{};
     bool color_redirected = false, depth_redirected = false;
@@ -8591,6 +8687,105 @@ void Rasterizer::RecordHdrShadow(const GraphicsPipeline& pipeline, const RenderS
                    vk::PipelineStageFlagBits2::eAllCommands,
                    vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderStorageRead);
     upscaler->HdrShadowDrawn(which);
+}
+
+bool Rasterizer::BeginUiSceneReplay(vk::ImageView target_view, const RenderState& state) {
+    if (!target_view || !state.num_color_attachments) {
+        return false;
+    }
+    // Same depth/stencil attachment, render area, viewport/scissor and pipeline as the main draw;
+    // only colour target 0 becomes the HUDless scene-colour replay view (same format as the main
+    // target view, General layout, loaded - the clean scene is already there).
+    RenderState replay = state;
+    replay.num_color_attachments = 1;
+    for (u32 i = 1; i < replay.color_attachments.size(); ++i) {
+        replay.color_attachments[i] = {};
+    }
+    replay.color_attachments[0].image_view = target_view;
+    replay.color_attachments[0].image_layout = vk::ImageLayout::eGeneral;
+    replay.color_attachments[0].clear_value = {};
+    replay.color_attachments[0].is_clear = 0;
+    replay.depth_stencil_attachment.depth_clear = false;
+    replay.depth_stencil_attachment.stencil_clear = false;
+    scheduler.BeginRendering(replay);
+    return true;
+}
+
+void Rasterizer::EndUiSceneReplay(const RenderState& state) {
+    scheduler.BeginRendering(state);
+}
+
+bool Rasterizer::BeginUiCoverage(const GraphicsPipeline& pipeline, const RenderState& state,
+                                 vk::Pipeline& handle) {
+    handle = nullptr;
+    if (!upscaler->Enabled() || !upscaler->DrawRedirectsToUi()) {
+        return false;
+    }
+    const auto target = upscaler->UiCoverageTarget();
+    if (!target.Valid() || !state.num_color_attachments) {
+        return false;
+    }
+    if (!pipeline.EnsureCoverageVariant()) {
+        // Only single-target, single-sample, non-squaring pipelines keep the construction state
+        // for the coverage variant. Anything else (MSAA / multi-target UI) is not represented in
+        // the alpha layer; report it once per pipeline for live diagnosis.
+        static std::atomic<u32> unsupported{0};
+        if (unsupported.fetch_add(1, std::memory_order_relaxed) < 8) {
+            const auto* ps = pipeline.GetStages()[u32(Shader::SwStage::Fragment)];
+            std::printf("Frame Generation: no coverage-alpha variant for pixel shader %08x; its "
+                        "UI draw is not in the UI alpha layer\n",
+                        u32(ps ? ps->pgm_hash : 0));
+            std::fflush(stdout);
+        }
+        return false;
+    }
+    handle = pipeline.CoverageTargetHandle();
+    if (!handle) {
+        handle = nullptr;
+        return false;
+    }
+    RenderState alpha = state;
+    alpha.num_color_attachments = 1;
+    for (u32 i = 1; i < alpha.color_attachments.size(); ++i) {
+        alpha.color_attachments[i] = {};
+    }
+    alpha.color_attachments[0].image_view = target.view;
+    alpha.color_attachments[0].image_layout = vk::ImageLayout::eGeneral;
+    alpha.color_attachments[0].clear_value = {};
+    alpha.color_attachments[0].is_clear = 0;
+    alpha.depth_stencil_attachment.depth_clear = false;
+    alpha.depth_stencil_attachment.stencil_clear = false;
+    scheduler.EndRendering();
+    if (instance.IsDynamicColorWriteMaskSupported()) {
+        // Dynamic color write masks are normally the guest's RGB/A mask, which need not include
+        // the component that receives the coverage alpha: force R only for the coverage pass.
+        std::array<vk::ColorComponentFlags, AmdGpu::NUM_COLOR_BUFFERS> masks{};
+        for (auto& mask : masks) {
+            mask = vk::ColorComponentFlagBits::eR;
+        }
+        auto& dynamic_state = scheduler.GetDynamicState();
+        dynamic_state.SetColorWriteMasks(masks);
+        dynamic_state.CommitWith(instance.IsDepthBoundsSupported(),
+                                 instance.IsDynamicColorWriteMaskSupported(),
+                                 instance.IsAttachmentFeedbackLoopLayoutSupported(),
+                                 [&](auto&& command) { scheduler.Record(std::move(command)); });
+    }
+    scheduler.BeginRendering(alpha);
+    return true;
+}
+
+void Rasterizer::EndUiCoverage(const GraphicsPipeline& pipeline, const RenderState& state) {
+    // Restore the colour pass's render state (the next draw may continue in it) and the guest's
+    // color write masks.
+    scheduler.BeginRendering(state);
+    if (instance.IsDynamicColorWriteMaskSupported()) {
+        auto& dynamic_state = scheduler.GetDynamicState();
+        dynamic_state.SetColorWriteMasks(pipeline.GetGraphicsKey().write_masks);
+        dynamic_state.CommitWith(instance.IsDepthBoundsSupported(),
+                                 instance.IsDynamicColorWriteMaskSupported(),
+                                 instance.IsAttachmentFeedbackLoopLayoutSupported(),
+                                 [&](auto&& command) { scheduler.Record(std::move(command)); });
+    }
 }
 
 // gow3: a draw sent to the HDR10 chain's float HUD / display image whose pipeline has no

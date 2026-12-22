@@ -31,6 +31,14 @@ public:
         vk::ImageView color_view{};
         vk::Format color_format{};
         u32 width{0}, height{0}; ///< display/final-frame size (includes UI)
+        /// gow3 FSR 3.1.6 hudless mode: final presentation colour without UI (same display size,
+        /// same format/colour domain as color_image, e.g. the presenter's hudless_image). Zero
+        /// image/view = legacy full-frame input. The bridge runs optical flow on it and passes it
+        /// as the interpolation source with currentBackBuffer_HUDLess while color stays the final
+        /// backbuffer, so FSR extracts/preserves UI itself.
+        vk::Image hudless_image{};
+        vk::ImageView hudless_view{};
+        vk::Format hudless_format{};
         vk::Image depth_image{};
         vk::ImageView depth_view{};
         vk::Format depth_format{};

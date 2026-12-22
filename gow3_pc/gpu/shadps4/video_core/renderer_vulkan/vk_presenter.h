@@ -63,6 +63,16 @@ struct Frame {
     u32 fg_count{0};
     /// Frame ID of this frame's FSR 3 Frame Generation bridge imports, retired after its fence.
     u64 fg_fsr3_id{0};
+    /// gow3 Frame Generation HUDless: the post-processed (FSR1/RCAS + presentation post pass)
+    /// scene colour without UI, in the same swapchain format/size as `image`, consumed by DLSS-G
+    /// UIR and FSR 3.1.6 hudless inputs. `hudless_valid` says this presentation frame carries a
+    /// current snapshot for RecordFrameGen.
+    vk::Image hudless_image{};
+    VmaAllocation hudless_allocation{};
+    vk::ImageView hudless_view{};
+    vk::Format hudless_format{};
+    u32 hudless_width{0}, hudless_height{0};
+    bool hudless_valid{false};
 };
 
 enum SchedulerType {
@@ -217,6 +227,14 @@ private:
     /// Destroys this frame's generated output images from index `keep` on. The frame must not be
     /// in use by the presenter (the GPU thread owns it after GetRenderFrame).
     void TrimFrameGenOutputs(Frame* frame, u32 keep);
+    /// Destroys this frame's HUDless presentation image (frame is not in use by the presenter).
+    void DestroyFrameHudless(Frame* frame);
+    /// Runs the HUDless clean-scene snapshot through the same FSR 1/RCAS + presentation post
+    /// pass as the final frame (movie=0) into frame->hudless_image. Sets frame->hudless_valid.
+    void PrepareFrameGenHudless(Frame* frame, vk::CommandBuffer cmdbuf, vk::Extent2D image_size,
+                                vk::Format view_format,
+                                const HostPasses::PostProcessingPass::Settings& render_settings,
+                                bool encode_hdr);
     void RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf);
     bool PresentFrameGen(Frame* frame, u32 index);
 

@@ -122,6 +122,15 @@ public:
         return *float_pipeline;
     }
 
+    /// gow3 Frame Generation UIR: the same shaders, depth/stencil and raster state with an
+    /// R8Unorm color target 0 and a coverage blend (ONE / ONE_MINUS_SRC_ALPHA on the fragment
+    /// alpha, writing R). Draws redirected to the post-upscale UI layer are replayed with this
+    /// pipeline into the output-size UI coverage-alpha image. Null unless built.
+    vk::Pipeline CoverageTargetHandle() const noexcept {
+        return *coverage_pipeline;
+    }
+    bool EnsureCoverageVariant() const;
+
     /// gow3: HDR10 tone pass: this draw again with a replacement fragment shader
     /// (hdr/fs_<hash>_hdr.spv) into an RGBA16F shadow target. Null for other pipelines.
     vk::Pipeline HdrShadowHandle() const noexcept {
@@ -155,7 +164,8 @@ private:
     /// Builds one stored-state variant with color target 0 set to `color_format` (RGBA16F) and,
     /// when `fragment_module` is set, that fragment shader instead of the original one.
     vk::UniquePipeline BuildHdrVariant(vk::Format color_format,
-                                       vk::ShaderModule fragment_module) const;
+                                       vk::ShaderModule fragment_module,
+                                       bool coverage = false) const;
 
 private:
     GraphicsPipelineKey key;
@@ -163,6 +173,7 @@ private:
     vk::UniquePipeline square_pipeline;
     mutable vk::UniquePipeline float_pipeline;
     mutable vk::UniquePipeline hdr_shadow_pipeline;
+    mutable vk::UniquePipeline coverage_pipeline;
     mutable std::unique_ptr<HdrVariantSource> hdr_variants;
     bool hdr_settings_binding = false;
 };

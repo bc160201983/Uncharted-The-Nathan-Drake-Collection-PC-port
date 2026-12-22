@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define GOW3_DLSS_BRIDGE_ABI 4
+#define GOW3_DLSS_BRIDGE_ABI 5
 
 typedef void (*Gow3DlssLogFn)(int warning, const char* message);
 
@@ -57,6 +57,8 @@ typedef struct Gow3DlssgFeature {
     uint32_t render_height; // scene/depth/motion vector height
     VkFormat format;        // display-ready color format (SDR 8-bit or HDR10 10-bit)
     uint32_t multi_frame_count; // generated frames per rendered frame: N+1 x, e.g. 1=2x, 5=6x
+    // 1: enable DLSS-G User Interface Recomposition (HUDless + UI/UIAlpha supplied per evaluate).
+    int32_t ui_recomposition;
 } Gow3DlssgFeature;
 
 typedef struct Gow3DlssgEvaluate {
@@ -88,6 +90,14 @@ typedef struct Gow3DlssgEvaluate {
     uint32_t frame_index;    // 1..frame_count
     uint32_t not_rendering_game_frames;
     uint64_t backbuffer_frame_id;
+    // gow3 ABI 5: optional User Interface Recomposition resources (zero image = absent).
+    // `hudless`: scene colour before any UI/HUD, same format/size as `color`.
+    // `ui`: four-channel premultiplied UI colour + opacity, or
+    // `ui_alpha`: single-channel UI opacity (R8/R16 normalized), same size as `color`.
+    // One of `ui`/`ui_alpha` is required together with `hudless` when UIR is enabled.
+    Gow3DlssImage hudless;
+    Gow3DlssImage ui;
+    Gow3DlssImage ui_alpha;
 } Gow3DlssgEvaluate;
 
 typedef struct Gow3DlssApi {

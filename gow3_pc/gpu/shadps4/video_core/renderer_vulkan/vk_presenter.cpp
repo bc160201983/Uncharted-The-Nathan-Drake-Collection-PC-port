@@ -20,6 +20,7 @@
 #include "gow3_thumbnail.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_fsr3_framegen.h"
+#include "video_core/renderer_vulkan/fg_hudless_policy.h"
 #include "video_core/renderer_vulkan/vk_xess.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/hdr_session.h"
@@ -55,6 +56,25 @@
 namespace Vulkan {
 
 namespace {
+/// gow3 Frame Generation: DLSS-G User Interface Recomposition (HUDless + UI coverage alpha) and
+/// FSR 3.1.6 hudlessColor are on by default; the environment switches select the previous
+/// non-HUDless evaluation for A/B (neither pauses Frame Generation for UI).
+bool DlssUirRequested() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_DLSS_FG_UIR");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+
+bool Fsr3HudlessRequested() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_FSR3_FG_HUDLESS");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+
 /// gow3 20 Oct 2026: presents on their own queue (Instance::SeparatePresentQueue) take that
 /// queue's lock only; on the graphics queue the submit lock, as before.
 std::mutex& PresentLock(const Instance& instance) {
@@ -169,7 +189,9 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
         free_queue.push(&frame);
     }
 
-    fsr_pass.Create(device, instance.GetAllocator(), num_images);
+    // Two FSR 1/RCAS calls per presented frame when Frame Generation is active (final frame and
+    // HUDless source, each a full chain): every slot must survive one swapchain ring of frames.
+    fsr_pass.Create(device, instance.GetAllocator(), num_images * 2);
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format,
                    vk::Format::eA2B10G10R10UnormPack32);
     Gow3Overlay::Init(instance, swapchain.GetSurfaceFormat().format, num_images);
@@ -450,6 +472,169 @@ void Presenter::TrimFrameGenOutputs(Frame* frame, u32 keep) {
     }
 }
 
+void Presenter::DestroyFrameHudless(Frame* frame) {
+    const vk::Device device = instance.GetDevice();
+    if (frame->hudless_view) {
+        device.destroyImageView(frame->hudless_view);
+        frame->hudless_view = nullptr;
+    }
+    if (frame->hudless_image) {
+        vmaDestroyImage(instance.GetAllocator(), frame->hudless_image, frame->hudless_allocation);
+        frame->hudless_image = nullptr;
+        frame->hudless_allocation = {};
+    }
+    frame->hudless_format = {};
+    frame->hudless_width = frame->hudless_height = 0;
+    frame->hudless_valid = false;
+}
+
+void Presenter::PrepareFrameGenHudless(Frame* frame, vk::CommandBuffer cmdbuf,
+                                       vk::Extent2D image_size, vk::Format view_format,
+                                       const HostPasses::PostProcessingPass::Settings& render_settings,
+                                       bool encode_hdr) {
+    frame->hudless_valid = false;
+    if (!Gow3Settings::FrameGenActive() || frame->movie) {
+        return;
+    }
+    TemporalUpscaler::FrameGenInputs inputs;
+    if (!rasterizer->GetUpscaler().GetFrameGenInputs(inputs) ||
+        !FgHudless::HudlessFresh(inputs.valid, inputs.serial, inputs.hudless_valid,
+                                 inputs.hudless_serial) ||
+        inputs.serial <= last_frame_gen_serial || !inputs.hudless_image ||
+        inputs.hudless_width != image_size.width || inputs.hudless_height != image_size.height ||
+        inputs.hudless_format == vk::Format::eUndefined) {
+        // A native non-composite frame (no upscale snapshot) lands here too: its FG keeps the
+        // legacy full-frame evaluation; a composite frame without a HUDless is skipped.
+        return;
+    }
+    // All UI draws of this frame are recorded. Finish the HDR10 3D-UI scene replay encode and,
+    // when post-upscale 3D UI geometry was replayed into the HUDless scene, extend the captured
+    // FG depth/motion inputs from the output-size UI depth (scene depth + 3D UI depth) before the
+    // presenter consumes them in RecordFrameGen.
+    if (!rasterizer->GetUpscaler().FinalizeFrameGen(cmdbuf)) {
+        return;
+    }
+    // The HUDless result uses the same swapchain format and size as frame->image so it is the
+    // provider's display-domain HUDless backbuffer.
+    const vk::Format format = swapchain.GetImageFormatFor(frame->is_hdr);
+    if (!frame->hudless_image || frame->hudless_format != format ||
+        frame->hudless_width != frame->width || frame->hudless_height != frame->height) {
+        DestroyFrameHudless(frame);
+        const vk::Device device = instance.GetDevice();
+        const VkImageCreateInfo image_info = static_cast<VkImageCreateInfo>(vk::ImageCreateInfo{
+            .flags = vk::ImageCreateFlagBits::eMutableFormat,
+            .imageType = vk::ImageType::e2D,
+            .format = format,
+            .extent = {frame->width, frame->height, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eColorAttachment |
+                     vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc |
+                     vk::ImageUsageFlagBits::eSampled,
+        });
+        const VmaAllocationCreateInfo alloc_info{
+            .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
+            .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
+        };
+        VkImage unsafe_image{};
+        if (vmaCreateImage(instance.GetAllocator(), &image_info, &alloc_info, &unsafe_image,
+                           &frame->hudless_allocation, nullptr) != VK_SUCCESS) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                std::printf("Frame Generation: could not allocate the %ux%u HUDless image (%s); "
+                            "composite frames without it are not generated\n",
+                            frame->width, frame->height, vk::to_string(format).c_str());
+                std::fflush(stdout);
+            }
+            frame->hudless_allocation = {};
+            return;
+        }
+        frame->hudless_image = vk::Image{unsafe_image};
+        SetObjectName(device, frame->hudless_image, "Frame HUDless image #{}", frame->id);
+        auto [view_result, view] = device.createImageView({
+            .image = frame->hudless_image,
+            .viewType = vk::ImageViewType::e2D,
+            .format = format,
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        });
+        if (view_result != vk::Result::eSuccess) {
+            vmaDestroyImage(instance.GetAllocator(), frame->hudless_image,
+                            frame->hudless_allocation);
+            frame->hudless_image = nullptr;
+            frame->hudless_allocation = {};
+            return;
+        }
+        frame->hudless_view = view;
+        frame->hudless_format = format;
+        frame->hudless_width = frame->width;
+        frame->hudless_height = frame->height;
+    }
+
+    // Read the upscaler's clean snapshot through the same view format the final frame's source
+    // uses (sRGB view decode / stored HDR10 values identical to the final pass). The snapshot is
+    // the RGBA16F stored image of the HDR10 chain, otherwise the 8-bit UNorm/BGRA8 copy of
+    // ui_image; both accept that view format.
+    const vk::Format source_format =
+        inputs.hudless_stored_float ? vk::Format::eR16G16B16A16Sfloat : view_format;
+    const vk::Device device = instance.GetDevice();
+    auto [source_result, source_view] = device.createImageView({
+        .image = inputs.hudless_image,
+        .viewType = vk::ImageViewType::e2D,
+        .format = source_format,
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    });
+    if (source_result != vk::Result::eSuccess) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            std::printf("Frame Generation: no %s view over the HUDless snapshot (%s); composite "
+                        "frames without a HUDless are not generated\n",
+                        vk::to_string(source_format).c_str(),
+                        vk::to_string(inputs.hudless_format).c_str());
+            std::fflush(stdout);
+        }
+        return;
+    }
+    draw_scheduler.DeferOperation([device, source_view] { device.destroyImageView(source_view); });
+    // The upscaler keeps its snapshot in General layout; the FSR pass / presentation pass sample
+    // it as a shader-read image.
+    const vk::ImageMemoryBarrier2 to_read{
+        .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite |
+                         vk::AccessFlagBits2::eColorAttachmentWrite |
+                         vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eTransferWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+        .oldLayout = vk::ImageLayout::eGeneral,
+        .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+        .image = inputs.hudless_image,
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    };
+    cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_read});
+
+    // Same FSR 1 (EASU) / RCAS settings and frame colour domain as the final frame. The FSR pass
+    // ring holds 2 x swapchain images so the second Render per frame never reuses a slot that a
+    // queued presentation frame still shows.
+    vk::ImageView hudless_view = fsr_pass.Render(cmdbuf, source_view, image_size,
+                                                 {frame->width, frame->height}, fsr_settings,
+                                                 frame->is_hdr && !encode_hdr);
+    // Presentation post pass in the final frame's exact settings (SDR gamma or HDR10 PQ/encode
+    // with the resolved white levels); movie inverse tone mapping never applies to the scene.
+    Frame hudless_frame{};
+    hudless_frame.image = frame->hudless_image;
+    hudless_frame.image_view = frame->hudless_view;
+    hudless_frame.width = frame->width;
+    hudless_frame.height = frame->height;
+    hudless_frame.is_hdr = frame->is_hdr;
+    auto hudless_pp = render_settings;
+    hudless_pp.movie = 0u;
+    pp_pass.Render(cmdbuf, hudless_view, image_size, hudless_frame, hudless_pp);
+    frame->hudless_valid = true;
+}
+
 void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     frame->fg_count = 0;
     ++frame_gen_frame_id;
@@ -463,6 +648,13 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     if (fresh) {
         last_frame_gen_serial = inputs.serial;
     }
+    // This presentation frame carries a post-processed HUDless snapshot for the same upscale
+    // serial as the depth/motion inputs, or it does not (native non-composite path, snapshot
+    // failure, movie frame).
+    const bool hudless_ok =
+        fresh && frame->hudless_valid && frame->hudless_image &&
+        FgHudless::HudlessFresh(inputs.valid, inputs.serial, inputs.hudless_valid,
+                                inputs.hudless_serial);
     const auto& settings = Gow3Settings::Get();
     const int provider = Gow3Settings::ActiveFrameGenProvider();
     if (provider != Gow3Settings::FrameGenDlss &&
@@ -491,6 +683,7 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     if (provider < 0) {
         frame_gen_reset = true;
         TrimFrameGenOutputs(frame, 0);
+        DestroyFrameHudless(frame);
         return;
     }
     Dlss* dlss = nullptr;
@@ -509,6 +702,20 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     if (!fresh) {
         // The upscaler did not capture inputs for this presentation frame (menus, loading,
         // movies, or a disabled/unsupported path). Never evaluate from a stale snapshot.
+        frame_gen_reset = true;
+        return;
+    }
+    // gow3 Frame Generation policy: post-upscale UI (HUD, menus, 3D UI geometry) never pauses FG.
+    // Only movies suppress it (handled above). The composite chain requires the clean HUDless
+    // snapshot; without one the frame keeps real frames only instead of smearing UI.
+    if (FgHudless::SkipForMissingHudless(inputs.composite, hudless_ok)) {
+        static bool noted_hudless = false;
+        if (!noted_hudless) {
+            noted_hudless = true;
+            std::printf("Frame Generation: composite frame without a HUDless snapshot; generated "
+                        "frames skipped for it\n");
+            std::fflush(stdout);
+        }
         frame_gen_reset = true;
         return;
     }
@@ -556,6 +763,15 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         fsr_inputs.frame_ms = frame_ms;
         fsr_inputs.max_luminance =
             frame->is_hdr ? float(std::max(1, settings.hdr_peak_nits.load())) : 1.0f;
+        // FSR 3.1.6 hudless mode: the provider computes optical flow on the HUDless colour and
+        // takes UI from final-vs-HUDless itself (static-content preservation). Native
+        // non-composite frames have no HUDless and keep the legacy full-frame input.
+        if (FgHudless::FsrHudlessEligible(Gow3Settings::FrameGenActive(), hudless_ok, false) &&
+            Fsr3HudlessRequested()) {
+            fsr_inputs.hudless_image = frame->hudless_image;
+            fsr_inputs.hudless_view = frame->hudless_view;
+            fsr_inputs.hudless_format = frame->hudless_format;
+        }
         // Retire this frame's bridge imports the next time the presentation frame is reused.
         frame->fg_fsr3_id = frame_gen_frame_id;
         const auto result = fsr3_frame_gen->Record(cmdbuf, fsr_inputs, out.image, out.view,
@@ -599,8 +815,31 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     const u32 requested_multiplier = u32(std::clamp(settings.frame_gen_multiplier.load(), 2, 8));
     const u32 generated = std::min(max_generated, requested_multiplier - 1);
     TrimFrameGenOutputs(frame, generated);
+    // DLSS-G User Interface Recomposition (HUDless + UI coverage alpha). Enabled only with both
+    // inputs present for this frame; the wrapper falls back to the standard creation if the
+    // installed runtime/driver rejects the UIR parameter. Native non-composite frames keep the
+    // legacy full-frame evaluation.
+    const bool uir_inputs =
+        hudless_ok && inputs.ui_alpha_valid && inputs.ui_alpha_view && inputs.ui_alpha_image &&
+        inputs.ui_alpha_serial == inputs.serial && inputs.ui_alpha_format == vk::Format::eR8Unorm &&
+        inputs.ui_alpha_width == frame->width && inputs.ui_alpha_height == frame->height;
+    const bool dlss_uir =
+        DlssUirRequested() &&
+        FgHudless::UiRecompositionEligible(Gow3Settings::FrameGenActive(), true, inputs.composite,
+                                           hudless_ok, uir_inputs, false);
+    if (DlssUirRequested() && inputs.composite && !dlss_uir) {
+        static bool noted_alpha = false;
+        if (!noted_alpha) {
+            noted_alpha = true;
+            std::printf("Frame Generation: DLSS UIR needs the HUDless snapshot and the UI "
+                        "coverage-alpha layer; generated frames skipped until they are available\n");
+            std::fflush(stdout);
+        }
+        frame_gen_reset = true;
+        return;
+    }
     const Dlss::FrameGenDesc desc{frame->width, frame->height, inputs.render_width,
-                                  inputs.render_height, format, generated};
+                                  inputs.render_height, format, generated, dlss_uir};
     if (!dlss->HasFrameGen(desc)) {
         draw_scheduler.WaitSubmitted();
         dlss->ReleaseFrameGen();
@@ -642,6 +881,14 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
     barrier(inputs.motion_image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
             vk::ImageLayout::eGeneral, all, write, compute | all,
             vk::AccessFlagBits2::eShaderRead);
+    if (dlss_uir) {
+        barrier(frame->hudless_image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
+                vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eColorAttachmentWrite | write,
+                compute | all, vk::AccessFlagBits2::eShaderRead);
+        barrier(inputs.ui_alpha_image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
+                vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eColorAttachmentWrite | write,
+                compute | all, vk::AccessFlagBits2::eShaderRead);
+    }
 
     static bool noted = false;
     static u32 eval_failures = 0;
@@ -671,6 +918,13 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
                             inputs.render_height};
         frame_gen.output = {out.image, out.view, format, vk::ImageAspectFlagBits::eColor,
                             frame->width, frame->height};
+        if (dlss_uir) {
+            frame_gen.hudless = {frame->hudless_image, frame->hudless_view, format,
+                                 vk::ImageAspectFlagBits::eColor, frame->width, frame->height};
+            frame_gen.ui_alpha = {inputs.ui_alpha_image, inputs.ui_alpha_view,
+                                  inputs.ui_alpha_format, vk::ImageAspectFlagBits::eColor,
+                                  inputs.ui_alpha_width, inputs.ui_alpha_height};
+        }
         frame_gen.camera = inputs.camera;
         frame_gen.camera.hdr = frame->is_hdr;
         frame_gen.camera.valid = true;
@@ -699,9 +953,10 @@ void Presenter::RecordFrameGen(Frame* frame, vk::CommandBuffer cmdbuf) {
         frame_gen_reset = false;
         if (!noted) {
             noted = true;
-            std::printf("Frame Generation: DLSS generates %ux%u frames from %ux%u, %ux total (%s)\n",
+            std::printf("Frame Generation: DLSS generates %ux%u frames from %ux%u, %ux total (%s, %s)\n",
                         frame->width, frame->height, inputs.render_width, inputs.render_height,
-                        generated + 1, vk::to_string(format).c_str());
+                        generated + 1, vk::to_string(format).c_str(),
+                        dlss_uir ? "UI recomposition" : "standard");
             std::fflush(stdout);
         }
     }
@@ -866,6 +1121,7 @@ bool Presenter::IsVideoOutSurface(const AmdGpu::ColorBuffer& color_buffer) const
 
 void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     const vk::Device device = instance.GetDevice();
+    DestroyFrameHudless(frame);
     for (auto& out : frame->fg_outputs) {
         if (out.view) {
             device.destroyImageView(out.view);
@@ -1473,6 +1729,10 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         ++frame_dump_index;
     }
 
+    // Frame Generation HUDless: same FSR 1/RCAS + presentation post pass on the clean scene
+    // snapshot (no UI, movie = 0), in the same SDR/HDR10 colour domain as frame->image.
+    PrepareFrameGenHudless(frame, cmdbuf, image_size, view_info.format, render_settings,
+                           encode_hdr);
     RecordFrameGen(frame, cmdbuf);
 
     // Flush frame creation commands.
@@ -1606,6 +1866,7 @@ Frame* Presenter::PrepareBlankFrame(bool present_thread) {
     // Request a free presentation frame.
     Frame* frame = GetRenderFrame();
     frame->movie = false;
+    frame->hudless_valid = false;
     Gow3Settings::Get().movie_fsr1_applied = false;
     frame->fg_count = 0;
     frame_gen_reset = true;

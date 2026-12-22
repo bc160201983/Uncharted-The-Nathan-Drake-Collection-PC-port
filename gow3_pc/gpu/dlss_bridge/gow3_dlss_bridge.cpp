@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -48,6 +49,7 @@ struct State {
     bool fg_dll{};
     bool fg_device_ready{};
     bool fg_available{};
+    bool fg_ui_recomposition{};
     int fg_max_frames{1};
     uint32_t fg_created_frames{1};
     Gow3DlssFeature feature_desc{};
@@ -269,6 +271,7 @@ void ReleaseFeature() {
 
 void ReleaseFrameGen() {
     state.fg_created_frames = 1;
+    state.fg_ui_recomposition = false;
     if (state.fg_feature) {
         NVSDK_NGX_VULKAN_ReleaseFeature(state.fg_feature);
         state.fg_feature = nullptr;
@@ -394,18 +397,36 @@ int32_t CreateFrameGen(VkCommandBuffer command, const Gow3DlssgFeature* desc) {
     NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_InternalHeight,
                               desc->render_height);
     NVSDK_NGX_Parameter_SetUI(state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_DynamicResolution, 0u);
-    NVSDK_NGX_Parameter_SetUI(
-        state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_ResourceAlwaysProvided_Flags,
-        NVSDK_NGX_DLSSG_ResourceFlags_Backbuffer | NVSDK_NGX_DLSSG_ResourceFlags_MVecs |
-            NVSDK_NGX_DLSSG_ResourceFlags_Depth |
-            NVSDK_NGX_DLSSG_ResourceFlags_OutputInterpolated);
-    NVSDK_NGX_Parameter_SetUI(
-        state.fg_parameters, NVSDK_NGX_DLSSG_Parameter_ResourceNeverProvided_Flags,
-        NVSDK_NGX_DLSSG_ResourceFlags_HUDLess | NVSDK_NGX_DLSSG_ResourceFlags_UI |
-            NVSDK_NGX_DLSSG_ResourceFlags_UIAlpha |
-            NVSDK_NGX_DLSSG_ResourceFlags_BidirectionalDistortionField |
-            NVSDK_NGX_DLSSG_ResourceFlags_OutputReal |
-            NVSDK_NGX_DLSSG_ResourceFlags_OutputDisableInterpolation);
+    // User Interface Recomposition (DLSS 4+ runtimes): created with the HUDless + UIAlpha
+    // resources provided on every evaluation (the presenter only enables UIR with both valid).
+    const bool ui_recomposition = desc->ui_recomposition != 0;
+    NVSDK_NGX_Parameter_SetUI(state.fg_parameters,
+                              NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled,
+                              ui_recomposition ? 1u : 0u);
+    uint32_t always_provided = NVSDK_NGX_DLSSG_ResourceFlags_Backbuffer |
+                               NVSDK_NGX_DLSSG_ResourceFlags_MVecs |
+                               NVSDK_NGX_DLSSG_ResourceFlags_Depth |
+                               NVSDK_NGX_DLSSG_ResourceFlags_OutputInterpolated;
+    uint32_t never_provided = NVSDK_NGX_DLSSG_ResourceFlags_BidirectionalDistortionField |
+                              NVSDK_NGX_DLSSG_ResourceFlags_OutputReal |
+                              NVSDK_NGX_DLSSG_ResourceFlags_OutputDisableInterpolation;
+    if (ui_recomposition) {
+        // HUDless and UIAlpha are passed on every evaluation; the four-channel UI layer is not
+        // used (UIAlpha alone is a valid choice: backbuffer = UI + (1 - alpha) * HUDless).
+        always_provided |= NVSDK_NGX_DLSSG_ResourceFlags_HUDLess |
+                           NVSDK_NGX_DLSSG_ResourceFlags_UIAlpha;
+        never_provided |= NVSDK_NGX_DLSSG_ResourceFlags_UI;
+    } else {
+        never_provided |= NVSDK_NGX_DLSSG_ResourceFlags_HUDLess |
+                          NVSDK_NGX_DLSSG_ResourceFlags_UI |
+                          NVSDK_NGX_DLSSG_ResourceFlags_UIAlpha;
+    }
+    NVSDK_NGX_Parameter_SetUI(state.fg_parameters,
+                              NVSDK_NGX_DLSSG_Parameter_ResourceAlwaysProvided_Flags,
+                              always_provided);
+    NVSDK_NGX_Parameter_SetUI(state.fg_parameters,
+                              NVSDK_NGX_DLSSG_Parameter_ResourceNeverProvided_Flags,
+                              never_provided);
     const auto result = NGX_VK_CREATE_DLSSG(command, 1, 1, &state.fg_feature, state.fg_parameters,
                                             &settings);
     if (!Check("DLSS Frame Generation feature creation", result) || !state.fg_feature) {
@@ -414,6 +435,7 @@ int32_t CreateFrameGen(VkCommandBuffer command, const Gow3DlssgFeature* desc) {
         return 0;
     }
     state.fg_created_frames = multi_frame_count;
+    state.fg_ui_recomposition = ui_recomposition;
     Log(0, "DLSS Frame Generation %ux%u from %ux%u, format %d, %ux total", desc->width,
         desc->height, desc->render_width, desc->render_height, static_cast<int>(desc->format),
         multi_frame_count + 1);
@@ -427,11 +449,36 @@ int32_t EvaluateFrameGen(VkCommandBuffer command, const Gow3DlssgEvaluate* evalu
     auto depth = Wrap(evaluate->depth, false);
     auto motion = Wrap(evaluate->motion, false);
     auto output = Wrap(evaluate->output, true);
+    // UIR resources: only passed when the feature was created with User Interface Recomposition.
+    // NGX expects both the HUDless backbuffer and one of UI/UIAlpha on every evaluation in UIR
+    // mode; evaluate without them (and report the failure) rather than silently mixing modes.
+    const bool has_hudless = evaluate->hudless.image && evaluate->hudless.view;
+    const bool has_ui = evaluate->ui.image && evaluate->ui.view;
+    const bool has_ui_alpha = evaluate->ui_alpha.image && evaluate->ui_alpha.view;
+    if (state.fg_ui_recomposition && (!has_hudless || (!has_ui && !has_ui_alpha))) {
+        Log(1, "DLSS Frame Generation: User Interface Recomposition needs HUDless and UI/UIAlpha");
+        return 0;
+    }
+    std::optional<NVSDK_NGX_Resource_VK> hudless;
+    std::optional<NVSDK_NGX_Resource_VK> ui;
+    std::optional<NVSDK_NGX_Resource_VK> ui_alpha;
+    if (state.fg_ui_recomposition) {
+        hudless = Wrap(evaluate->hudless, false);
+        if (has_ui) {
+            ui = Wrap(evaluate->ui, false);
+        }
+        if (has_ui_alpha) {
+            ui_alpha = Wrap(evaluate->ui_alpha, false);
+        }
+    }
     NVSDK_NGX_VK_DLSSG_Eval_Params parameters{};
     parameters.pBackbuffer = &backbuffer;
     parameters.pDepth = &depth;
     parameters.pMVecs = &motion;
     parameters.pOutputInterpFrame = &output;
+    parameters.pHudless = hudless ? &*hudless : nullptr;
+    parameters.pUI = ui ? &*ui : nullptr;
+    parameters.pUIAlpha = ui_alpha ? &*ui_alpha : nullptr;
     NVSDK_NGX_DLSSG_Opt_Eval_Params options{};
     const uint32_t created_frames = std::max(state.fg_created_frames, 1u);
     options.multiFrameCount = std::clamp(evaluate->frame_count ? evaluate->frame_count : 1u, 1u,

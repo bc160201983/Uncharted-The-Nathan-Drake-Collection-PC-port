@@ -75,6 +75,10 @@ public:
         u32 render_width, render_height;
         vk::Format format;
         u32 multi_frame_count; // generated frames per rendered frame: N+1 x (1=2x, 5=6x, ...)
+        /// DLSS-G User Interface Recomposition: generated frames are recomposed from the
+        /// `hudless` scene colour plus `ui_alpha` coverage; the final `color` stays the real
+        /// backbuffer. Included in operator== so switching UIR on/off recreates the feature.
+        bool ui_recomposition = false;
         bool operator==(const FrameGenDesc&) const = default;
     };
     struct FrameGenCamera {
@@ -91,6 +95,9 @@ public:
     };
     struct FrameGenFrame {
         Resource color, depth, motion, output;
+        /// Optional UIR inputs (zero `image` = absent): HUDless scene colour in the backbuffer
+        /// format and the single-channel UI coverage-alpha layer, both at output size.
+        Resource hudless, ui, ui_alpha;
         FrameGenCamera camera;
         bool reset = false;
         u32 frame_count = 1;

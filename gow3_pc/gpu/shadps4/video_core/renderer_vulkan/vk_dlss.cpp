@@ -107,6 +107,7 @@ struct Dlss::Impl {
     std::vector<std::string> instance_extensions, device_extensions;
     std::optional<FeatureDesc> feature;
     std::optional<FrameGenDesc> frame_gen;
+    std::optional<FrameGenDesc> frame_gen_requested;
     std::string problem;
     FileVersion version;
     bool dlss45{};
@@ -308,7 +309,9 @@ int Dlss::FrameGenMaxFrames() const {
 }
 
 bool Dlss::HasFrameGen(const FrameGenDesc& desc) const {
-    return impl->frame_gen && *impl->frame_gen == desc;
+    // Compare against what was requested: when the runtime refused UIR, the stored feature is the
+    // non-UIR fallback and must not be recreated for every UIR frame.
+    return impl->frame_gen && impl->frame_gen_requested && *impl->frame_gen_requested == desc;
 }
 
 bool Dlss::CreateFrameGen(vk::CommandBuffer command, const FrameGenDesc& desc) {
@@ -316,12 +319,36 @@ bool Dlss::CreateFrameGen(vk::CommandBuffer command, const FrameGenDesc& desc) {
         return false;
     }
     impl->frame_gen.reset();
-    const Gow3DlssgFeature feature{desc.width, desc.height, desc.render_width, desc.render_height,
-                                   static_cast<VkFormat>(desc.format), desc.multi_frame_count};
-    if (!impl->api->CreateFrameGen(command, &feature)) {
+    impl->frame_gen_requested.reset();
+    const auto create = [&](const FrameGenDesc& requested) {
+        const Gow3DlssgFeature feature{requested.width, requested.height,
+                                       requested.render_width, requested.render_height,
+                                       static_cast<VkFormat>(requested.format),
+                                       requested.multi_frame_count, requested.ui_recomposition ? 1 : 0};
+        if (!impl->api->CreateFrameGen(command, &feature)) {
+            return false;
+        }
+        impl->frame_gen = requested;
+        return true;
+    };
+    if (desc.ui_recomposition) {
+        if (!create(desc)) {
+            // Older nvngx_dlssg/driver runtimes may reject the UIR creation parameter. Keep
+            // generating frames with the previous non-UIR evaluation rather than disabling FG or
+            // pausing it for UI.
+            FrameGenDesc fallback = desc;
+            fallback.ui_recomposition = false;
+            if (!create(fallback)) {
+                return false;
+            }
+            std::printf("DLSS Frame Generation: User Interface Recomposition not accepted by the "
+                        "runtime; using the standard (non-UIR) evaluation\n");
+            std::fflush(stdout);
+        }
+    } else if (!create(desc)) {
         return false;
     }
-    impl->frame_gen = desc;
+    impl->frame_gen_requested = desc;
     return true;
 }
 
@@ -343,6 +370,20 @@ bool Dlss::EvaluateFrameGen(vk::CommandBuffer command, const FrameGenFrame& fram
     evaluate.depth = image(frame.depth);
     evaluate.motion = image(frame.motion);
     evaluate.output = image(frame.output);
+    // UIR inputs only when the created feature actually uses User Interface Recomposition (the
+    // wrapper may have fallen back to a standard feature on a runtime that rejected the UIR
+    // creation parameter).
+    if (impl->frame_gen->ui_recomposition) {
+        if (frame.hudless.image) {
+            evaluate.hudless = image(frame.hudless);
+        }
+        if (frame.ui.image) {
+            evaluate.ui = image(frame.ui);
+        }
+        if (frame.ui_alpha.image) {
+            evaluate.ui_alpha = image(frame.ui_alpha);
+        }
+    }
     for (int r = 0; r < 4; ++r) {
         for (int c = 0; c < 4; ++c) {
             evaluate.camera_view_to_clip[r][c] = frame.camera.view_to_clip[r][c];
@@ -381,6 +422,7 @@ bool Dlss::EvaluateFrameGen(vk::CommandBuffer command, const FrameGenFrame& fram
 
 void Dlss::ReleaseFrameGen() {
     impl->frame_gen.reset();
+    impl->frame_gen_requested.reset();
     if (impl->api) {
         impl->api->ReleaseFrameGen();
     }
@@ -391,6 +433,7 @@ void Dlss::Shutdown() {
     impl->frame_gen_available = false;
     impl->feature.reset();
     impl->frame_gen.reset();
+    impl->frame_gen_requested.reset();
     if (impl->api && impl->initialized) {
         impl->api->Shutdown();
         impl->initialized = false;

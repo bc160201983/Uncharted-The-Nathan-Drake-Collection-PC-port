@@ -33,6 +33,9 @@
 #include <time.h>
 #include <SDL3/SDL.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #define ERR_INVALID_ARG ((int32_t)0x80920001)
 #define ERR_INVALID_HANDLE ((int32_t)0x80920003)
@@ -96,7 +99,11 @@ static uint16_t touch_axis(float v, int max) {
  * and do F7/F8 become one-key Quick Menu / Dev Menu shortcuts. */
 static int debug_menu_enabled(void) {
     static int enabled=-1;
-    if (enabled<0) { const char *e=getenv("UNCHARTED_DEBUG_MENU"); enabled=e && e[0]=='1'; }
+    if (enabled<0) {
+        const char *e=getenv("UNCHARTED_DEBUG_MENU"); enabled=e && e[0]=='1';
+        printf("Runtime: debug menu shortcuts %s\n", enabled ? "enabled (F7/F8 or L3 + touchpad)" : "off");
+        fflush(stdout);
+    }
     return enabled;
 }
 
@@ -814,8 +821,23 @@ static void sample_host(PadData *d) {
         if (debug_menu_enabled()) {
             /* #399: keyboards/pads without a touch surface get direct shortcuts. F7 and F8
              * synthesize L3 plus the matching upper touchpad click for the whole press. */
-            if (k[SDL_SCANCODE_F7]) { d->buttons|=BTN_L3|CLICK_LEFT; keyboard_used=1; }
-            if (k[SDL_SCANCODE_F8]) { d->buttons|=BTN_L3|CLICK_RIGHT; keyboard_used=1; }
+            bool f7=k[SDL_SCANCODE_F7], f8=k[SDL_SCANCODE_F8];
+#ifdef _WIN32
+            /* SDL's keyboard state can miss a shortcut while the window briefly lacks SDL
+             * keyboard focus (see the "Input: ... no keyboard focus" diagnostic); the async
+             * key state still sees the physical F7/F8 press. */
+            if (!f7) f7=(GetAsyncKeyState(VK_F7)&0x8000)!=0;
+            if (!f8) f8=(GetAsyncKeyState(VK_F8)&0x8000)!=0;
+#endif
+            static int reported_f7, reported_f8;
+            if (f7) {
+                if (!reported_f7) { reported_f7=1; printf("Runtime: debug menu shortcut F7 (Quick Menu)\n"); fflush(stdout); }
+                d->buttons|=BTN_L3|CLICK_LEFT; keyboard_used=1;
+            }
+            if (f8) {
+                if (!reported_f8) { reported_f8=1; printf("Runtime: debug menu shortcut F8 (Dev Menu)\n"); fflush(stdout); }
+                d->buttons|=BTN_L3|CLICK_RIGHT; keyboard_used=1;
+            }
         }
     }
     if (sample_mouse(d)) keyboard_used=1;

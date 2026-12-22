@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdio>
 #include "gpu/shadps4/video_core/renderer_vulkan/ui_composition.h"
+#include "gpu/shadps4/video_core/renderer_vulkan/fg_hudless_policy.h"
 
 int main() {
     using namespace Vulkan::UiComposition;
@@ -14,24 +15,13 @@ int main() {
     assert(Choose(true, true, true, false) == Background::Copy);
     assert(Choose(true, false, true, true) == Background::None);
     assert(Choose(false, true, true, true) == Background::None);
-    // A post-upscale UI draw not described by the captured scene depth/motion must suppress
-    // Frame Generation for that frame; gameplay captures stay allowed.
+    // Frame Generation is only suppressed for prerecorded movie frames (no scene depth/motion).
+    // Post-upscale UI never pauses FG: HUD, subtitles, prompts, 2D menus and 3D UI geometry are
+    // handled by the HUDless snapshot + UI coverage layer instead (fg_hudless_policy.h).
+    using namespace Vulkan::FgHudless;
     assert(FrameGenerationAllowed(true, false));
-    assert(!FrameGenerationAllowed(true, true));
-    assert(!FrameGenerationAllowed(false, false));
-    // UI classification drives the per-frame FG suppression:
-    // - in-game HUD over the frame (2D, or a depth-tested hit/blood screen effect) stays allowed;
-    // - post-copy menu UI blocks FG whether it is 2D or depth-tested 3D;
-    // - 3D UI geometry over the frame blocks FG unless it is a screen-space effect;
-    // - non-UI and pre-tonemap draws never block.
-    assert(!UiBlocksFrameGeneration(false, true, false, true, false));
-    assert(!UiBlocksFrameGeneration(false, false, true, true, false));
-    assert(!UiBlocksFrameGeneration(true, true, false, false, false)); // 2D HUD over the frame
-    assert(!UiBlocksFrameGeneration(true, true, false, true, true));   // hit/blood screen effect
-    assert(!UiBlocksFrameGeneration(true, false, false, false, false)); // scene/other draw
-    assert(UiBlocksFrameGeneration(true, true, false, true, false));   // 3D UI geometry over frame
-    assert(UiBlocksFrameGeneration(true, false, true, false, false));  // 2D menu after the copy
-    assert(UiBlocksFrameGeneration(true, false, true, true, true));    // 3D menu model after copy
+    assert(!FrameGenerationAllowed(true, true));  // movie
+    assert(!FrameGenerationAllowed(false, false)); // no captured inputs
     assert(NativeViewport(1920, -1080));
     assert(!NativeViewport(960, -540));
     assert(MovieShader(0x34e8a281) && MovieShader(0x24042a9b));

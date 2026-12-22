@@ -70,10 +70,62 @@ public:
     /// Start of a frame in the command stream (display pass).
     bool OnFrameStart();
     bool RasterScaling() const;
-    /// Post-upscale UI (3D menu models, or menu draws after the frame copy) is drawn over the
-    /// upscaled scene; its depth and motion are not in the frame-generation inputs. Suppress FG
-    /// for that frame.
-    void BlockFrameGenerationForUi();
+    /// gow3 Frame Generation UI coverage-alpha layer: sets whether the draw being set up redirects
+    /// to the post-upscale UI layer (HUD over the upscaled scene, or menu/3D UI drawn into the
+    /// host display after the frame copy). RedirectColor updates it; the rasterizer replays such
+    /// draws into the R8Unorm coverage target (ONE / ONE_MINUS_SRC_ALPHA alpha accumulation).
+    /// Colour domain of the post-upscale UI target a redirected draw is rendered into.
+    enum class UiReplayDomain : u8 {
+        None = 0,
+        SdrStored8 = 1, ///< ui_image / SDR host display: 8-bit stored sRGB values
+        HdrLinear = 2,  ///< ui_hdr_image or the HDR10 sRGB-view display temp: linear RGBA16F
+    };
+    void SetDrawRedirectsToUi(bool value) noexcept {
+        draw_redirects_ui = value;
+        if (!value) {
+            draw_ui_domain = UiReplayDomain::None;
+            draw_ui_view_format = vk::Format{};
+        }
+    }
+    [[nodiscard]] bool DrawRedirectsToUi() const noexcept {
+        return draw_redirects_ui;
+    }
+    [[nodiscard]] UiReplayDomain DrawUiReplayDomain() const noexcept {
+        return draw_ui_domain;
+    }
+    [[nodiscard]] vk::Format DrawUiViewFormat() const noexcept {
+        return draw_ui_view_format;
+    }
+    /// RenderState memo hits skip RedirectColor: restore its per-draw classification.
+    void RestoreDrawRedirect(bool ui, UiReplayDomain domain, vk::Format view_format) noexcept {
+        draw_redirects_ui = ui;
+        draw_ui_domain = domain;
+        draw_ui_view_format = view_format;
+    }
+    /// gow3 Frame Generation: a post-upscale 3D UI geometry draw is replayed into the HUDless
+    /// scene colour so it is interpolated as scene content, not recomposed as a UI overlay.
+    /// Returns the view to render it into (same format as the main target's view); empty when no
+    /// replay target is available for `domain`/`view_format` (the draw then stays UI overlay).
+    /// Marks the frame as having replayed 3D UI geometry (extended FG depth/motion at finalize).
+    [[nodiscard]] vk::ImageView UiSceneReplayView(UiReplayDomain domain, vk::Format view_format);
+    /// Presenter, after all UI draws of the frame and before consuming the HUDless snapshot:
+    /// encodes the HDR10 linear replay (clean scene + replayed 3D UI) into the stored-domain
+    /// snapshot; if 3D UI geometry was replayed, blits the output-size UI depth (scene depth +
+    /// 3D UI depth) into a render-size FG depth image and recomputes FG motion from that depth
+    /// (camera reprojection, including the 3D UI depth). Updates the captured depth/motion
+    /// handles in place. Returns false when there is no current HUDless capture.
+    bool FinalizeFrameGen(vk::CommandBuffer cmd);
+    struct UiCoverage {
+        vk::ImageView view{};
+        vk::Format format{};
+        u32 width = 0, height = 0;
+        [[nodiscard]] bool Valid() const noexcept {
+            return view && width && height;
+        }
+    };
+    /// The output-size UI coverage-alpha target (DLSS-G User Interface Recomposition), or an
+    /// empty target when it is not allocated (FG off, FSR 3 provider or UIR disabled).
+    [[nodiscard]] UiCoverage UiCoverageTarget() const noexcept;
     /// gow3: LOD bias for scene materials, log2(render / output) while a reduced scene is
     /// upscaled (0 at native size, for TAA and without an upscaler).
     [[nodiscard]] float SceneMipBias() const;
@@ -184,6 +236,26 @@ public:
         bool reset = true;
         bool valid = false;
         u64 serial = 0;
+        /// gow3 Frame Generation HUDless snapshot: the clean scene colour after the upscale and
+        /// before any post-upscale UI draw, in the presented colour domain.
+        vk::Image hudless_image{};
+        vk::Format hudless_format{};
+        u32 hudless_width = 0, hudless_height = 0;
+        bool hudless_valid = false;
+        bool hudless_stored_float = false; ///< HDR10 chain: RGBA16F stored sRGB values
+        u64 hudless_serial = 0;
+        /// UI coverage-alpha layer (R8Unorm, output size) written by the redirected UI draws that
+        /// follow the HUDless snapshot. Filled by the rasterizer replay; valid for one serial.
+        vk::Image ui_alpha_image{};
+        vk::ImageView ui_alpha_view{};
+        vk::Format ui_alpha_format{};
+        u32 ui_alpha_width = 0, ui_alpha_height = 0;
+        bool ui_alpha_valid = false;
+        u64 ui_alpha_serial = 0;
+        /// Captured on the composite-frames chain: the HUDless snapshot is mandatory for that
+        /// frame (skip generated frames if it failed). Native non-composite captures leave it
+        /// false and keep the legacy full-frame evaluation.
+        bool composite = false;
     };
     [[nodiscard]] bool GetFrameGenInputs(FrameGenInputs& out) const;
 
@@ -226,6 +298,9 @@ private:
     void RunScaled();
     void RunUiOnly(VideoCore::ImageId color, VideoCore::ImageId depth);
     void EnsureUiResources(u32 width, u32 height, vk::Format color, vk::Format depth);
+    /// gow3 Frame Generation: allocate/release the UI coverage-alpha target as the provider/UIR
+    /// setting requires (called once per upscaled frame, before any UI draw of that frame).
+    void EnsureUiCoverage();
     void PrepareUiDepth(VideoCore::ImageId depth);
     /// Render size below the scaled-preset output size (the resolution patch is on).
     [[nodiscard]] bool Scaled() const;
@@ -316,6 +391,11 @@ private:
     bool depth_blit = false;
     bool scaled_session = false;
     u32 ui_width = 0, ui_height = 0;
+    /// The output-size UI depth (`ui_depth_image`) currently holds the scene depth copied at the
+    /// upscale plus whatever post-upscale 3D UI geometry drew into it. False after a different
+    /// render-size depth target was adopted (its contents replace the scene depth), in which case
+    /// the UI depth alone is not a full-scene FG depth.
+    bool ui_depth_from_scene = false;
     u32 render_width = 0, render_height = 0;
     vk::Format ui_format = vk::Format::eUndefined;
     vk::Format ui_depth_format = vk::Format::eUndefined;
@@ -345,7 +425,14 @@ private:
     /// go to ui_image after it.
     void UpscaleToUi(VideoCore::ImageId source);
     void CaptureFrameGen(u32 w, u32 h, vk::Image depth_image, vk::ImageView depth_view,
-                         vk::Format depth_format);
+                         vk::Format depth_format, bool composite);
+    /// gow3 Frame Generation: after the clean upscale has finished writing ui_image/ui_hdr_image
+    /// and before any post-upscale UI draw, copy (SDR stored values) or encode (HDR10 chain
+    /// RGBA16F stored values) the clean scene into the persistent HUDless snapshot and clear the
+    /// UI coverage-alpha layer. Records its metadata into the captured FrameGenInputs.
+    void CaptureFrameGenHudless(vk::CommandBuffer cmd);
+    /// Drop the HUDless/UI-alpha validity of the captured inputs (fallback stretch/RunUiOnly).
+    void InvalidateFrameGenHudless();
     /// Drop the captured FG inputs: their depth view belongs to the current SceneTargets
     /// proxy generation (or the old upscale context) and must not be presented after a resize.
     void InvalidateFrameGenInputs();
@@ -367,15 +454,68 @@ private:
     mutable std::mutex frame_gen_mutex;
     FrameGenInputs frame_gen_inputs;
     u64 frame_gen_serial = 0;
-    /// A post-upscale UI draw this frame (3D menu/treasure model or menu UI after the frame
-    /// copy): final colour no longer matches the captured scene depth/motion. Cleared at the
-    /// start of each frame and set by the rasterizer when it classifies such a UI draw.
-    bool frame_gen_blocked = false;
+    /// gow3 Frame Generation HUDless snapshot (SDR: 8-bit stored copy of ui_image; HDR10 chain:
+    /// RGBA16F Encode of the clean linear ui_hdr_image).
+    VideoCore::UniqueImage fg_hudless_image;
+    vk::UniqueImageView fg_hudless_view;         ///< SDR: optional sampler view (own format)
+    vk::UniqueImageView fg_hudless_storage_view; ///< HDR stored: RGBA16F storage view
+    /// HDR10 chain: clean linear ui_hdr_image copy that receives the replayed 3D UI draws; encoded
+    /// into fg_hudless_image by FinalizeFrameGen after the frame's post-copy 3D UI draws.
+    VideoCore::UniqueImage fg_hudless_linear;
+    vk::UniqueImageView fg_hudless_linear_view;         ///< RGBA16F colour attachment / sampled
+    vk::UniqueImageView fg_hudless_linear_storage_view; ///< RGBA16F storage (encode source)
+    u32 fg_hudless_linear_width = 0, fg_hudless_linear_height = 0;
+    /// gow3 Frame Generation: render-size depth built from the output-size UI depth (scene depth
+    /// plus post-upscale 3D UI geometry depth) and used as the FG depth/motion input when 3D UI
+    /// geometry was replayed this frame.
+    VideoCore::UniqueImage fg_depth_image;
+    vk::UniqueImageView fg_depth_view;
+    vk::Format fg_depth_format{};
+    u32 fg_depth_width = 0, fg_depth_height = 0;
+    /// gow3 Frame Generation: output-size depth snapshots for the own-depth 3D UI pass merge.
+    /// `fg_scene_depth_image` is the scene depth copied at the upscale (before any UI depth test);
+    /// `fg_ui_bg_depth_image` is the initial content of an adopted separate UI depth target
+    /// (before the 3D UI draws write to it). FinalizeFrameGen merges ui_depth over the scene depth
+    /// where it differs from the background snapshot.
+    VideoCore::UniqueImage fg_scene_depth_image;
+    vk::UniqueImageView fg_scene_depth_view;
+    vk::Format fg_scene_depth_format{};
+    u32 fg_scene_depth_width = 0, fg_scene_depth_height = 0;
+    VideoCore::UniqueImage fg_ui_bg_depth_image;
+    vk::UniqueImageView fg_ui_bg_depth_view;
+    vk::Format fg_ui_bg_depth_format{};
+    u32 fg_ui_bg_depth_width = 0, fg_ui_bg_depth_height = 0;
+    bool fg_scene_depth_valid = false;
+    bool fg_ui_bg_valid = false;
+    /// Depth-only overscan of ui_depth_image (depth aspect) for sampling in the depth merge pass.
+    vk::UniqueImageView ui_depth_sample_view;
+    vk::UniqueDescriptorSetLayout fg_depth_merge_desc_layout;
+    vk::UniquePipelineLayout fg_depth_merge_pipeline_layout;
+    vk::UniquePipeline fg_depth_merge_pipeline;
+    vk::UniqueSampler fg_depth_merge_sampler;
+    vk::Format fg_depth_merge_format{};
+    void CreateDepthMergePipeline();
+    /// Copies ui_depth_image (output-size depth, General layout) into an output-size depth snapshot.
+    void RecordUiDepthCopy(vk::CommandBuffer cmd, VideoCore::UniqueImage& image,
+                           vk::UniqueImageView& view, vk::Format& format, u32& width, u32& height);
+    /// Snapshots the contents an adopted separate UI depth target starts with (fg_ui_bg_valid).
+    void CaptureUiDepthBackground();
+    bool ui_scene_replayed = false; ///< a 3D UI draw was replayed into the HUDless scene this frame
+    vk::Format fg_hudless_format{};
+    u32 fg_hudless_width = 0, fg_hudless_height = 0;
+    /// gow3 Frame Generation UI coverage-alpha layer (R8Unorm, output size) for DLSS-G UIR.
+    VideoCore::UniqueImage ui_alpha_image;
+    vk::UniqueImageView ui_alpha_view;
+    u32 ui_alpha_width = 0, ui_alpha_height = 0;
+    bool draw_redirects_ui = false; ///< the draw being set up goes to the post-upscale UI layer
+    UiReplayDomain draw_ui_domain = UiReplayDomain::None;
+    vk::Format draw_ui_view_format{};
     bool last_hdr_input = false; ///< the upscalers' input domain of the last frame (history)
     u32 hdr_logged = 0;          ///< LogHdrUpscale: upscalers (bits) already logged
     void LogHdrUpscale(bool hdr, const char* name = nullptr);
     VideoCore::UniqueImage ui_hdr_image;
     std::vector<MirrorView> ui_hdr_views;
+    std::vector<MirrorView> fg_hudless_views; ///< SDR replay views (main target's view format)
     vk::UniqueImageView ui_hdr_storage_view;
     vk::UniqueImageView ui_decode_view; ///< ui_image as RGBA8 UNORM storage
     u32 ui_hdr_width = 0, ui_hdr_height = 0;

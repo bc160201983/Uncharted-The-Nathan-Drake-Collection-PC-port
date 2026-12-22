@@ -176,6 +176,7 @@ struct GraphicsPipeline::HdrVariantSource {
     vk::PipelineCache pipeline_cache{};
     bool float_candidate = false;
     bool shadow_candidate = false;
+    bool coverage_candidate = false;
     // gow3: auxiliary TCS/TES/discard-FS modules compiled by the constructor are owned here when
     // a live HDR variant can rebuild this pipeline from them.
     vk::Device device{};
@@ -665,7 +666,12 @@ GraphicsPipeline::GraphicsPipeline(
     const bool shadow_candidate = hdr_allowed && hdr_settings_binding && fragment_info &&
                                   key.num_color_attachments == 1 && !needs_square_pass &&
                                   HdrShadowShader(fragment_info->pgm_hash);
-    if (float_candidate || shadow_candidate) {
+    // gow3 Frame Generation UIR: every single-target, single-sample, non-squaring pipeline keeps
+    // its construction state so a coverage-alpha variant (R8Unorm target, ONE/ONE_MINUS_SRC_ALPHA
+    // alpha blend) can be built on first use when its draws are redirected to the UI layer.
+    const bool coverage_candidate = key.num_color_attachments == 1 && !needs_square_pass &&
+                                    key.color_samples[0] <= 1 && key.depth_samples <= 1;
+    if (float_candidate || shadow_candidate || coverage_candidate) {
         auto source = std::make_unique<HdrVariantSource>();
         source->sdata = sdata;
         source->color_formats = color_formats;
@@ -674,6 +680,7 @@ GraphicsPipeline::GraphicsPipeline(
         source->pipeline_cache = pipeline_cache;
         source->float_candidate = float_candidate;
         source->shadow_candidate = shadow_candidate;
+        source->coverage_candidate = coverage_candidate;
         source->device = device;
         source->owned_modules = owned_aux_modules;
         aux_guard.transferred = true;
@@ -705,6 +712,17 @@ bool GraphicsPipeline::EnsureHdrFloatVariant() const {
     }
     float_pipeline = BuildHdrVariant(vk::Format::eR16G16B16A16Sfloat, vk::ShaderModule{});
     return bool(float_pipeline);
+}
+
+bool GraphicsPipeline::EnsureCoverageVariant() const {
+    if (coverage_pipeline) {
+        return true;
+    }
+    if (!hdr_variants || !hdr_variants->coverage_candidate) {
+        return false;
+    }
+    coverage_pipeline = BuildHdrVariant(vk::Format::eR8Unorm, vk::ShaderModule{}, true);
+    return bool(coverage_pipeline);
 }
 
 bool GraphicsPipeline::EnsureHdrShadowVariant() const {
@@ -741,7 +759,8 @@ bool GraphicsPipeline::EnsureHdrShadowVariant() const {
 }
 
 vk::UniquePipeline GraphicsPipeline::BuildHdrVariant(vk::Format color_format,
-                                                      vk::ShaderModule fragment_module) const {
+                                                      vk::ShaderModule fragment_module,
+                                                      bool coverage) const {
     if (!hdr_variants) {
         return {};
     }
@@ -875,9 +894,25 @@ vk::UniquePipeline GraphicsPipeline::BuildHdrVariant(vk::Format color_format,
     };
     std::array<vk::PipelineColorBlendAttachmentState, AmdGpu::NUM_COLOR_BUFFERS> attachments =
         source.attachments;
+    if (coverage) {
+        // UI coverage alpha: a_out = a_src + a_dst * (1 - a_src). The fragment shader's alpha is
+        // the source opacity; the R8Unorm target's R channel receives it (alpha blending reads
+        // SRC_ALPHA regardless of the destination channel). The guest's colour blend state is
+        // deliberately not reused (it may premultiply in RGB or leave alpha at the destination).
+        attachments[0] = vk::PipelineColorBlendAttachmentState{
+            .blendEnable = true,
+            .srcColorBlendFactor = vk::BlendFactor::eOne,
+            .dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+            .colorBlendOp = vk::BlendOp::eAdd,
+            .srcAlphaBlendFactor = vk::BlendFactor::eOne,
+            .dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+            .alphaBlendOp = vk::BlendOp::eAdd,
+            .colorWriteMask = vk::ColorComponentFlagBits::eR,
+        };
+    }
     const vk::PipelineColorBlendStateCreateInfo color_blending = {
-        .logicOpEnable =
-            instance.IsLogicOpSupported() && key.logic_op != AmdGpu::ColorControl::LogicOp::Copy,
+        .logicOpEnable = !coverage && instance.IsLogicOpSupported() &&
+                         key.logic_op != AmdGpu::ColorControl::LogicOp::Copy,
         .logicOp = LiverpoolToVK::LogicOp(key.logic_op),
         .attachmentCount = key.num_color_attachments,
         .pAttachments = attachments.data(),
@@ -915,8 +950,9 @@ vk::UniquePipeline GraphicsPipeline::BuildHdrVariant(vk::Format color_format,
     }
     if (pipe) {
         SetObjectName(device, *pipe,
-                      fragment_module ? "Graphics Pipeline {} HDR shadow"
-                                      : "Graphics Pipeline {} float target",
+                      coverage          ? "Graphics Pipeline {} coverage alpha"
+                      : fragment_module ? "Graphics Pipeline {} HDR shadow"
+                                        : "Graphics Pipeline {} float target",
                       GetDebugString());
     }
     return std::move(pipe);

@@ -232,6 +232,12 @@ private:
         bool operator==(const BeginSignature&) const = default;
     };
     BeginSignature MakeBeginSignature(const GraphicsPipeline* pipeline) const;
+    /// gow3 Frame Generation: render the current draw again into the HUDless scene-colour replay
+    /// target (`target_view`, same format as the main colour target) for a post-upscale 3D UI
+    /// geometry draw. Same pipeline, depth/stencil attachment, viewport/scissor, push constants and
+    /// blend state; only the colour target changes.
+    bool BeginUiSceneReplay(vk::ImageView target_view, const RenderState& state);
+    void EndUiSceneReplay(const RenderState& state);
     struct BeginMemo {
         bool valid = false;
         BeginSignature signature;
@@ -239,6 +245,9 @@ private:
         u32 scene_size = 0;
         std::array<float, 2> target_scale{};
         bool float_color0 = false;
+        bool ui_layer = false;
+        u8 ui_domain = 0;
+        vk::Format ui_view_format{};
     } begin_memo;
     /// gow3: the render state's color target 0 is an RGBA16F image of the HDR10 chain
     /// (TemporalUpscaler::RedirectedToFloat): the draw binds GraphicsPipeline::FloatTargetHandle.
@@ -257,6 +266,15 @@ private:
     void RecordHdrShadow(const GraphicsPipeline& pipeline, const RenderState& state,
                          bool is_indexed, u32 num_indices, u32 num_instances, u32 first_vertex,
                          u32 first_instance, const vk::DescriptorBufferInfo& settings);
+    /// gow3 Frame Generation UIR: the UI coverage-alpha pass of a draw redirected to the
+    /// post-upscale UI layer. BeginUiCoverage switches dynamic rendering to the output-size R8Unorm
+    /// coverage target through `pipeline`'s coverage variant (same shaders, depth/stencil and
+    /// raster state; ONE/ONE_MINUS_SRC_ALPHA blend of the fragment alpha) and returns the
+    /// pipeline handle to draw with; the caller records the draw, then calls EndUiCoverage to
+    /// restore the main render state and guest color write masks.
+    bool BeginUiCoverage(const GraphicsPipeline& pipeline, const RenderState& state,
+                         vk::Pipeline& handle);
+    void EndUiCoverage(const GraphicsPipeline& pipeline, const RenderState& state);
     void UpdatePrimitiveState(bool is_indexed) const;
     void UpdateRasterizationState() const;
     void UpdateColorBlendingState(const GraphicsPipeline* pipeline) const;

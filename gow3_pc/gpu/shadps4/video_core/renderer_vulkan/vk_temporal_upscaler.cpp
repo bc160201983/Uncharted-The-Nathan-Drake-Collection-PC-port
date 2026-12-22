@@ -4,6 +4,7 @@
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/renderer_vulkan/ui_composition.h"
+#include "video_core/renderer_vulkan/fg_hudless_policy.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,8 @@
 #include "video_core/host_shaders/hdr_decode_float_comp.h"
 #include "video_core/host_shaders/hdr_encode_comp.h"
 #include "video_core/host_shaders/hdr_from_linear_comp.h"
+#include "video_core/host_shaders/fg_depth_merge_frag.h"
+#include "video_core/host_shaders/fs_tri_vert.h"
 #include "video_core/host_shaders/upscale_merge_comp.h"
 #include "video_core/host_shaders/upscale_reactive_comp.h"
 #include "video_core/host_shaders/taa_comp.h"
@@ -40,6 +43,16 @@
 namespace Vulkan {
 
 namespace {
+
+/// gow3 Frame Generation: DLSS-G User Interface Recomposition (HUDless + UI coverage alpha) is on
+/// by default; GOW3_DLSS_FG_UIR=0 selects the previous non-UIR evaluation for A/B.
+bool DlssUirRequested() {
+    static const bool on = [] {
+        const char* env = std::getenv("GOW3_DLSS_FG_UIR");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
 
 FfxVkPortableImage Describe(vk::Image image, vk::Format format, u32 width, u32 height,
                             vk::ImageUsageFlags usage, vk::ImageAspectFlags aspect,
@@ -419,8 +432,13 @@ bool TemporalUpscaler::OnFrameStart() {
     }
     const auto& settings = Gow3Settings::Get();
     if (hdr_live_native) {
-        const bool want = settings.hdr.load() && settings.hdr_supported.load() &&
-                          settings.hdr_pipelines.load();
+        // Native SDR DLAA normally runs the in-place native upscaler (Run), which has no clean
+        // HUDless/UI-redirect split. Frame Generation needs the composite path even in SDR so
+        // DLSS-G UIR and FSR 3.1.6 hudlessColor get a clean scene and UI coverage; use the same
+        // live native composite session the HDR toggle uses, at the game's own size.
+        const bool hdr_want = settings.hdr.load() && settings.hdr_supported.load() &&
+                              settings.hdr_pipelines.load();
+        const bool want = hdr_want || Gow3Settings::FrameGenActive();
         if (want != composite_frames) {
             composite_frames = want;
             live_composite = want;
@@ -615,10 +633,6 @@ bool TemporalUpscaler::OnFrameStart() {
     ui_phase = false;
     ui_read_barrier = false;
     done_this_frame = false;
-    {
-        std::scoped_lock lock{frame_gen_mutex};
-        frame_gen_blocked = false;
-    }
     ldr_target = {};
     scene_color = {};
     snapshot_taken = false;
@@ -1368,7 +1382,7 @@ void TemporalUpscaler::Run() {
         camera_motion.RecordMotion(cmdbuf, input_depth_view, *motion_view, w, h);
     }
     if (Gow3Settings::FrameGenActive()) {
-        CaptureFrameGen(w, h, input_depth, input_depth_view, depth_format);
+        CaptureFrameGen(w, h, input_depth, input_depth_view, depth_format, false);
     }
     own_barrier(vk::Image(motion_image), vk::ImageLayout::eGeneral,
                 vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
@@ -1657,6 +1671,10 @@ void TemporalUpscaler::OnDraw(u64 vs_hash, VideoCore::ImageId color,
                               texture_cache.GetImage(depth).info.pixel_format);
             PrepareUiDepth(depth);
             ui_depth = depth;
+            ui_depth_from_scene = depth_blit && depth == camera_motion.Depth();
+            if (!ui_depth_from_scene) {
+                CaptureUiDepthBackground();
+            }
         }
         return;
     }
@@ -1720,6 +1738,9 @@ void TemporalUpscaler::EnsureUiResources(u32 w, u32 h, vk::Format color, vk::For
     }
     if (new_depth) {
         ui_depth_view.reset();
+        ui_depth_sample_view.reset();
+        fg_scene_depth_valid = false;
+        fg_ui_bg_valid = false;
         ui_depth_image = VideoCore::UniqueImage(device, allocator);
         ui_depth_image.Create(vk::ImageCreateInfo{
             .imageType = vk::ImageType::e2D,
@@ -1728,7 +1749,7 @@ void TemporalUpscaler::EnsureUiResources(u32 w, u32 h, vk::Format color, vk::For
             .mipLevels = 1, .arrayLayers = 1, .samples = vk::SampleCountFlagBits::e1,
             .tiling = vk::ImageTiling::eOptimal,
             .usage = vk::ImageUsageFlagBits::eDepthStencilAttachment |
-                     vk::ImageUsageFlagBits::eTransferDst,
+                     vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
             .initialLayout = vk::ImageLayout::eUndefined,
         });
         const auto aspect = vk::ImageAspectFlagBits::eDepth |
@@ -1737,6 +1758,10 @@ void TemporalUpscaler::EnsureUiResources(u32 w, u32 h, vk::Format color, vk::For
         ui_depth_view = Check(device.createImageViewUnique({
             .image = vk::Image(ui_depth_image), .viewType = vk::ImageViewType::e2D,
             .format = depth, .subresourceRange = {aspect, 0, 1, 0, 1},
+        }));
+        ui_depth_sample_view = Check(device.createImageViewUnique({
+            .image = vk::Image(ui_depth_image), .viewType = vk::ImageViewType::e2D,
+            .format = depth, .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
         }));
         ui_depth_format = depth;
     }
@@ -1889,6 +1914,7 @@ void TemporalUpscaler::RunUiOnly(VideoCore::ImageId color_id, VideoCore::ImageId
     done_this_frame = ui_phase = true;
     ui_color = color_id;
     ui_depth = depth_id;
+    InvalidateFrameGenHudless();
     if (hdr_chain) {
         DecodeToHdrUi(cmd);
     }
@@ -1951,7 +1977,9 @@ void TemporalUpscaler::RunScaled() {
         return;
     }
     EnsureUiResources(ow, oh, LdrFormat(color.info.pixel_format), depth.info.pixel_format);
+    EnsureUiCoverage();
     PrepareUiDepth(camera_motion.Depth());
+    ui_depth_from_scene = depth_blit;
     const auto depth_format = depth.info.pixel_format;
     // Views kept across frames: FSR 4 registers images by view in a registry of eight.
     vk::Image depth_image = depth.GetImage(), color_image = color.GetImage();
@@ -2013,7 +2041,7 @@ void TemporalUpscaler::RunScaled() {
         camera_motion.RecordMotion(cmdbuf, depth_view, *motion_view, w, h);
     }
     if (Gow3Settings::FrameGenActive()) {
-        CaptureFrameGen(w, h, depth_image, depth_view, depth_format);
+        CaptureFrameGen(w, h, depth_image, depth_view, depth_format, true);
     }
     barrier(vk::Image(motion_image), vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eGeneral,
             vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
@@ -2200,6 +2228,11 @@ void TemporalUpscaler::RunScaled() {
             if (hdr_chain) {
                 DecodeToHdrUi(cmdbuf, hdr_output ? *output_view : vk::ImageView{}, tw, th);
             }
+            // The clean scene is now complete in ui_hdr_image (HDR10 chain) or ui_image (SDR):
+            // snapshot it before the first HUD draw can touch either.
+            if (Gow3Settings::FrameGenActive()) {
+                CaptureFrameGenHudless(cmdbuf);
+            }
         }
         return;
     }
@@ -2330,6 +2363,9 @@ void TemporalUpscaler::RunScaled() {
         ui_depth = camera_motion.Depth();
         if (hdr_chain) {
             DecodeToHdrUi(cmdbuf, hdr_output ? *output_view : vk::ImageView{});
+        }
+        if (Gow3Settings::FrameGenActive()) {
+            CaptureFrameGenHudless(cmdbuf);
         }
     }
 }
@@ -2772,6 +2808,9 @@ vk::ImageView TemporalUpscaler::Mirror(vk::Image image, std::vector<MirrorView>&
 bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
                                      const VideoCore::ImageViewInfo& view_info, Target& target) {
     redirected_float = false;
+    draw_redirects_ui = false;
+    draw_ui_domain = UiReplayDomain::None;
+    draw_ui_view_format = {};
     if (ui_phase && color == ui_color) {
         if (hdr_chain && ui_hdr_image) {
             if (HdrTraceEnabled()) {
@@ -2781,6 +2820,9 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
                              vk::Format::eR16G16B16A16Sfloat, {}),
                       vk::ImageLayout::eGeneral, ui_width, ui_height, true};
             redirected_float = true;
+            draw_redirects_ui = true;
+            draw_ui_domain = UiReplayDomain::HdrLinear;
+            draw_ui_view_format = vk::Format::eR16G16B16A16Sfloat;
             return true;
         }
         if (hdr_chain && HdrTraceEnabled()) {
@@ -2788,6 +2830,9 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
         }
         target = {Mirror(vk::Image(ui_image), ui_views, view_info.format, {}),
                   vk::ImageLayout::eGeneral, ui_width, ui_height, true};
+        draw_redirects_ui = true;
+        draw_ui_domain = UiReplayDomain::SdrStored8;
+        draw_ui_view_format = view_info.format;
         return true;
     }
     const auto& image = texture_cache.GetImage(color);
@@ -2833,6 +2878,9 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
         BeginSrgbDisplay(address);
         if (srgb_display_address == address) {
             redirected_float = true;
+            draw_redirects_ui = true;
+            draw_ui_domain = UiReplayDomain::HdrLinear;
+            draw_ui_view_format = vk::Format::eR16G16B16A16Sfloat;
             target = {*srgb_display_view, vk::ImageLayout::eGeneral, display.width,
                       display.height};
             return true;
@@ -2858,6 +2906,16 @@ bool TemporalUpscaler::RedirectColor(VideoCore::ImageId color,
         cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
     });
     redirected_float = float_display;
+    draw_redirects_ui = true;
+    if (!float_display) {
+        draw_ui_domain = UiReplayDomain::SdrStored8;
+        draw_ui_view_format = view_info.format;
+    } else {
+        // HDR10 stored-value display draws blend sRGB-encoded values in an RGBA16F image; the
+        // linear HUDless replay target is not in that domain, so these stay UI-layer draws.
+        draw_ui_domain = UiReplayDomain::None;
+        draw_ui_view_format = display.format;
+    }
     target = {Mirror(vk::Image(display.image), display.views,
                      redirected_float ? display.format : view_info.format, {}),
               vk::ImageLayout::eGeneral, ui_width, ui_height};
@@ -3027,6 +3085,9 @@ void TemporalUpscaler::UpscaleToUi(VideoCore::ImageId source) {
         } else if (hdr_chain) {
             DecodeToHdrUi(cmd);
         }
+        // No temporal upscale this frame (no camera inputs): there is no clean HUDless snapshot
+        // for a generated frame, so drop any captured one instead of pairing a stale image.
+        InvalidateFrameGenHudless();
     }
 }
 
@@ -3214,6 +3275,10 @@ bool TemporalUpscaler::RedirectDepth(VideoCore::ImageId depth, Target& target,
             EnsureUiResources(ui_width, ui_height, ui_format, image.info.pixel_format);
             PrepareUiDepth(depth);
             ui_depth = depth;
+            ui_depth_from_scene = depth_blit && depth == camera_motion.Depth();
+            if (!ui_depth_from_scene) {
+                CaptureUiDepthBackground();
+            }
             if (!ui_phase) {
                 ui_display_depth = true;
             }
@@ -3293,6 +3358,7 @@ void TemporalUpscaler::OnDisplayStorageWrite(VAddr address) {
     tonemap_pending = false;
     ui_read_barrier = false;
     ldr_target = {};
+    InvalidateFrameGenInputs();
     std::scoped_lock lock{display_mutex};
     if (const auto it = displays.find(address); it != displays.end()) {
         it->second.valid = false; // the presenter shows the guest buffer
@@ -3545,25 +3611,1054 @@ bool TemporalUpscaler::RecordXess(vk::CommandBuffer cmdbuf, const Xess::Resource
 bool TemporalUpscaler::GetFrameGenInputs(FrameGenInputs& out) const {
     std::scoped_lock lock{frame_gen_mutex};
     out = frame_gen_inputs;
-    return UiComposition::FrameGenerationAllowed(out.valid, frame_gen_blocked);
+    return out.valid;
 }
 
-void TemporalUpscaler::BlockFrameGenerationForUi() {
-    std::scoped_lock lock{frame_gen_mutex};
-    if (!frame_gen_blocked && Gow3Settings::ActiveFrameGenProvider() >= 0) {
-        static bool noted = false;
-        if (!noted) {
-            noted = true;
-            std::printf("Frame Generation: paused for post-upscale UI/menu draws "
-                        "(not in the captured scene depth and motion)\n");
-            std::fflush(stdout);
+TemporalUpscaler::UiCoverage TemporalUpscaler::UiCoverageTarget() const noexcept {
+    if (!ui_alpha_image || !ui_alpha_view || !ui_alpha_width || !ui_alpha_height) {
+        return {};
+    }
+    return {*ui_alpha_view, vk::Format::eR8Unorm, ui_alpha_width, ui_alpha_height};
+}
+
+void TemporalUpscaler::EnsureUiCoverage() {
+    // The UI coverage-alpha layer is only read by DLSS Frame Generation's User Interface
+    // Recomposition. FSR 3 extracts UI from final-vs-HUDless itself; SDR/DLSS without UIR or
+    // any other provider pays no VRAM or work for it.
+    const bool wanted = DlssUirRequested() &&
+                        Gow3Settings::ActiveFrameGenProvider() == Gow3Settings::FrameGenDlss &&
+                        ui_width && ui_height;
+    if (!wanted) {
+        if (ui_alpha_image) {
+            scheduler.DeferOperation([image = std::move(ui_alpha_image),
+                                      view = std::move(ui_alpha_view)]() mutable { view.reset(); });
+            ui_alpha_width = ui_alpha_height = 0;
+            std::scoped_lock lock{frame_gen_mutex};
+            frame_gen_inputs.ui_alpha_image = nullptr;
+            frame_gen_inputs.ui_alpha_view = nullptr;
+            frame_gen_inputs.ui_alpha_valid = false;
+            frame_gen_inputs.ui_alpha_serial = 0;
+        }
+        return;
+    }
+    if (ui_alpha_image && ui_alpha_width == ui_width && ui_alpha_height == ui_height) {
+        return;
+    }
+    const auto device = instance.GetDevice();
+    if (ui_alpha_image) {
+        scheduler.DeferOperation([image = std::move(ui_alpha_image),
+                                  view = std::move(ui_alpha_view)]() mutable { view.reset(); });
+    }
+    ui_alpha_image = VideoCore::UniqueImage(device, instance.GetAllocator());
+    ui_alpha_image.Create(vk::ImageCreateInfo{
+        .imageType = vk::ImageType::e2D,
+        .format = vk::Format::eR8Unorm,
+        .extent = {ui_width, ui_height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = vk::SampleCountFlagBits::e1,
+        .tiling = vk::ImageTiling::eOptimal,
+        .usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled |
+                 vk::ImageUsageFlagBits::eTransferDst,
+        .initialLayout = vk::ImageLayout::eUndefined,
+    });
+    ui_alpha_view = Check(device.createImageViewUnique({
+        .image = vk::Image(ui_alpha_image),
+        .viewType = vk::ImageViewType::e2D,
+        .format = vk::Format::eR8Unorm,
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    }));
+    ui_alpha_width = ui_width;
+    ui_alpha_height = ui_height;
+}
+
+void TemporalUpscaler::CaptureFrameGenHudless(vk::CommandBuffer cmd) {
+    const bool want = Gow3Settings::FrameGenActive() && ui_width && ui_height;
+    bool ok = false;
+    vk::Format snapshot_format = vk::Format::eUndefined;
+    bool stored_float = false;
+    ui_scene_replayed = false;
+    fg_scene_depth_valid = false;
+    fg_ui_bg_valid = false;
+    if (want && depth_blit && ui_depth_image && ui_depth_format != vk::Format::eUndefined) {
+        // Scene depth copied at the upscale, before any post-upscale 3D UI depth test: the
+        // background for the own-depth 3D UI pass merge at FinalizeFrameGen.
+        RecordUiDepthCopy(cmd, fg_scene_depth_image, fg_scene_depth_view, fg_scene_depth_format,
+                          fg_scene_depth_width, fg_scene_depth_height);
+        fg_scene_depth_valid = true;
+    }
+    if (want) {
+        const auto device = instance.GetDevice();
+        const auto allocator = instance.GetAllocator();
+        if (hdr_chain && ui_hdr_image) {
+            // HDR10 native composite chain: ui_hdr_image holds the clean scene in linear UI-white
+            // units. The host display buffer and the final presented frame hold the game's stored
+            // (sRGB-encoded) values of that image, so snapshot with the same Encode pass.
+            snapshot_format = vk::Format::eR16G16B16A16Sfloat;
+            stored_float = true;
+            if (!fg_hudless_image || fg_hudless_format != snapshot_format ||
+                fg_hudless_width != ui_width || fg_hudless_height != ui_height) {
+                if (fg_hudless_image) {
+                    scheduler.DeferOperation([image = std::move(fg_hudless_image),
+                                              view = std::move(fg_hudless_view),
+                                              storage = std::move(fg_hudless_storage_view)]() mutable {
+                        storage.reset();
+                        view.reset();
+                    });
+                }
+                fg_hudless_image = VideoCore::UniqueImage(device, allocator);
+                fg_hudless_image.Create(vk::ImageCreateInfo{
+                    .imageType = vk::ImageType::e2D,
+                    .format = snapshot_format,
+                    .extent = {ui_width, ui_height, 1},
+                    .mipLevels = 1,
+                    .arrayLayers = 1,
+                    .samples = vk::SampleCountFlagBits::e1,
+                    .tiling = vk::ImageTiling::eOptimal,
+                    .usage = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
+                             vk::ImageUsageFlagBits::eTransferSrc |
+                             vk::ImageUsageFlagBits::eTransferDst,
+                    .initialLayout = vk::ImageLayout::eUndefined,
+                });
+                fg_hudless_view.reset();
+                fg_hudless_storage_view = Check(device.createImageViewUnique({
+                    .image = vk::Image(fg_hudless_image),
+                    .viewType = vk::ImageViewType::e2D,
+                    .format = snapshot_format,
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                }));
+                fg_hudless_format = snapshot_format;
+                fg_hudless_width = ui_width;
+                fg_hudless_height = ui_height;
+            }
+            const std::array to_encode{
+                vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                    .dstAccessMask = vk::AccessFlagBits2::eShaderStorageRead,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .image = vk::Image(ui_hdr_image),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+                vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .srcAccessMask = vk::AccessFlagBits2::eNone,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                    .dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+                    .oldLayout = vk::ImageLayout::eUndefined,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .image = vk::Image(fg_hudless_image),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+            };
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(to_encode.size()),
+                                  .pImageMemoryBarriers = to_encode.data()});
+            RecordHdrTransfer(cmd, HdrTransfer::Encode, *ui_hdr_storage_view,
+                              *fg_hudless_storage_view, ui_width, ui_height);
+            const std::array encoded{
+                vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                    .srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .image = vk::Image(fg_hudless_image),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+                vk::ImageMemoryBarrier2{
+                    // The encode read ui_hdr_image as storage; the HUD draws that follow write it
+                    // as a color attachment.
+                    .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                    .srcAccessMask = vk::AccessFlagBits2::eShaderStorageRead,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput |
+                                    vk::PipelineStageFlagBits2::eAllCommands,
+                    .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead |
+                                     vk::AccessFlagBits2::eColorAttachmentWrite,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .image = vk::Image(ui_hdr_image),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+            };
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(encoded.size()),
+                                  .pImageMemoryBarriers = encoded.data()});
+            // Linear replay target for post-upscale 3D UI geometry: a copy of the clean linear
+            // ui_hdr_image before any HUD draw. 3D UI draws made into the linear UI image (or the
+            // HDR10 sRGB-view display temp) are replayed into it; FinalizeFrameGen encodes it into
+            // the stored-domain snapshot after the frame's UI draws.
+            if (!fg_hudless_linear || fg_hudless_linear_width != ui_width ||
+                fg_hudless_linear_height != ui_height) {
+                if (fg_hudless_linear) {
+                    scheduler.DeferOperation([image = std::move(fg_hudless_linear),
+                                              view = std::move(fg_hudless_linear_view),
+                                              storage = std::move(fg_hudless_linear_storage_view)]() mutable {
+                        storage.reset();
+                        view.reset();
+                    });
+                }
+                fg_hudless_linear = VideoCore::UniqueImage(device, allocator);
+                fg_hudless_linear.Create(vk::ImageCreateInfo{
+                    .imageType = vk::ImageType::e2D,
+                    .format = vk::Format::eR16G16B16A16Sfloat,
+                    .extent = {ui_width, ui_height, 1},
+                    .mipLevels = 1,
+                    .arrayLayers = 1,
+                    .samples = vk::SampleCountFlagBits::e1,
+                    .tiling = vk::ImageTiling::eOptimal,
+                    .usage = vk::ImageUsageFlagBits::eColorAttachment |
+                             vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled |
+                             vk::ImageUsageFlagBits::eTransferSrc |
+                             vk::ImageUsageFlagBits::eTransferDst,
+                    .initialLayout = vk::ImageLayout::eUndefined,
+                });
+                fg_hudless_linear_view = Check(device.createImageViewUnique({
+                    .image = vk::Image(fg_hudless_linear),
+                    .viewType = vk::ImageViewType::e2D,
+                    .format = vk::Format::eR16G16B16A16Sfloat,
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                }));
+                fg_hudless_linear_storage_view = Check(device.createImageViewUnique({
+                    .image = vk::Image(fg_hudless_linear),
+                    .viewType = vk::ImageViewType::e2D,
+                    .format = vk::Format::eR16G16B16A16Sfloat,
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                }));
+                fg_hudless_linear_width = ui_width;
+                fg_hudless_linear_height = ui_height;
+            }
+            const std::array linear_copy_before{
+                vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite |
+                                     vk::AccessFlagBits2::eShaderStorageRead |
+                                     vk::AccessFlagBits2::eColorAttachmentWrite,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .image = vk::Image(ui_hdr_image),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+                vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .srcAccessMask = vk::AccessFlagBits2::eNone,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                    .oldLayout = vk::ImageLayout::eUndefined,
+                    .newLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .image = vk::Image(fg_hudless_linear),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+            };
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(linear_copy_before.size()),
+                                  .pImageMemoryBarriers = linear_copy_before.data()});
+            const vk::ImageCopy linear_copy{
+                .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                .extent = {ui_width, ui_height, 1},
+            };
+            cmd.copyImage(vk::Image(ui_hdr_image), vk::ImageLayout::eGeneral,
+                          vk::Image(fg_hudless_linear), vk::ImageLayout::eTransferDstOptimal,
+                          linear_copy);
+            const std::array linear_copy_after{
+                vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .srcAccessMask = vk::AccessFlagBits2::eTransferRead,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                    .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead |
+                                     vk::AccessFlagBits2::eColorAttachmentWrite,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .image = vk::Image(ui_hdr_image),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+                vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput |
+                                    vk::PipelineStageFlagBits2::eAllCommands,
+                    .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead |
+                                     vk::AccessFlagBits2::eColorAttachmentWrite |
+                                     vk::AccessFlagBits2::eShaderStorageRead,
+                    .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .image = vk::Image(fg_hudless_linear),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+            };
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(linear_copy_after.size()),
+                                  .pImageMemoryBarriers = linear_copy_after.data()});
+            ok = true;
+        } else if (ui_image && ui_format != vk::Format::eUndefined) {
+            // SDR composite chain: ui_image holds the upscaled scene as stored 8-bit values; a
+            // real copy keeps the clean scene when the HUD draws into ui_image below.
+            snapshot_format = ui_format;
+            stored_float = false;
+            if (!fg_hudless_image || fg_hudless_format != snapshot_format ||
+                fg_hudless_width != ui_width || fg_hudless_height != ui_height) {
+                if (fg_hudless_image) {
+                    scheduler.DeferOperation([image = std::move(fg_hudless_image),
+                                              view = std::move(fg_hudless_view),
+                                              storage = std::move(fg_hudless_storage_view)]() mutable {
+                        storage.reset();
+                        view.reset();
+                    });
+                }
+                fg_hudless_image = VideoCore::UniqueImage(device, allocator);
+                fg_hudless_image.Create(vk::ImageCreateInfo{
+                    .flags = vk::ImageCreateFlagBits::eMutableFormat |
+                             vk::ImageCreateFlagBits::eExtendedUsage,
+                    .imageType = vk::ImageType::e2D,
+                    .format = snapshot_format,
+                    .extent = {ui_width, ui_height, 1},
+                    .mipLevels = 1,
+                    .arrayLayers = 1,
+                    .samples = vk::SampleCountFlagBits::e1,
+                    .tiling = vk::ImageTiling::eOptimal,
+                    .usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc |
+                             vk::ImageUsageFlagBits::eTransferDst |
+                             vk::ImageUsageFlagBits::eColorAttachment,
+                    .initialLayout = vk::ImageLayout::eUndefined,
+                });
+                fg_hudless_view.reset();
+                fg_hudless_storage_view.reset();
+                fg_hudless_views.clear();
+                fg_hudless_format = snapshot_format;
+                fg_hudless_width = ui_width;
+                fg_hudless_height = ui_height;
+            }
+            const std::array before{
+                vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .image = vk::Image(ui_image),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+                vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .srcAccessMask = vk::AccessFlagBits2::eNone,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                    .oldLayout = vk::ImageLayout::eUndefined,
+                    .newLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .image = vk::Image(fg_hudless_image),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+            };
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(before.size()),
+                                  .pImageMemoryBarriers = before.data()});
+            const vk::ImageCopy copy{
+                .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                .extent = {ui_width, ui_height, 1},
+            };
+            cmd.copyImage(vk::Image(ui_image), vk::ImageLayout::eGeneral,
+                          vk::Image(fg_hudless_image), vk::ImageLayout::eTransferDstOptimal, copy);
+            const std::array after{
+                vk::ImageMemoryBarrier2{
+                    // ui_image is free again for the redirected HUD/display draws.
+                    .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .srcAccessMask = vk::AccessFlagBits2::eTransferRead,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                    .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead |
+                                     vk::AccessFlagBits2::eColorAttachmentWrite,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .image = vk::Image(ui_image),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+                vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .dstAccessMask = vk::AccessFlagBits2::eShaderRead |
+                                     vk::AccessFlagBits2::eTransferRead,
+                    .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .image = vk::Image(fg_hudless_image),
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                },
+            };
+            cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(after.size()),
+                                  .pImageMemoryBarriers = after.data()});
+            ok = true;
         }
     }
-    frame_gen_blocked = true;
+
+    // Clear the UI coverage alpha target for this frame; the redirected UI draws that follow
+    // accumulate into it (premultiplied over). It is cleared here, not at frame start, so menus
+    // drawn after the frame copy stay in the same layer.
+    bool alpha_ok = false;
+    if (DlssUirRequested() && Gow3Settings::ActiveFrameGenProvider() == Gow3Settings::FrameGenDlss &&
+        ui_alpha_image && ui_alpha_width == ui_width && ui_alpha_height == ui_height) {
+        const vk::ImageMemoryBarrier2 to_clear{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eNone,
+            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .oldLayout = vk::ImageLayout::eUndefined,
+            .newLayout = vk::ImageLayout::eTransferDstOptimal,
+            .image = vk::Image(ui_alpha_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        };
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &to_clear});
+        cmd.clearColorImage(vk::Image(ui_alpha_image), vk::ImageLayout::eTransferDstOptimal,
+                            vk::ClearColorValue{std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}},
+                            vk::ImageSubresourceRange{vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
+        const vk::ImageMemoryBarrier2 cleared{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput |
+                            vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eColorAttachmentRead |
+                             vk::AccessFlagBits2::eColorAttachmentWrite |
+                             vk::AccessFlagBits2::eShaderRead,
+            .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(ui_alpha_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        };
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &cleared});
+        alpha_ok = true;
+    }
+
+    std::scoped_lock lock{frame_gen_mutex};
+    if (!frame_gen_inputs.valid) {
+        return; // CaptureFrameGen refused the depth/motion inputs of this frame
+    }
+    frame_gen_inputs.composite = true;
+    frame_gen_inputs.hudless_image = ok ? vk::Image(fg_hudless_image) : vk::Image{};
+    frame_gen_inputs.hudless_format = ok ? snapshot_format : vk::Format{};
+    frame_gen_inputs.hudless_width = ok ? ui_width : 0;
+    frame_gen_inputs.hudless_height = ok ? ui_height : 0;
+    frame_gen_inputs.hudless_stored_float = ok && stored_float;
+    frame_gen_inputs.hudless_valid = ok;
+    frame_gen_inputs.hudless_serial = ok ? frame_gen_inputs.serial : 0;
+    frame_gen_inputs.ui_alpha_image = alpha_ok ? vk::Image(ui_alpha_image) : vk::Image{};
+    frame_gen_inputs.ui_alpha_view = alpha_ok ? *ui_alpha_view : vk::ImageView{};
+    frame_gen_inputs.ui_alpha_format = alpha_ok ? vk::Format::eR8Unorm : vk::Format{};
+    frame_gen_inputs.ui_alpha_width = alpha_ok ? ui_alpha_width : 0;
+    frame_gen_inputs.ui_alpha_height = alpha_ok ? ui_alpha_height : 0;
+    frame_gen_inputs.ui_alpha_valid = alpha_ok;
+    frame_gen_inputs.ui_alpha_serial = alpha_ok ? frame_gen_inputs.serial : 0;
+}
+
+void TemporalUpscaler::InvalidateFrameGenHudless() {
+    std::scoped_lock lock{frame_gen_mutex};
+    frame_gen_inputs.hudless_image = nullptr;
+    frame_gen_inputs.hudless_valid = false;
+    frame_gen_inputs.hudless_serial = 0;
+    frame_gen_inputs.ui_alpha_image = nullptr;
+    frame_gen_inputs.ui_alpha_view = nullptr;
+    frame_gen_inputs.ui_alpha_valid = false;
+    frame_gen_inputs.ui_alpha_serial = 0;
+}
+
+void TemporalUpscaler::RecordUiDepthCopy(vk::CommandBuffer cmd, VideoCore::UniqueImage& image,
+                                         vk::UniqueImageView& view, vk::Format& format,
+                                         u32& width, u32& height) {
+    const auto device = instance.GetDevice();
+    if (!image || !view || format != ui_depth_format || width != ui_width || height != ui_height) {
+        if (image) {
+            scheduler.DeferOperation([old_image = std::move(image),
+                                      old_view = std::move(view)]() mutable { old_view.reset(); });
+        }
+        image = VideoCore::UniqueImage(device, instance.GetAllocator());
+        image.Create(vk::ImageCreateInfo{
+            .imageType = vk::ImageType::e2D,
+            .format = ui_depth_format,
+            .extent = {ui_width, ui_height, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc |
+                     vk::ImageUsageFlagBits::eSampled,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        });
+        view = Check(device.createImageViewUnique({
+            .image = vk::Image(image),
+            .viewType = vk::ImageViewType::e2D,
+            .format = ui_depth_format,
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        }));
+        format = ui_depth_format;
+        width = ui_width;
+        height = ui_height;
+    }
+    const std::array before{
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentWrite |
+                             vk::AccessFlagBits2::eMemoryWrite | vk::AccessFlagBits2::eMemoryRead,
+            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .image = vk::Image(ui_depth_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        },
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eNone,
+            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .oldLayout = vk::ImageLayout::eUndefined,
+            .newLayout = vk::ImageLayout::eTransferDstOptimal,
+            .image = vk::Image(image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        },
+    };
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(before.size()),
+                          .pImageMemoryBarriers = before.data()});
+    const vk::ImageBlit region{
+        .srcSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
+        .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
+                                 vk::Offset3D{s32(ui_width), s32(ui_height), 1}},
+        .dstSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
+        .dstOffsets = std::array{vk::Offset3D{0, 0, 0},
+                                 vk::Offset3D{s32(ui_width), s32(ui_height), 1}},
+    };
+    cmd.blitImage(vk::Image(ui_depth_image), vk::ImageLayout::eTransferSrcOptimal, vk::Image(image),
+                  vk::ImageLayout::eTransferDstOptimal, region, vk::Filter::eNearest);
+    const std::array after{
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferRead,
+            .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput |
+                            vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                            vk::PipelineStageFlagBits2::eLateFragmentTests |
+                            vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eMemoryRead |
+                             vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+                             vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+            .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(ui_depth_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        },
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+            .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        },
+    };
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(after.size()),
+                          .pImageMemoryBarriers = after.data()});
+}
+
+void TemporalUpscaler::CaptureUiDepthBackground() {
+    if (!Gow3Settings::FrameGenActive() || !depth_blit || !ui_depth_image || !ui_width ||
+        !ui_height || ui_depth_format == vk::Format::eUndefined) {
+        return;
+    }
+    scheduler.EndRendering();
+    RecordUiDepthCopy(scheduler.CommandBuffer(), fg_ui_bg_depth_image, fg_ui_bg_depth_view,
+                      fg_ui_bg_depth_format, fg_ui_bg_depth_width, fg_ui_bg_depth_height);
+    fg_ui_bg_valid = true;
+}
+
+void TemporalUpscaler::CreateDepthMergePipeline() {
+    const auto device = instance.GetDevice();
+    const bool has_stencil = ui_depth_format == vk::Format::eD32SfloatS8Uint ||
+                             ui_depth_format == vk::Format::eD24UnormS8Uint ||
+                             ui_depth_format == vk::Format::eD16UnormS8Uint;
+    const std::array<vk::DescriptorSetLayoutBinding, 3> bindings{{
+        {.binding = 0,
+         .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+         .descriptorCount = 1,
+         .stageFlags = vk::ShaderStageFlagBits::eFragment},
+        {.binding = 1,
+         .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+         .descriptorCount = 1,
+         .stageFlags = vk::ShaderStageFlagBits::eFragment},
+        {.binding = 2,
+         .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+         .descriptorCount = 1,
+         .stageFlags = vk::ShaderStageFlagBits::eFragment},
+    }};
+    fg_depth_merge_desc_layout = Check(device.createDescriptorSetLayoutUnique({
+        .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+        .bindingCount = u32(bindings.size()),
+        .pBindings = bindings.data(),
+    }));
+    const vk::PushConstantRange push_range{
+        .stageFlags = vk::ShaderStageFlagBits::eFragment,
+        .offset = 0,
+        .size = 2 * sizeof(float),
+    };
+    fg_depth_merge_pipeline_layout = Check(device.createPipelineLayoutUnique({
+        .setLayoutCount = 1,
+        .pSetLayouts = &*fg_depth_merge_desc_layout,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &push_range,
+    }));
+    fg_depth_merge_sampler = Check(device.createSamplerUnique(vk::SamplerCreateInfo{
+        .magFilter = vk::Filter::eNearest,
+        .minFilter = vk::Filter::eNearest,
+        .mipmapMode = vk::SamplerMipmapMode::eNearest,
+        .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+    }));
+    const vk::ShaderModule vs = CompileSPV(FS_TRI_VERT, device);
+    const vk::ShaderModule fs = CompileSPV(FG_DEPTH_MERGE_FRAG, device);
+    const std::array stages{
+        vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eVertex, .module = vs, .pName = "main"},
+        vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eFragment, .module = fs, .pName = "main"},
+    };
+    const vk::PipelineVertexInputStateCreateInfo vertex_input{};
+    const vk::PipelineInputAssemblyStateCreateInfo input_assembly{
+        .topology = vk::PrimitiveTopology::eTriangleList,
+    };
+    const vk::Viewport viewport{.x = 0.0f, .y = 0.0f, .width = 1.0f, .height = 1.0f,
+                                .minDepth = 0.0f, .maxDepth = 1.0f};
+    const vk::Rect2D scissor{.offset = {0, 0}, .extent = {1, 1}};
+    const vk::PipelineViewportStateCreateInfo viewport_info{
+        .viewportCount = 1,
+        .pViewports = &viewport,
+        .scissorCount = 1,
+        .pScissors = &scissor,
+    };
+    const vk::PipelineRasterizationStateCreateInfo raster_state{
+        .depthClampEnable = false,
+        .rasterizerDiscardEnable = false,
+        .polygonMode = vk::PolygonMode::eFill,
+        .cullMode = vk::CullModeFlagBits::eNone,
+        .frontFace = vk::FrontFace::eCounterClockwise,
+        .depthBiasEnable = false,
+        .lineWidth = 1.0f,
+    };
+    const vk::PipelineMultisampleStateCreateInfo multisampling{
+        .rasterizationSamples = vk::SampleCountFlagBits::e1,
+    };
+    const vk::PipelineDepthStencilStateCreateInfo depth_stencil{
+        .depthTestEnable = false,
+        .depthWriteEnable = true,
+        .depthCompareOp = vk::CompareOp::eAlways,
+        .depthBoundsTestEnable = false,
+        .stencilTestEnable = false,
+    };
+    const vk::PipelineColorBlendStateCreateInfo color_blending{
+        .logicOpEnable = false,
+        .logicOp = vk::LogicOp::eCopy,
+        .attachmentCount = 0,
+        .pAttachments = nullptr,
+    };
+    const std::array dynamic_states{vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+    const vk::PipelineDynamicStateCreateInfo dynamic_info{
+        .dynamicStateCount = u32(dynamic_states.size()),
+        .pDynamicStates = dynamic_states.data(),
+    };
+    const vk::PipelineRenderingCreateInfo rendering_ci{
+        .colorAttachmentCount = 0,
+        .pColorAttachmentFormats = nullptr,
+        .depthAttachmentFormat = ui_depth_format,
+        .stencilAttachmentFormat = has_stencil ? ui_depth_format : vk::Format::eUndefined,
+    };
+    const vk::GraphicsPipelineCreateInfo pipeline_info{
+        .pNext = &rendering_ci,
+        .stageCount = u32(stages.size()),
+        .pStages = stages.data(),
+        .pVertexInputState = &vertex_input,
+        .pInputAssemblyState = &input_assembly,
+        .pViewportState = &viewport_info,
+        .pRasterizationState = &raster_state,
+        .pMultisampleState = &multisampling,
+        .pDepthStencilState = &depth_stencil,
+        .pColorBlendState = &color_blending,
+        .pDynamicState = &dynamic_info,
+        .layout = *fg_depth_merge_pipeline_layout,
+    };
+    fg_depth_merge_pipeline = Check(device.createGraphicsPipelineUnique({}, pipeline_info));
+    device.destroyShaderModule(vs);
+    device.destroyShaderModule(fs);
+    fg_depth_merge_format = ui_depth_format;
+}
+
+vk::ImageView TemporalUpscaler::UiSceneReplayView(UiReplayDomain domain, vk::Format view_format) {
+    // The 3D UI scene replay is only entered when the matching FG depth can be produced too:
+    // render-size depth from the output-size UI depth needs depth blit support and a populated
+    // ui_depth image. Otherwise the draw stays in the UI coverage-alpha layer (non-paused).
+    if (!depth_blit || !(ui_depth_from_scene || fg_ui_bg_valid) || !ui_depth_image || !ui_width ||
+        !ui_height || !fg_hudless_image ||
+        view_format == vk::Format::eUndefined) {
+        return {};
+    }
+    if (domain == UiReplayDomain::SdrStored8) {
+        if (hdr_chain || fg_hudless_format == vk::Format::eR16G16B16A16Sfloat) {
+            return {};
+        }
+        // The SDR HUDless snapshot is directly the replay target: an sRGB/UNORM mirror view with
+        // the main draw target's view format keeps the guest pipeline and blend state valid.
+        const vk::ImageView view =
+            Mirror(vk::Image(fg_hudless_image), fg_hudless_views, view_format, {});
+        if (view) {
+            ui_scene_replayed = true;
+        }
+        return view;
+    }
+    if (domain == UiReplayDomain::HdrLinear) {
+        if (!hdr_chain || !fg_hudless_linear || !fg_hudless_linear_view ||
+            view_format != vk::Format::eR16G16B16A16Sfloat) {
+            return {};
+        }
+        ui_scene_replayed = true;
+        return *fg_hudless_linear_view;
+    }
+    return {};
+}
+
+bool TemporalUpscaler::FinalizeFrameGen(vk::CommandBuffer cmd) {
+    std::scoped_lock lock{frame_gen_mutex};
+    if (!frame_gen_inputs.valid || !frame_gen_inputs.hudless_valid) {
+        return false;
+    }
+    if (!ui_scene_replayed) {
+        return true; // clean scene only: the snapshot captured at the upscale is the HUDless
+    }
+    const auto device = instance.GetDevice();
+    const auto allocator = instance.GetAllocator();
+    if (frame_gen_inputs.hudless_stored_float && fg_hudless_linear && fg_hudless_linear_storage_view &&
+        fg_hudless_storage_view && fg_hudless_format == vk::Format::eR16G16B16A16Sfloat) {
+        // HDR10 chain: encode the linear clean scene + replayed 3D UI values into the stored-domain
+        // snapshot (the same domain the host display buffer and the final frame hold).
+        const std::array encode_before{
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite |
+                                 vk::AccessFlagBits2::eMemoryWrite |
+                                 vk::AccessFlagBits2::eTransferWrite |
+                                 vk::AccessFlagBits2::eShaderStorageWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderStorageRead,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = vk::Image(fg_hudless_linear),
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            },
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eShaderWrite |
+                                 vk::AccessFlagBits2::eShaderStorageWrite |
+                                 vk::AccessFlagBits2::eMemoryWrite |
+                                 vk::AccessFlagBits2::eTransferWrite |
+                                 vk::AccessFlagBits2::eColorAttachmentWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = vk::Image(fg_hudless_image),
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+            },
+        };
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(encode_before.size()),
+                              .pImageMemoryBarriers = encode_before.data()});
+        RecordHdrTransfer(cmd, HdrTransfer::Encode, *fg_hudless_linear_storage_view,
+                          *fg_hudless_storage_view, ui_width, ui_height);
+        const vk::ImageMemoryBarrier2 encoded{
+            .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .srcAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(fg_hudless_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+        };
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &encoded});
+    }
+    const bool scene_depth_path = ui_depth_from_scene;
+    const bool own_depth_path = !scene_depth_path && fg_ui_bg_valid && fg_scene_depth_valid &&
+                                fg_ui_bg_depth_image && fg_scene_depth_image && ui_depth_sample_view;
+    if (!depth_blit || !(scene_depth_path || own_depth_path) || !ui_depth_image || !ui_width ||
+        !ui_height || !frame_gen_inputs.render_width || !frame_gen_inputs.render_height) {
+        return true; // depth/motion cannot be extended on this device/frame
+    }
+    const u32 rw = frame_gen_inputs.render_width;
+    const u32 rh = frame_gen_inputs.render_height;
+    if (!fg_depth_image || fg_depth_format != ui_depth_format || fg_depth_width != rw ||
+        fg_depth_height != rh) {
+        if (fg_depth_image) {
+            scheduler.DeferOperation([image = std::move(fg_depth_image),
+                                      view = std::move(fg_depth_view)]() mutable { view.reset(); });
+        }
+        fg_depth_image = VideoCore::UniqueImage(device, allocator);
+        fg_depth_image.Create(vk::ImageCreateInfo{
+            .imageType = vk::ImageType::e2D,
+            .format = ui_depth_format,
+            .extent = {rw, rh, 1},
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk::SampleCountFlagBits::e1,
+            .tiling = vk::ImageTiling::eOptimal,
+            .usage = vk::ImageUsageFlagBits::eDepthStencilAttachment |
+                     vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc |
+                     vk::ImageUsageFlagBits::eSampled,
+            .initialLayout = vk::ImageLayout::eUndefined,
+        });
+        fg_depth_view = Check(device.createImageViewUnique({
+            .image = vk::Image(fg_depth_image),
+            .viewType = vk::ImageViewType::e2D,
+            .format = ui_depth_format,
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        }));
+        fg_depth_format = ui_depth_format;
+        fg_depth_width = rw;
+        fg_depth_height = rh;
+    }
+    if (scene_depth_path) {
+    // FG depth = the output-size UI depth (scene depth + post-upscale 3D UI geometry depth),
+    // resampled to the render size the providers expect depth/motion at.
+    const std::array depth_before{
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+                             vk::AccessFlagBits2::eDepthStencilAttachmentWrite |
+                             vk::AccessFlagBits2::eMemoryWrite | vk::AccessFlagBits2::eMemoryRead,
+            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferRead,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .image = vk::Image(ui_depth_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        },
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask = vk::AccessFlagBits2::eNone,
+            .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .oldLayout = vk::ImageLayout::eUndefined,
+            .newLayout = vk::ImageLayout::eTransferDstOptimal,
+            .image = vk::Image(fg_depth_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        },
+    };
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(depth_before.size()),
+                          .pImageMemoryBarriers = depth_before.data()});
+    const vk::ImageBlit depth_blit_region{
+        .srcSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
+        .srcOffsets = std::array{vk::Offset3D{0, 0, 0},
+                                 vk::Offset3D{s32(ui_width), s32(ui_height), 1}},
+        .dstSubresource = {vk::ImageAspectFlagBits::eDepth, 0, 0, 1},
+        .dstOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(rw), s32(rh), 1}},
+    };
+    cmd.blitImage(vk::Image(ui_depth_image), vk::ImageLayout::eTransferSrcOptimal,
+                  vk::Image(fg_depth_image), vk::ImageLayout::eTransferDstOptimal, depth_blit_region,
+                  vk::Filter::eNearest);
+    const std::array depth_after{
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferRead,
+            .dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput |
+                            vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                            vk::PipelineStageFlagBits2::eLateFragmentTests |
+                            vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eMemoryRead |
+                             vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+                             vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+            .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(ui_depth_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        },
+        vk::ImageMemoryBarrier2{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader |
+                            vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+            .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(fg_depth_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        },
+    };
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(depth_after.size()),
+                          .pImageMemoryBarriers = depth_after.data()});
+    } else {
+        // Own-depth 3D UI pass (Treasures/pickup model) that replaced ui_depth with its own depth
+        // target's content: ui_depth != background marks pixels the UI pass wrote, which take the
+        // UI depth; all other pixels keep the scene depth copied at the upscale.
+        const bool has_stencil = ui_depth_format == vk::Format::eD32SfloatS8Uint ||
+                                 ui_depth_format == vk::Format::eD24UnormS8Uint ||
+                                 ui_depth_format == vk::Format::eD16UnormS8Uint;
+        const vk::ImageLayout depth_layout =
+            has_stencil ? vk::ImageLayout::eDepthStencilAttachmentOptimal
+                        : vk::ImageLayout::eDepthAttachmentOptimal;
+        const std::array merge_before{
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+                                 vk::AccessFlagBits2::eDepthStencilAttachmentWrite |
+                                 vk::AccessFlagBits2::eMemoryWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = vk::Image(ui_depth_image),
+                .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+            },
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite |
+                                 vk::AccessFlagBits2::eMemoryWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = vk::Image(fg_ui_bg_depth_image),
+                .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+            },
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite |
+                                 vk::AccessFlagBits2::eMemoryWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eFragmentShader,
+                .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .image = vk::Image(fg_scene_depth_image),
+                .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+            },
+            vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eNone,
+                .dstStageMask = vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                                vk::PipelineStageFlagBits2::eLateFragmentTests,
+                .dstAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+                                 vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+                .oldLayout = vk::ImageLayout::eUndefined,
+                .newLayout = depth_layout,
+                .image = vk::Image(fg_depth_image),
+                .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+            },
+        };
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = u32(merge_before.size()),
+                              .pImageMemoryBarriers = merge_before.data()});
+        if (!fg_depth_merge_pipeline || fg_depth_merge_format != ui_depth_format) {
+            CreateDepthMergePipeline();
+        }
+        const vk::RenderingAttachmentInfo depth_attachment{
+            .imageView = *fg_depth_view,
+            .imageLayout = depth_layout,
+            .loadOp = vk::AttachmentLoadOp::eDontCare,
+            .storeOp = vk::AttachmentStoreOp::eStore,
+        };
+        vk::RenderingAttachmentInfo stencil_attachment = depth_attachment;
+        stencil_attachment.storeOp = vk::AttachmentStoreOp::eNone;
+        const vk::RenderingInfo rendering_info{
+            .renderArea = {.offset = {0, 0}, .extent = {rw, rh}},
+            .layerCount = 1,
+            .colorAttachmentCount = 0,
+            .pColorAttachments = nullptr,
+            .pDepthAttachment = &depth_attachment,
+            .pStencilAttachment = has_stencil ? &stencil_attachment : nullptr,
+        };
+        cmd.beginRendering(rendering_info);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *fg_depth_merge_pipeline);
+        cmd.setViewport(0, vk::Viewport{.x = 0.0f, .y = 0.0f, .width = float(rw),
+                                        .height = float(rh), .minDepth = 0.0f, .maxDepth = 1.0f});
+        cmd.setScissor(0, vk::Rect2D{.offset = {0, 0}, .extent = {rw, rh}});
+        const std::array infos{
+            vk::DescriptorImageInfo{.sampler = *fg_depth_merge_sampler,
+                                    .imageView = *ui_depth_sample_view,
+                                    .imageLayout = vk::ImageLayout::eGeneral},
+            vk::DescriptorImageInfo{.sampler = *fg_depth_merge_sampler,
+                                    .imageView = *fg_ui_bg_depth_view,
+                                    .imageLayout = vk::ImageLayout::eGeneral},
+            vk::DescriptorImageInfo{.sampler = *fg_depth_merge_sampler,
+                                    .imageView = *fg_scene_depth_view,
+                                    .imageLayout = vk::ImageLayout::eGeneral},
+        };
+        const std::array writes{
+            vk::WriteDescriptorSet{.dstBinding = 0,
+                                   .descriptorCount = 1,
+                                   .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                   .pImageInfo = &infos[0]},
+            vk::WriteDescriptorSet{.dstBinding = 1,
+                                   .descriptorCount = 1,
+                                   .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                   .pImageInfo = &infos[1]},
+            vk::WriteDescriptorSet{.dstBinding = 2,
+                                   .descriptorCount = 1,
+                                   .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                   .pImageInfo = &infos[2]},
+        };
+        cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, *fg_depth_merge_pipeline_layout,
+                                 0, writes);
+        const std::array<float, 2> scale{float(ui_width) / float(rw), float(ui_height) / float(rh)};
+        cmd.pushConstants(*fg_depth_merge_pipeline_layout, vk::ShaderStageFlagBits::eFragment, 0,
+                          sizeof(scale), scale.data());
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+        const vk::ImageMemoryBarrier2 merge_done{
+            .srcStageMask = vk::PipelineStageFlagBits2::eLateFragmentTests |
+                            vk::PipelineStageFlagBits2::eEarlyFragmentTests,
+            .srcAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader |
+                            vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+                             vk::AccessFlagBits2::eShaderRead,
+            .oldLayout = depth_layout,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(fg_depth_image),
+            .subresourceRange = {vk::ImageAspectFlagBits::eDepth, 0, 1, 0, 1},
+        };
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &merge_done});
+    }
+    // The velocity camera reprojection pass reads depth and writes the motion image: run it from
+    // the extended depth so the 3D UI geometry gets depth-consistent camera motion vectors too
+    // (scene pixels keep their previous camera/object motion: same camera, same object image).
+    const vk::ImageMemoryBarrier2 motion_before{
+        .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands |
+                        vk::PipelineStageFlagBits2::eComputeShader,
+        .srcAccessMask = vk::AccessFlagBits2::eShaderRead |
+                         vk::AccessFlagBits2::eMemoryRead,
+        .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderWrite,
+        .oldLayout = vk::ImageLayout::eGeneral,
+        .newLayout = vk::ImageLayout::eGeneral,
+        .image = vk::Image(motion_image),
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    };
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &motion_before});
+    camera_motion.RecordVelocity(cmd, *fg_depth_view, *motion_view, rw, rh);
+    const vk::ImageMemoryBarrier2 motion_after{
+        .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+        .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+        .oldLayout = vk::ImageLayout::eGeneral,
+        .newLayout = vk::ImageLayout::eGeneral,
+        .image = vk::Image(motion_image),
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+    };
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &motion_after});
+    frame_gen_inputs.depth_image = vk::Image(fg_depth_image);
+    frame_gen_inputs.depth_view = *fg_depth_view;
+    frame_gen_inputs.depth_format = fg_depth_format;
+    frame_gen_inputs.motion_image = vk::Image(motion_image);
+    frame_gen_inputs.motion_view = *motion_view;
+    return true;
 }
 
 void TemporalUpscaler::CaptureFrameGen(u32 w, u32 h, vk::Image depth_image,
-                                       vk::ImageView depth_view, vk::Format depth_format) {
+                                       vk::ImageView depth_view, vk::Format depth_format,
+                                       bool composite) {
     FrameGenInputs snapshot;
     if (!w || !h || !depth_image || !depth_view || !motion_view || !motion_view.get()) {
         // A frame without usable inputs must not leave the previous frame's captured depth and
@@ -3581,6 +4676,7 @@ void TemporalUpscaler::CaptureFrameGen(u32 w, u32 h, vk::Image depth_image,
     snapshot.render_height = h;
     snapshot.camera = camera_motion.FrameGenCameraState(w, h, false);
     snapshot.reset = reset;
+    snapshot.composite = composite;
     if (!snapshot.camera.valid) {
         std::scoped_lock lock{frame_gen_mutex};
         frame_gen_inputs = {};

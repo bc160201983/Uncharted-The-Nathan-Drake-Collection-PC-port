@@ -1,0 +1,158 @@
+diff --git a/include/ffx_vk_fsr3_3_1_5_bridge.h b/include/ffx_vk_fsr3_3_1_5_bridge.h
+index 863476c..60088e7 100644
+--- a/include/ffx_vk_fsr3_3_1_5_bridge.h
++++ b/include/ffx_vk_fsr3_3_1_5_bridge.h
+@@ -279,6 +279,12 @@ typedef struct FfxVkFsr3_3_1_6FrameGenerationPrepareInfo {
+     float cameraForward[3];
+     uint64_t frameId;
+     VkBool32 reset;
++    /* Optional current presentation colour without HUD/UI (same format and display extent as
++     * color). When valid, optical flow is dispatched on this image and frame interpolation uses
++     * it as the interpolation source (currentBackBuffer_HUDLess) while color stays the final
++     * backbuffer. Leave image null for the legacy full-frame path. Prepare and Dispatch must
++     * reference the same image (or both leave it null). */
++    FfxVkFsr3_3_1_6FrameGenerationImage hudlessColor;
+ } FfxVkFsr3_3_1_6FrameGenerationPrepareInfo;
+
+ /* All floating-point fields supplied to Prepare and Dispatch must be finite.
+@@ -314,6 +320,9 @@ typedef struct FfxVkFsr3_3_1_6FrameGenerationDispatchInfo {
+     FfxVkFsr3_3_1_6FrameGenerationTransferFunction transferFunction;
+     uint64_t frameId;
+     VkBool32 reset;
++    /* Optional hudless colour, identical to the image supplied to Prepare (null for the legacy
++     * path). Passed to frame interpolation as currentBackBuffer_HUDLess for UI extraction. */
++    FfxVkFsr3_3_1_6FrameGenerationImage hudlessColor;
+ } FfxVkFsr3_3_1_6FrameGenerationDispatchInfo;
+
+ FfxVkFsr3_3_1_6FrameGenerationResult
+diff --git a/src/ffx_vk_fsr3_3_1_6_framegen.cpp b/src/ffx_vk_fsr3_3_1_6_framegen.cpp
+index 0b276c8..e070186 100644
+--- a/src/ffx_vk_fsr3_3_1_6_framegen.cpp
++++ b/src/ffx_vk_fsr3_3_1_6_framegen.cpp
+@@ -308,7 +308,9 @@ struct FfxVkFsr3_3_1_6FrameGenerationContext {
+     VkImage preparedColorImage = VK_NULL_HANDLE;
+     VkImage preparedDepthImage = VK_NULL_HANDLE;
+     VkImage preparedMotionVectorImage = VK_NULL_HANDLE;
++    VkImage preparedHudlessImage = VK_NULL_HANDLE;
+     FfxApiResource color{};
++    FfxApiResource hudless{};
+     OwnedSharedImage opticalFlowVector{};
+     OwnedSharedImage opticalFlowScd{};
+     OwnedSharedImage dilatedDepth{};
+@@ -463,10 +465,13 @@ ffxVkFsr3_3_1_6FrameGenerationContextRecordPrepare(
+         !valid_image(info->depth, VK_FORMAT_R32_SFLOAT, info->renderWidth, info->renderHeight, false) ||
+         !valid_motion_image(info->motionVectors, info->renderWidth, info->renderHeight))
+         return FFX_VK_FSR3_3_1_6_FRAMEGEN_ERROR_INVALID_ARGUMENT;
+-    /* The constant buffers and descriptor sets the bridge creates for this
+-     * frame's jobs carry its id; RetireFrame frees them once the GPU is done.
+-     * Without it they carry 0 and are kept until the context is destroyed. */
+-    ffxVkFsr3_3_1_5BridgeBeginFrame(context->bridge, info->frameId);
++    /* Optional hudless colour must be valid, in the final colour's format and at the fixed
++     * display extent (the interpolation source format is the context's colour format). */
++    const bool hasHudless = info->hudlessColor.image != VK_NULL_HANDLE;
++    if (hasHudless &&
++        !valid_image(info->hudlessColor, context->colorFormat, context->displayWidth,
++                     context->displayHeight, false))
++        return FFX_VK_FSR3_3_1_6_FRAMEGEN_ERROR_INVALID_ARGUMENT;
+     if (!context->initialized) {
+         const OwnedSharedImage shared[] = {
+             context->opticalFlowVector, context->opticalFlowScd, context->dilatedDepth,
+@@ -484,13 +489,24 @@ ffxVkFsr3_3_1_6FrameGenerationContextRecordPrepare(
+     context->color = ffxVkFsr3_3_1_5BridgeResolveResource(context->bridge, color);
+     const FfxApiResource depthResource = ffxVkFsr3_3_1_5BridgeResolveResource(context->bridge, depth);
+     const FfxApiResource motionResource = ffxVkFsr3_3_1_5BridgeResolveResource(context->bridge, motion);
+-    if (!color.resource || !depthResource.resource || !motionResource.resource) {
++    FfxVkFsr3_3_1_5Resource hudless{};
++    FfxApiResource hudlessResource{};
++    if (hasHudless) {
++        hudless = import_frame_image(context->bridge, info->hudlessColor, false);
++        hudlessResource = ffxVkFsr3_3_1_5BridgeResolveResource(context->bridge, hudless);
++    }
++    if (!color.resource || !depthResource.resource || !motionResource.resource ||
++        (hasHudless && (!hudless.resource || !hudlessResource.resource))) {
+         ffxVkFsr3_3_1_5BridgeReleaseImportedImage(context->bridge, color);
+         ffxVkFsr3_3_1_5BridgeReleaseImportedImage(context->bridge, depth);
+         ffxVkFsr3_3_1_5BridgeReleaseImportedImage(context->bridge, motion);
++        if (hasHudless)
++            ffxVkFsr3_3_1_5BridgeReleaseImportedImage(context->bridge, hudless);
+         return FFX_VK_FSR3_3_1_6_FRAMEGEN_ERROR_OUT_OF_MEMORY;
+     }
+     context->pendingImports = {color, depth, motion};
++    if (hasHudless)
++        context->pendingImports.push_back(hudless);
+     /* From this point a scheduler error may follow partially recorded Vulkan
+      * commands.  Retain every imported view until the caller retires the
+      * submitted/abandoned command buffer after its fence, rather than freeing
+@@ -502,9 +518,13 @@ ffxVkFsr3_3_1_6FrameGenerationContextRecordPrepare(
+     context->preparedColorImage = info->color.image;
+     context->preparedDepthImage = info->depth.image;
+     context->preparedMotionVectorImage = info->motionVectors.image;
++    context->preparedHudlessImage = hasHudless ? info->hudlessColor.image : VK_NULL_HANDLE;
++    context->hudless = hudlessResource;
+     FfxOpticalflowDispatchDescription flow{};
+     flow.commandList = reinterpret_cast<FfxCommandList>(info->commandBuffer);
+-    flow.color = context->color;
++    /* FFX hudless mode: optical flow must observe the same image selected as interpolation
++     * source (the HUDless colour), never the UI-contaminated final backbuffer. */
++    flow.color = hasHudless ? hudlessResource : context->color;
+     flow.opticalFlowVector = context->opticalFlowVector.resource;
+     flow.opticalFlowSCD = context->opticalFlowScd.resource;
+     flow.reset = info->reset == VK_TRUE;
+@@ -562,6 +582,14 @@ ffxVkFsr3_3_1_6FrameGenerationContextRecordDispatch(
+         (info->distortionField.image != VK_NULL_HANDLE &&
+          !valid_image(info->distortionField, VK_FORMAT_R16G16_SFLOAT, 1u, 1u, false)))
+         return FFX_VK_FSR3_3_1_6_FRAMEGEN_ERROR_INVALID_ARGUMENT;
++    const bool hasHudless = info->hudlessColor.image != VK_NULL_HANDLE;
++    if (hasHudless &&
++        !valid_image(info->hudlessColor, context->colorFormat, context->displayWidth,
++                     context->displayHeight, false))
++        return FFX_VK_FSR3_3_1_6_FRAMEGEN_ERROR_INVALID_ARGUMENT;
++    /* Dispatch must use the same hudless image that Prepare ran optical flow on. */
++    if (info->hudlessColor.image != context->preparedHudlessImage)
++        return FFX_VK_FSR3_3_1_6_FRAMEGEN_ERROR_INVALID_ARGUMENT;
+     const bool defaultInterpolationRect =
+         info->interpolationX == 0u && info->interpolationY == 0u &&
+         info->interpolationWidth == 0u && info->interpolationHeight == 0u;
+@@ -581,6 +609,7 @@ ffxVkFsr3_3_1_6FrameGenerationContextRecordDispatch(
+     if (info->output.image == context->preparedColorImage ||
+         info->output.image == context->preparedDepthImage ||
+         info->output.image == context->preparedMotionVectorImage ||
++        info->output.image == context->preparedHudlessImage ||
+         (info->distortionField.image != VK_NULL_HANDLE &&
+          info->output.image == info->distortionField.image))
+         return FFX_VK_FSR3_3_1_6_FRAMEGEN_ERROR_INVALID_ARGUMENT;
+@@ -609,6 +638,9 @@ ffxVkFsr3_3_1_6FrameGenerationContextRecordDispatch(
+     dispatch.displaySize = {info->displayWidth, info->displayHeight};
+     dispatch.renderSize = {context->renderWidth, context->renderHeight};
+     dispatch.currentBackBuffer = context->color;
++    /* Null (resource == NULL) when hudless mode is not used: the SDK then treats
++     * currentBackBuffer as the interpolation source. */
++    dispatch.currentBackBuffer_HUDLess = context->hudless;
+     dispatch.output = outputResource;
+     dispatch.interpolationRect = {static_cast<int32_t>(info->interpolationX),
+                                   static_cast<int32_t>(info->interpolationY),
+@@ -647,6 +679,8 @@ ffxVkFsr3_3_1_6FrameGenerationContextRecordDispatch(
+         return result_from_ffx(result);
+     context->retainedFrames.push_back({context->frameId, std::move(context->pendingImports)});
+     context->color = {};
++    context->hudless = {};
++    context->preparedHudlessImage = VK_NULL_HANDLE;
+     context->prepared = false;
+     context->dispatched = false;
+     context->renderWidth = 0u;
+@@ -665,6 +699,8 @@ ffxVkFsr3_3_1_6FrameGenerationContextRetireFrame(
+             ffxVkFsr3_3_1_5BridgeReleaseImportedImage(context->bridge, resource);
+         context->pendingImports.clear();
+         context->color = {};
++        context->hudless = {};
++        context->preparedHudlessImage = VK_NULL_HANDLE;
+         context->prepared = false;
+         context->dispatched = false;
+         context->renderWidth = 0u;
+@@ -680,6 +716,5 @@ ffxVkFsr3_3_1_6FrameGenerationContextRetireFrame(
+             ++retained;
+         }
+     }
+-    ffxVkFsr3_3_1_5BridgeRetireFrame(context->bridge, completedFrameId);
+     return FFX_VK_FSR3_3_1_6_FRAMEGEN_OK;
+ }
