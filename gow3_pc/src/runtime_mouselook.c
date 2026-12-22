@@ -31,6 +31,12 @@ int runtime_mouselook_enabled(void) {
     return enabled;
 }
 
+static uint64_t now_ms(void);
+/* gow3 (Mevlock 0.3.6.51): the last call of a follow/cover camera. When only an aim camera is
+ * running (U2's convoy turret, U3's mounted guns), the mouse turns it directly even without the
+ * aim button; otherwise aiming still requires the aim action. */
+static volatile uint64_t look_camera_ms;
+
 /* Radians per mouse count at sensitivity 1 (the settings' mouse sensitivity scales it, live;
  * 0.0011 rad is about 0.063 degrees: a 2,000-count swipe turns about 126 degrees). */
 static float look_scale(void) {
@@ -48,6 +54,7 @@ static int take_mouse(float *dx, float *dy) {
     return 1;
 }
 static int take_look(float *dx, float *dy) {
+    look_camera_ms = now_ms();
     /* While aiming the aim cameras take the mouse (their own hooks below) or read the right stick,
      * which runtime_pad.c makes of the mouse; the follow camera keeps still (a turn of it would only
      * show after aiming). gow3 24 Oct 2026: it neither takes the movement nor counts as a hook call
@@ -277,6 +284,14 @@ static void *steer_camera(const SteerFields *g, const Steer *s, unsigned char *c
     return copy;
 }
 static FrameTurn u3_frame, u2_frame;
+/* gow3 22 Dec 2026: U3's follow camera smooths its position (+0x7680, with velocity +0x7670)
+ * towards the orbit point (+0x7650) with a critically damped spring. A fast mouse turn moves the
+ * orbit point much farther in one frame than the spring allows, so after the mouse stops the
+ * camera keeps sliding/swaying to catch up. The update itself has an immediate-snap path (gated
+ * by camera byte +0x76a0) that sets its spring rate to 550; but that byte is also read by the
+ * camera state predicate at 0x4e33c0, so it is not repurposed here. Instead this per-frame pulse
+ * is consumed by a patch at 0x4e975e which takes only the update's own snap path. */
+static volatile unsigned char u3_mouse_snap;
 /* Uncharted 3 (1.02), camera input at 0x4e42f0(camera, look direction, stick input, ...):
  * yaw rotates the look direction (x, y, z, 0) about +Y by -stickX * ramp * scale * dt degrees;
  * pitch is a 0..1 position on the camera's vertical curve, stepped by the game's own function
@@ -327,6 +342,7 @@ static ABI void *u3_camera_input(unsigned char *camera, float *look, void *stick
             }
         }
     }
+    u3_mouse_snap = took && (dx != 0.0f || dy != 0.0f);
     return steered ? steered : scale_stick(stick);
 }
 
@@ -925,6 +941,35 @@ static int patch_store_al(unsigned char *p, uint64_t at, uint32_t field) {
     emit_jump_back(p + n, at + sizeof(store));
     return patch_jump(at, sizeof(store), p);
 }
+/* U3 follow-camera update 0x4e975e:
+ *     cmp byte ptr [r15 + 0x76a0], 0
+ *     je  0x4e977b
+ * 0x4e9768 is the game's own immediate-position path (spring rate 550). Replace only this test
+ * with one that first consumes our per-frame mouse-turn pulse. The game's own +0x76a0 flag is
+ * left unchanged for its other reader (the camera state predicate at 0x4e33c0). */
+static void install_u3_mouse_snap(void) {
+    static const unsigned char expected[] = {0x41, 0x80, 0xbf, 0xa0, 0x76, 0x00, 0x00, 0x00, 0x74, 0x13};
+    if (memcmp(image + 0x4e975e, expected, sizeof(expected))) return;
+    unsigned char *stub = runtime_near_image_alloc(4096, 1);
+    if (!stub) return;
+    unsigned n = 0;
+    stub[n++] = 0x48; stub[n++] = 0xb8; /* mov rax, &u3_mouse_snap */
+    const uint64_t pulse = (uint64_t)(uintptr_t)&u3_mouse_snap;
+    memcpy(stub + n, &pulse, 8);
+    n += 8;
+    stub[n++] = 0x80; stub[n++] = 0x38; stub[n++] = 0x00; /* cmp byte [rax], 0 */
+    stub[n++] = 0x74; stub[n++] = 17; /* je check_game (over mov + jmp) */
+    stub[n++] = 0xc6; stub[n++] = 0x00; stub[n++] = 0x00; /* mov byte [rax], 0 */
+    n += emit_jump_back(stub + n, 0x4e9768);
+    static const unsigned char check_game[] = {0x41, 0x80, 0xbf, 0xa0, 0x76, 0x00, 0x00, 0x00};
+    memcpy(stub + n, check_game, sizeof(check_game));
+    n += sizeof(check_game); /* cmp byte [r15 + 0x76a0], 0 */
+    stub[n++] = 0x75; stub[n++] = 14; /* jne force (over normal jump) */
+    n += emit_jump_back(stub + n, 0x4e977b);
+    n += emit_jump_back(stub + n, 0x4e9768);
+    if (!patch_jump(0x4e975e, sizeof(expected), stub)) return;
+    printf("Mouse look: Uncharted 3 camera position snaps to mouse turns (0x4e975e patched)\n");
+}
 /* Uncharted 1: the two stick reads after the follow camera's stick step (u1_stick_x_read) and the step's
  * "steering" result handed on at 0xb0204 (movzx edx, al; mov rdi, r13) with mouse_steering ORed in. */
 static void install_u1_patches(unsigned char *stub) {
@@ -964,7 +1009,9 @@ static void install_u1_patches(unsigned char *stub) {
            steer ? ", step result 0xb0204" : "; step result patch unavailable");
 }
 void runtime_mouselook_install_patches(void) {
-    if (!image || !steer_enabled()) return;
+    if (!image) return;
+    install_u3_mouse_snap();
+    if (!steer_enabled()) return;
     static const unsigned char u1_step_result[] = {0x0f, 0xb6, 0xd0, 0x4c, 0x89, 0xef};
     static const unsigned char u2_store[] = {0x88, 0x83, 0x71, 0x02, 0x00, 0x00};
     static const unsigned char u3_store[] = {0x88, 0x83, 0xc1, 0x02, 0x00, 0x00};
@@ -1004,7 +1051,12 @@ static int u1_cover_enabled(void) {
 }
 static ABI void *u1_cover_camera_input(unsigned char *location, unsigned char *camera, unsigned char *params) {
     (void)location;
-    if (!camera || !params || !camera[0x1f4]) return NULL;
+    if (!camera || !params) return NULL;
+    /* U1 aiming from behind cover blends the zoom camera with the cover camera (an older stack
+     * member). Keep the mouse on the native right-stick aim path until that blend finishes so the
+     * displayed crosshair responds from the first aim frame instead of freezing for the blend. */
+    if (runtime_pad_aim_held()) u1_zoom_mark_older();
+    if (!camera[0x1f4]) return NULL;
     float *dir = (float *)(camera + 0x240);
     const float *tune = *(const float *const *)(camera + 0x1300);
     const uint64_t now = now_ms();
@@ -1285,10 +1337,15 @@ static void look_debug_line(LookDebug *d, const U1Look *s, int enabled, const un
     d->pitch = pitch;
     d->calls = d->cameras = 0;
 }
-/* The mouse for an aim camera: only while the aim button is held (released, the follow camera takes
- * it), inverted as the game's aim options say. */
+/* A mounted gun can run its aim camera with no follow camera behind it; otherwise the aim camera
+ * only takes the mouse while the aim button is held. */
+static int aim_active(void) {
+    return runtime_pad_aim_held() || (int64_t)(now_ms() - look_camera_ms) > 250;
+}
+/* The mouse for an aim camera: while aiming (or on a mounted gun), inverted as the game's aim
+ * options say. The follow camera keeps the mouse while on foot. */
 static int aim_take(U1Look *s, const int *flags, float *dx, float *dy) {
-    if (!runtime_pad_aim_held() || !take_mouse(dx, dy) || (*dx == 0.0f && *dy == 0.0f)) return 0;
+    if (!aim_active() || !take_mouse(dx, dy) || (*dx == 0.0f && *dy == 0.0f)) return 0;
     s->taken[0] += *dx;
     s->taken[1] += *dy;
     game_invert(flags, dx, dy);
@@ -1298,7 +1355,7 @@ static int aim_take(U1Look *s, const int *flags, float *dx, float *dy) {
 static void aim_input(const char *hook, U1Look *s, int enabled, unsigned char *camera, float *dir, const int *flags,
                       float lo, float hi) {
     const float heading = dir_heading(dir), pitch = dir_pitch(dir);
-    if (!enabled || !runtime_pad_aim_held()) {
+    if (!enabled || !aim_active()) {
         s->camera = NULL;
         mouse_trace(hook, camera, 1, heading, pitch, 0.0f, 0.0f, !enabled ? 'o' : 'r');
         return;

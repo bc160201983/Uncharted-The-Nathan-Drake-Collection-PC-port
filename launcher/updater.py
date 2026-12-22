@@ -59,6 +59,15 @@ def installed_version(root):
         return None
 
 
+def source_version(root):
+    """The version in a source tree's tools/VERSION, for diagnostics only (never enables
+    self-updates: installed_version still requires the package's root VERSION)."""
+    try:
+        return parse_version((Path(root) / "tools" / "VERSION").read_text(encoding="ascii"))
+    except OSError:
+        return None
+
+
 def version_text(version):
     return ".".join(str(part) for part in version)
 

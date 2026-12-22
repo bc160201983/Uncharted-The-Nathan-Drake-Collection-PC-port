@@ -5090,7 +5090,7 @@ class Launcher:
             game_version = app_version(self.game_dir()) or ""
             version = ""
             try:
-                installed = updater.installed_version(ROOT)
+                installed = updater.installed_version(ROOT) or updater.source_version(ROOT)
                 version = updater.version_text(installed) if installed else ""
             except Exception:
                 pass

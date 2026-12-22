@@ -649,6 +649,14 @@ private:
         bool cleared;
     };
     tsl::robin_map<VAddr, RetiredHtile> retired_htiles;
+    /// gow3 (Mevlock 670bf18f, 33de4f47): most layers, and most bytes, a request for a depth
+    /// array at an address asked for (PadDepthLayers).
+    struct DepthArraySeen {
+        u32 layers = 0;
+        u64 bytes = 0;
+    };
+    tsl::robin_map<VAddr, DepthArraySeen> depth_array_layers;
+    void PadDepthLayers(ImageInfo& info, const ImageInfo& requested);
 };
 
 } // namespace VideoCore

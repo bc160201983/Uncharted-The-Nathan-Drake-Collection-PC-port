@@ -32,6 +32,43 @@ class MouseHookTests(unittest.TestCase):
         self.assertIn("57.29578f", body)
         self.assertIn("const float speed = *(const float *)(image + 0xa4cb10);", body)
 
+    def test_u2_u3_mounted_guns_turn_directly_without_aim_button(self):
+        self.assertIn("static volatile uint64_t look_camera_ms;", MOUSELOOK)
+        take_look = MOUSELOOK[MOUSELOOK.index("static int take_look("):
+                              MOUSELOOK.index("/* gow3 24 Oct 2026: the games' own invert")]
+        self.assertIn("look_camera_ms = now_ms();", take_look)
+        active = MOUSELOOK[MOUSELOOK.index("static int aim_active("):
+                           MOUSELOOK.index("/* The mouse for an aim camera")]
+        self.assertIn("runtime_pad_aim_held()", active)
+        self.assertIn("(int64_t)(now_ms() - look_camera_ms) > 250", active)
+        aim_input = MOUSELOOK[MOUSELOOK.index("static void aim_input("):
+                              MOUSELOOK.index("static ABI void *u2_aim_camera_input")]
+        self.assertIn("if (!enabled || !aim_active())", aim_input)
+        aim_take = MOUSELOOK[MOUSELOOK.index("static int aim_take("):
+                             MOUSELOOK.index("/* Turns an aim camera's direction")]
+        self.assertIn("if (!aim_active() || !take_mouse(dx, dy)", aim_take)
+
+    def test_u3_fast_mouse_camera_sway_takes_update_snap_path(self):
+        # The follow-camera position spring lags far behind a fast mouse turn and then visibly
+        # sways back. The input hook raises its own one-frame pulse; a patch at the update's
+        # spring gate consumes it to take the game's immediate-position path. The game's camera
+        # flag (+0x76a0) stays untouched because another camera predicate reads it.
+        self.assertIn("static volatile unsigned char u3_mouse_snap;", MOUSELOOK)
+        body = MOUSELOOK[MOUSELOOK.index("static ABI void *u3_camera_input"):
+                         MOUSELOOK.index("/* Yaw about +Y, shared by Uncharted 2 and 3")]
+        self.assertIn("u3_mouse_snap = took && (dx != 0.0f || dy != 0.0f);", body)
+        self.assertNotIn("camera[0x76a0] =", MOUSELOOK)
+        install = MOUSELOOK[MOUSELOOK.index("static void install_u3_mouse_snap"):
+                            MOUSELOOK.index("/* Uncharted 1: the two stick reads", MOUSELOOK.index("static void install_u3_mouse_snap"))]
+        self.assertIn("0x4e975e", install)
+        self.assertIn("0x4e9768", install)
+        self.assertIn("0x4e977b", install)
+        self.assertIn("patch_jump(0x4e975e, sizeof(expected), stub)", install)
+        patches = MOUSELOOK[MOUSELOOK.index("void runtime_mouselook_install_patches"):
+                            MOUSELOOK.index("/* The cover camera", MOUSELOOK.index("void runtime_mouselook_install_patches"))]
+        self.assertIn("install_u3_mouse_snap();", patches)
+        self.assertIn("if (!image) return;", patches)
+
     def test_u1_aim_transition_uses_native_stick_until_aim_camera_settles(self):
         # U1's aim zoom-in rebuilds the newest CameraControlZoom direction every frame; direct
         # aim turns are discarded during that animation. The camera hook explicitly marks the
@@ -66,6 +103,9 @@ class MouseHookTests(unittest.TestCase):
         follow = MOUSELOOK[MOUSELOOK.index("static ABI void *u1_follow_camera_input"):
                           MOUSELOOK.index("/* gow3 1 Nov 2026 (near walls", MOUSELOOK.index("static ABI void *u1_follow_camera_input"))]
         self.assertIn("u1_zoom_mark_older();", follow)
+        cover = MOUSELOOK[MOUSELOOK.index("static ABI void *u1_cover_camera_input"):
+                          MOUSELOOK.index("/* gow3 24 Oct 2026: direct mouse aim and cover cameras")]
+        self.assertIn("if (runtime_pad_aim_held()) u1_zoom_mark_older();", cover)
         pad = (ROOT / "gow3_pc" / "src" / "runtime_pad.c").read_text(encoding="utf-8")
         self.assertIn("int runtime_mouselook_aim_stick(void);", pad)
         self.assertIn("int runtime_mouselook_aim_direct(void);", pad)

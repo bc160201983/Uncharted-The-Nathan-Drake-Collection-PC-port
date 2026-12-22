@@ -50,6 +50,10 @@ static uint64_t native_tsc_hz;
 static uint64_t native_process_start;
 __attribute__((constructor)) static void remember_start(void) {
     clock_gettime(CLOCK_MONOTONIC,&process_start);
+    const char *port_version=getenv("GOW3_PORT_VERSION");
+    if (port_version && *port_version) {
+        printf("Port version: %s\n",port_version);
+    }
 #ifdef _WIN32
     const char *native=getenv("GOW3_NATIVE_TSC");
     if (native && native[0]=='1') {

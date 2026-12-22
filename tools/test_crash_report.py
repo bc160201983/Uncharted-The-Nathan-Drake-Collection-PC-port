@@ -103,6 +103,9 @@ class LauncherCrashReasonTests(unittest.TestCase):
         def latest_log(self):
             return self.log
 
+        def current_game(self):
+            return {"name": "Uncharted", "exe": "eboot.bin"}
+
     def reason_for(self, text):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "boot.log"

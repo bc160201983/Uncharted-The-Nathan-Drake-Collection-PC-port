@@ -2055,6 +2055,16 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     else:
         extra_mib = 0
     env = os.environ.copy()
+    # The package's VERSION (or the source tree's tools/VERSION) names the exact build in boot.log
+    # and crash reports, so a report cannot silently be from an older install.
+    for version_file in (ROOT / "VERSION", ROOT / "tools" / "VERSION"):
+        try:
+            version = version_file.read_text(encoding="ascii").strip()
+        except OSError:
+            continue
+        if version:
+            env.setdefault("GOW3_PORT_VERSION", version)
+            break
     add_trophy_names(env, game, user)
     wanted = cheat_names(executable)
     rewards = os.environ.get("UNCHARTED_UNLOCK_REWARDS", "0") == "1"

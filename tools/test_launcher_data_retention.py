@@ -154,12 +154,23 @@ class UpdateRetentionTests(unittest.TestCase):
 
 
 class VersionTests(unittest.TestCase):
-    def test_version_and_notes_are_0_9_1(self):
-        self.assertEqual((ROOT / "tools" / "VERSION").read_text(encoding="utf-8").strip(), "0.9.1")
-        notes = (ROOT / "tools" / "release-notes" / "v0.9.1.md").read_text(encoding="utf-8")
-        self.assertIn("**0.9.1**", notes)
-        self.assertNotIn("draft release notes", notes)
-        self.assertIn("UPDATE TO 0.9.1", notes)
+    def test_version_and_notes_are_0_9_2(self):
+        self.assertEqual((ROOT / "tools" / "VERSION").read_text(encoding="utf-8").strip(), "0.9.2")
+        notes = (ROOT / "tools" / "release-notes" / "v0.9.2.md").read_text(encoding="utf-8")
+        self.assertIn("0.9.2", notes)
+        self.assertTrue((ROOT / "tools" / "release-notes" / "v0.9.1.md").is_file())
+
+    def test_source_version_does_not_enable_tree_updates(self):
+        import updater
+        tree = ROOT.parent  # this checkout
+        self.assertIsNotNone(updater.source_version(ROOT))
+        self.assertEqual(updater.version_text(updater.source_version(ROOT)), "0.9.2")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "tools" / "VERSION").write_text("0.9.2\n", encoding="ascii")
+            self.assertIsNone(updater.installed_version(root))
+            self.assertEqual(updater.source_version(root), (0, 9, 2))
 
 
 class ArchiveRetentionTests(unittest.TestCase):

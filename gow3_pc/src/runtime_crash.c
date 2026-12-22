@@ -432,6 +432,10 @@ static void crash_append_header(Builder *b, int kind, const char *reason, const 
     bprintf(b, "Uncharted PC port crash report\n");
     bprintf(b, "Kind: %s\n", crash_kind_name(kind));
     bprintf(b, "Reason: %s\n", reason && *reason ? reason : "unknown");
+    const char *port_version = getenv("GOW3_PORT_VERSION");
+    if (port_version && *port_version) {
+        bprintf(b, "Port version: %s\n", port_version);
+    }
     bprintf(b, "Time (UTC, process start): %s\n", g_utc_time);
     bprintf(b, "Process: %llu\n", (unsigned long long)crash_pid());
     if (g_guest_size) {

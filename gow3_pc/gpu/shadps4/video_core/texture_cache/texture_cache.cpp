@@ -697,6 +697,43 @@ void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
         FreeImage(id);
     }
     unmapping_images = false;
+    // gow3 (Mevlock 89d43eb4): unmapped memory holds no depth array any more.
+    for (auto it = depth_array_layers.begin(); it != depth_array_layers.end();) {
+        it = it->first >= cpu_addr && it->first < cpu_addr + size ? depth_array_layers.erase(it)
+                                                                  : std::next(it);
+    }
+}
+
+// gow3 (Mevlock 670bf18f, 33de4f47): U2/U3 keep all their point-light shadow maps as one depth
+// array (16 layers) at a fixed address and switch the whole array's size as the camera turns.
+// A new image of the other size used to start with one layer and be recreated, copied, once for
+// every further layer drawn that frame: the layers drawn earlier were lost, so those lights lost
+// their shadows and dropped out for a frame. A depth image made at an address that has held a
+// deeper array gets all those layers at once; the game redraws every layer each frame.
+// The padding stays within twice the bytes a request at the address covered: U2 later keeps a
+// single 4096x4096 shadow map at an address that held a 16-layer array (16 layers would cover
+// 1 GiB of the game's CPU data and force whole-image checks). U3's 1024/1280 switch stays below
+// that cap.
+void TextureCache::PadDepthLayers(ImageInfo& info, const ImageInfo& requested) {
+    static const bool pad = [] {
+        const char* env = std::getenv("GOW3_DEPTH_ARRAY_PAD");
+        return !(env && env[0] == '0');
+    }();
+    if (!pad || !info.props.is_depth) {
+        return;
+    }
+    auto& seen = depth_array_layers[info.guest_address];
+    seen.layers = std::max(seen.layers, requested.resources.layers);
+    seen.bytes = std::max<u64>(seen.bytes, requested.guest_size);
+    const u64 slice = info.guest_size / std::max(1u, info.resources.layers);
+    const u32 fits = slice ? static_cast<u32>(std::min<u64>(2 * seen.bytes / slice, 2048)) : 0;
+    const u32 cap = std::max(requested.resources.layers, fits);
+    const u32 layers =
+        std::clamp(std::max(info.resources.layers, seen.layers), requested.resources.layers, cap);
+    if (layers != info.resources.layers) {
+        info.resources.layers = layers;
+        info.UpdateSize();
+    }
 }
 
 ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, BindingType binding,
@@ -753,6 +790,7 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         new_info.resources.layers =
             std::max(requested_info.resources.layers, cache_image.info.resources.layers);
         new_info.UpdateSize();
+        PadDepthLayers(new_info, requested_info);
         const auto new_image_id = slot_images.insert(instance, runtime, slot_image_views, new_info);
         RegisterImage(new_image_id);
         // gow3 18 Oct 2026: the insert moves every image when the slot vector grows (Reserve), so
@@ -1160,7 +1198,14 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         if (cache_image.info.guest_address != info.guest_address) {
             continue;
         }
-        if (cache_image.info.guest_size != info.guest_size) {
+        // gow3 (Mevlock 670bf18f): a depth array made with more layers answers a request for
+        // fewer layers of the same size and format.
+        const bool deeper_depth_array =
+            info.props.is_depth && cache_image.info.props.is_depth &&
+            cache_image.info.resources.levels == info.resources.levels &&
+            cache_image.info.resources.layers >= info.resources.layers &&
+            cache_image.info.guest_size >= info.guest_size;
+        if (cache_image.info.guest_size != info.guest_size && !deeper_depth_array) {
             continue;
         }
         if (cache_image.info.size != info.size) {
@@ -1281,7 +1326,11 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     }
     // Create and register a new image
     if (!image_id) {
-        image_id = slot_images.insert(instance, runtime, slot_image_views, info);
+        auto new_info = info;
+        if (desc.type == BindingType::DepthTarget) {
+            PadDepthLayers(new_info, info);
+        }
+        image_id = slot_images.insert(instance, runtime, slot_image_views, new_info);
         RegisterImage(image_id);
     }
 
