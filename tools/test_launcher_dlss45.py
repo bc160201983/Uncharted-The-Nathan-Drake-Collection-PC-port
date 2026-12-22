@@ -221,6 +221,18 @@ class LauncherDlss45Tests(unittest.TestCase):
         self.assertEqual(app.ini["rcas_strength"], "75")
         self.assert_dlss45_disabled(app)
 
+    def test_long_upscaling_and_dlss_preset_lists_use_compact_dropdowns(self):
+        app = self.make_app("upscaler=dlss\nfsr1=0\nsharpen=1\nsharpness=0.30\n"
+                            "rcas=1\nrcas_strength=75\n", DLSS45)
+        self.assertIsInstance(app.widgets["upscaling"], launcher.Dropdown)
+        self.assertIsInstance(app.widgets["dlss_preset"], launcher.Dropdown)
+        self.assertIn("DLSS 4.5 (310.9.16)", app.widgets["upscaling"].cget("text"))
+        self.assertTrue(app.dlss_preset_row.winfo_manager())
+        app.widgets["dlss_preset"].set("k")
+        self.assertIn("Preset K - Transformer", app.widgets["dlss_preset"].cget("text"))
+        app.change_upscaling("fsr3")
+        self.assertFalse(app.dlss_preset_row.winfo_manager())
+
 
 if __name__ == "__main__":
     unittest.main()

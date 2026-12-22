@@ -1822,6 +1822,13 @@ class Dropdown(tk.Label):
         self.bind("<Enter>", lambda e: self.config(bg=PANEL_HI))
         self.bind("<Leave>", lambda e: self.config(bg=PANEL))
 
+    def set_options(self, options, value=None):
+        """Replace the available choices/labels (GPU detection or a DLL update changed them)."""
+        self.options = list(options)
+        if value is not None:
+            self.value = value
+        self.set(self.value)
+
     def set(self, value, notify=False):
         self.value = value
         label = next((label for option, label in self.options if option == value), value)
@@ -2021,7 +2028,7 @@ class Launcher:
         widgets = getattr(self, "widgets", {})
         gpu = getattr(self, "gpu_name", None)
         upscaling_widget = widgets.get("upscaling")
-        if isinstance(upscaling_widget, Segmented):
+        if isinstance(upscaling_widget, (Segmented, Dropdown)):
             options = upscaling_options(gpu)
             values = {value for value, _ in options}
             choice = upscaling_choice(self.ini)
@@ -2704,9 +2711,8 @@ class Launcher:
         self.render_size_note.pack(side="top", fill="x", pady=(0, self.px(10)))
         self.refresh_render_size()
         def upscaling(parent):
-            return Segmented(parent, upscaling_options(getattr(self, "gpu_name", None)),
-                             upscaling_choice(self.ini), self.change_upscaling,
-                             self.f_small)
+            return Dropdown(parent, upscaling_options(getattr(self, "gpu_name", None)),
+                            upscaling_choice(self.ini), self.change_upscaling, self.f_small)
         self.widgets["upscaling"] = self.row(
             page, "Upscaling",
             "More FPS: the game draws below the resolution and each frame is upscaled to it; the HUD and "
@@ -2736,9 +2742,9 @@ class Launcher:
 
         # NVIDIA DLSS driver preset hint: shown when Upscaling is DLSS.
         def dlss_preset(parent):
-            return Segmented(parent, display.DLSS_PRESET_OPTIONS,
-                             self.ini.get("dlss_preset", "default"),
-                             lambda v: self.change("dlss_preset", v), self.f_small)
+            return Dropdown(parent, display.DLSS_PRESET_OPTIONS,
+                            self.ini.get("dlss_preset", "default"),
+                            lambda v: self.change("dlss_preset", v), self.f_small)
         self.dlss_preset_control = self.row(
             page, "DLSS preset",
             "NVIDIA DLSS model preset hint passed to nvngx_dlss.dll "
@@ -2746,6 +2752,7 @@ class Launcher:
             "E/F are the remaining legacy CNN presets (deprecated in the 310.x SDK); "
             "J/K are the first Transformer presets and L/M the second-generation Transformer "
             "presets. Applied live when DLSS is selected.", dlss_preset)
+        self.widgets["dlss_preset"] = self.dlss_preset_control
         self.dlss_preset_row = self.dlss_preset_control.master
         self.dlss_preset_row.pack_forget()
 
