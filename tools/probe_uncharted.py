@@ -686,6 +686,21 @@ DEBUG_MENU_PATCHES = {
     ],
 }
 
+# GitHub #108: the European copy (CUSA02344) contains the Japanese, Korean and Chinese text
+# assets and fonts, but its regional SKU table clears those three language bits in the text
+# availability mask (0x1cdcff -> bits 8/9/13 off), so the in-game language selector hides them.
+# Set those bits in the CUSA02344 table entry for all three 1.02 executables. The pattern is the
+# fixed part of that entry after its title-ID pointer and matches exactly once in each ELF; other
+# regional entries have different values and are not touched. The voice/speech mask is unchanged,
+# so this unlocks text/subtitles only (voice still comes from whatever packs are installed).
+# UNCHARTED_LANGUAGE_UNLOCK=0: leave the retail regional mask unchanged.
+LANGUAGE_MASK_PATCH = (
+    "Uncharted regional copy: unlock Japanese, Korean and Chinese text languages (#108)", [
+        ("02000000 01010100 12000000 ffdc1c00 01c01000", 12,
+         bytes.fromhex("ffdc1c00"), bytes.fromhex("ffff1c00")),
+    ],
+)
+
 
 def cheat_names(executable):
     """The cheats asked for (UNCHARTED_CHEATS, launcher -> Cheats)."""
@@ -1937,6 +1952,8 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
         patches.extend(REWARD_PATCHES.get(executable, []))
     if os.environ.get("UNCHARTED_DEBUG_MENU", "0") == "1":
         patches.extend(DEBUG_MENU_PATCHES.get(executable, []))
+    if os.environ.get("UNCHARTED_LANGUAGE_UNLOCK", "1") != "0":
+        patches.append(LANGUAGE_MASK_PATCH)
     if os.environ.get("UNCHARTED_FOCUS_RESET", "1") != "0":
         patches.extend(FOCUS_NAN_PATCHES.get(executable, []))
     if os.environ.get("UNCHARTED_VEHICLE_SPEED_RESET", "1") != "0":

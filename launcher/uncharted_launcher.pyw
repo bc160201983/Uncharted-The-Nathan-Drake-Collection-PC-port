@@ -343,6 +343,7 @@ FIXED_ON_ENV = {
 }
 LAUNCHER_DEFAULTS = {"game": "u1", "diagnostics": True, "game_dir": "", "check_updates": True, "language": "1",
                      "unlock": False, "parallel_warmup": "off", "qte_hold": False, "debug_menu": False,
+                     "unlock_languages": True,
                      **{key: default for key, (_, default) in HARDENING_TOGGLES.items()}}
 
 
@@ -3539,6 +3540,15 @@ class Launcher:
             "Menus and subtitles in another language: pick it here, then press Square in a game's main "
             "menu to switch. Languages marked + voices are also spoken in your copy of the game.", language)
 
+        def unlock_languages(parent):
+            return Toggle(parent, self.s, self.config.get("unlock_languages", True),
+                          lambda v: self.change_config("unlock_languages", bool(v)))
+        self.row(page, "Unlock Japanese, Korean and Chinese text (experimental)",
+                 "Regional copies such as the European one include these text languages and their fonts but "
+                 "hide them in the in-game selector with a regional mask. On: unlock those three text choices "
+                 "in all three games. Voice is unchanged (only languages whose speech packs are installed are "
+                 "spoken). Turn off to use the retail language list.", unlock_languages)
+
         # GitHub #199/#195/#204/#212: Uncharted 3 too bright on some PCs (pavlikdcx's exposure patch,
         # tools/probe_uncharted.py u3_exposure_patch).
         def u3_exposure(parent):
@@ -4599,6 +4609,7 @@ class Launcher:
         env["UNCHARTED_UNLOCK"] = "1" if self.config.get("unlock", False) else "0"
         env["UNCHARTED_UNLOCK_REWARDS"] = "1" if self.config.get("unlock_rewards", False) else "0"
         env["UNCHARTED_DEBUG_MENU"] = "1" if self.config.get("debug_menu", False) else "0"
+        env["UNCHARTED_LANGUAGE_UNLOCK"] = "1" if self.config.get("unlock_languages", True) else "0"
         env["GOW3_QTE_HOLD"] = "1" if self.config.get("qte_hold", False) else "0"
         # The launching game's HUD placement; the per-game values below keep each game's own
         # setting when the Collection menu switches games.
