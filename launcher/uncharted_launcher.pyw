@@ -3597,11 +3597,13 @@ class Launcher:
         def unlock_languages(parent):
             return Toggle(parent, self.s, self.config.get("unlock_languages", True),
                           lambda v: self.change_config("unlock_languages", bool(v)))
-        self.row(page, "Unlock Japanese, Korean and Chinese text (experimental)",
-                 "Regional copies such as the European one include these text languages and their fonts but "
-                 "hide them in the in-game selector with a regional mask. On: unlock those three text choices "
-                 "in all three games. Voice is unchanged (only languages whose speech packs are installed are "
-                 "spoken). Turn off to use the retail language list.", unlock_languages)
+        self.row(page, "Unlock regionally locked languages",
+                 "Regional copies such as the European one include Japanese, Korean and Chinese text and "
+                 "their fonts but hide them in the in-game selector with a regional mask. On: unlock those "
+                 "text choices in all three games. This unlocks text and subtitles only. Some voice packs "
+                 "may not be installed in your copy: to hear a language spoken, install its voice pack "
+                 "manually with Advanced -> Import language audio (from your own game copy). Turn off to "
+                 "use the retail language list.", unlock_languages)
 
         # GitHub #199/#195/#204/#212: Uncharted 3 too bright on some PCs (pavlikdcx's exposure patch,
         # tools/probe_uncharted.py u3_exposure_patch).

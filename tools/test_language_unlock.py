@@ -31,7 +31,11 @@ class LanguageUnlockTests(unittest.TestCase):
         self.assertIn('"unlock_languages": True', launcher)
         self.assertIn('env["UNCHARTED_LANGUAGE_UNLOCK"] = "1" if self.config.get("unlock_languages", True) else "0"',
                       launcher)
-        self.assertIn("Unlock Japanese, Korean and Chinese text (experimental)", launcher)
+        self.assertIn("Unlock regionally locked languages", launcher)
+        self.assertIn("This unlocks text and subtitles only. Some voice packs ", launcher)
+        self.assertIn("may not be installed in your copy", launcher)
+        self.assertIn("Advanced -> Import language audio", launcher)
+        self.assertNotIn("Unlock Japanese, Korean and Chinese text (experimental)", launcher)
 
 
 if __name__ == "__main__":
