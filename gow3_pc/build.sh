@@ -59,11 +59,16 @@ MINGW*|MSYS*)
           ! -f gpu/third_party/xbyak/xbyak/xbyak.h ]]; then
         git submodule update --init --recursive
     fi
-    for patch in gpu/patches/fsr-vulkan/*.patch; do
-        if ! git -C gpu/third_party/fsr-vulkan apply --reverse --check "$PWD/$patch" 2>/dev/null; then
-            git -C gpu/third_party/fsr-vulkan apply "$PWD/$patch"
-        fi
-    done
+    # tools/build-local.ps1 sets GOW3_SKIP_FSR_PATCHES=1 when its patch-series stamp proves the
+    # submodule already carries this exact patch set; stacked patches can overlap later context,
+    # so per-patch reverse checks are not reliable on an already-patched local worktree.
+    if [[ ${GOW3_SKIP_FSR_PATCHES:-0} != 1 ]]; then
+        for patch in gpu/patches/fsr-vulkan/*.patch; do
+            if ! git -C gpu/third_party/fsr-vulkan apply --reverse --check "$PWD/$patch" 2>/dev/null; then
+                git -C gpu/third_party/fsr-vulkan apply "$PWD/$patch"
+            fi
+        done
+    fi
     cmake_args=(-S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGOW3_PGO="$pgo"
         -DGOW3_LTO="${GOW3_LTO:-OFF}" -DGOW3_PGO_DIR="$pgo_win_dir"
         -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
@@ -77,6 +82,19 @@ MINGW*|MSYS*)
         echo "  LLVM_PROFILE_FILE=$pgo_win_dir/train-%p.profraw"
         echo "set in the environment (snapshots are written every 30 s and at normal exit; %p keeps"
         echo "processes apart), then merge them with tools/pgo_profile.py merge (see --help)."
+    fi
+    target=${GOW3_TARGET:-gow3-probe}
+    if [[ $target != gow3-probe && $target != gow3gpu ]]; then
+        echo "GOW3_TARGET must be gow3-probe or gow3gpu (got '$target')." >&2
+        exit 2
+    fi
+    if [[ $target == gow3gpu ]]; then
+        if ! ninja -C out/gpu gow3gpu > out/gpu-build.log 2>&1; then
+            grep -v '^\[' out/gpu-build.log | tail -40 >&2
+            echo 'Build failed (full log: out/gpu-build.log)' >&2; exit 1
+        fi
+        echo "Built GPU library $PWD/out/gpu/libgow3gpu.a"
+        exit 0
     fi
     if ! ninja -C out/gpu gow3-probe gow3-gpu-capabilities > out/gpu-build.log 2>&1; then
         grep -v '^\[' out/gpu-build.log | tail -40 >&2
