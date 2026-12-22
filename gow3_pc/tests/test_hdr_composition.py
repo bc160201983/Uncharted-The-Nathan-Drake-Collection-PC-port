@@ -14,6 +14,18 @@ def decode(v):
     return math.copysign(a/12.92 if a <= 0.04045 else ((a+0.055)/1.055)**2.4, v)
 
 
+def display_gamma(linear, gamma):
+    """The presentation shader's gamma() curve (sceVideoOutAdjustColor, 1 = sRGB)."""
+    cutoff, a, b, d = 0.0031308, 1.055, 0.055, 12.92
+    exponent = 1.0 / (2.4 + 1.0 - gamma)
+    if gamma > 1.0:
+        tangent = (b / (a * (1.0 - exponent))) ** (1.0 / exponent)
+        slope = a * exponent * tangent ** (exponent - 1.0)
+        return slope * linear if linear < tangent else a * linear ** exponent - b
+    slope = d if gamma == 1.0 else (a * cutoff**exponent - b) / cutoff
+    return slope * linear if linear < cutoff else a * linear**exponent - b
+
+
 def pq(nits):
     """SMPTE ST 2084 inverse EOTF (nits -> PQ signal)."""
     m1, m2 = 0.1593017578125, 78.84375
@@ -156,6 +168,66 @@ class CompositionTests(unittest.TestCase):
         self.assertIn('Hdr10FromLinear', hdr)
         self.assertIn('Hdr10MovieFromStored', hdr)
         self.assertIn('Bt2446aInverse', common)
+
+    def test_sdr_display_gamma_toe_meets_the_curve(self):
+        # Regression: post_process_sdr.frag kept the old d * rgb / gamma toe after the HDR shader
+        # was fixed. At low gamma the toe rose above the curve and dark colours jumped.
+        cutoff = 0.0031308
+        for gamma in (0.1, 0.5, 1.0, 1.5, 2.0):
+            below = display_gamma(cutoff * 0.999, gamma)
+            above = display_gamma(cutoff * 1.001, gamma)
+            self.assertAlmostEqual(below, above, delta=0.001)
+            if gamma == 1.0:
+                for linear in (0.0, 0.0001, cutoff, 0.01, 0.18, 1.0):
+                    self.assertAlmostEqual(display_gamma(linear, 1.0), encode(linear), places=10)
+        # The old toe at gamma 0.1 was ~3x brighter than the curve at the cutoff.
+        old_toe = 12.92 * cutoff / 0.1
+        self.assertGreater(old_toe, display_gamma(cutoff, 0.1) * 2.0)
+        shaders = Path(__file__).resolve().parent.parent / 'gpu/shadps4/video_core/host_shaders'
+        sdr = (shaders / 'post_process_sdr.frag').read_text()
+        self.assertIn('if (pp.gamma > 1.0)', sdr)
+        self.assertIn('const float slope = a * e * pow(xt, e - 1.0);', sdr)
+        self.assertNotIn('d * rgb / pp.gamma', sdr)
+        # gamma > 1 used to make the fixed-cutoff toe negative and crush shadows to black.
+        for gamma in (1.5, 1.8, 2.0):
+            previous = -1.0
+            for linear in (0.0, 0.0001, 0.001, 0.003, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1, 0.18):
+                value = display_gamma(linear, gamma)
+                self.assertGreaterEqual(value, 0.0)
+                self.assertGreaterEqual(value, previous)
+                previous = value
+
+    def test_hdr_output_applies_the_game_display_gamma(self):
+        # In-game Brightness reaches the presenter as sceVideoOutAdjustColor gamma. The HDR10
+        # encode must apply it before PQ encoding, just as the SDR presentation applies it before
+        # writing the SDR signal; otherwise the slider does nothing with HDR output on.
+        white_nits = 203.0
+        for linear in (0.1, 0.18, 0.5, 0.9):
+            at_one = decode(display_gamma(linear, 1.0)) * white_nits
+            brighter = decode(display_gamma(linear, 0.5)) * white_nits
+            darker = decode(display_gamma(linear, 2.0)) * white_nits
+            self.assertAlmostEqual(at_one, linear * white_nits, delta=linear * white_nits * 1e-9)
+            self.assertGreater(brighter, at_one)
+            self.assertLess(darker, at_one)
+        # HDR highlights above paper white keep their unit-gamma storage: brightness changes only
+        # the SDR range, so lowering it cannot turn a 2x/4x highlight brighter.
+        for linear in (1.0, 1.5, 2.0, 4.0, 8.0):
+            for gamma in (0.5, 2.0):
+                stored = encode(linear) if linear > 1.0 else display_gamma(linear, gamma)
+                self.assertAlmostEqual(decode(stored), linear, places=9)
+        # Movie AutoHDR receives the same adjusted SDR signal: at gamma 1 it is unchanged, while
+        # lowering gamma brightens and raising it darkens a mid-grey movie pixel.
+        for code in (0.05, 0.25, 0.5, 0.9):
+            self.assertAlmostEqual(display_gamma(decode(code), 1.0), code, places=9)
+            self.assertGreater(display_gamma(decode(code), 0.5), code)
+            self.assertLess(display_gamma(decode(code), 2.0), code)
+        shaders = Path(__file__).resolve().parent.parent / 'gpu/shadps4/video_core/host_shaders'
+        hdr = (shaders / 'post_process.frag').read_text()
+        self.assertIn('vec3 sdr = mix(gamma(color_linear.rgb), SrgbEncode(color_linear.rgb),', hdr)
+        self.assertIn('greaterThan(color_linear.rgb, vec3(1.0)));', hdr)
+        self.assertIn('Hdr10FromLinear(SrgbDecode(sdr), pp.game_nits, pp.peak_nits)', hdr)
+        self.assertIn('Hdr10MovieFromStored(sdr, pp.video_nits, pp.peak_nits)', hdr)
+        self.assertNotIn('vec3 stored =', hdr)
 
     def test_movie_autohdr_is_bt2446a_inverse_with_video_peak(self):
         # RenoDX's SDR-video AutoHDR (UpscaleVideoPass / BT.2446a inverse): black stays black,

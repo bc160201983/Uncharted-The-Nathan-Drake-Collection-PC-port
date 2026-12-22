@@ -23,10 +23,21 @@ layout (push_constant) uniform settings {
 } pp;
 
 const float cutoff = 0.0031308, a = 1.055, b = 0.055, d = 12.92;
+// The game's display gamma (sceVideoOutAdjustColor, 0.1..2.0; 1 = sRGB) changes the curve's
+// exponent. For gamma <= 1 the linear toe meets the curve at the sRGB cutoff. For gamma > 1
+// the offset curve would cross zero above that fixed cutoff, so use its tangent from the
+// origin instead: output stays non-negative, continuous and increasing in the shadows.
 vec3 gamma(vec3 rgb) {
+    const float e = 1.0 / (2.4 + 1.0 - pp.gamma);
+    if (pp.gamma > 1.0) {
+        const float xt = pow(b / (a * (1.0 - e)), 1.0 / e);
+        const float slope = a * e * pow(xt, e - 1.0);
+        return mix(a * pow(rgb, vec3(e)) - b, slope * rgb, lessThan(rgb, vec3(xt)));
+    }
+    const float slope = pp.gamma == 1.0 ? d : (a * pow(cutoff, e) - b) / cutoff;
     return mix(
-        a * pow(rgb, vec3(1.0 / (2.4 + 1.0 - pp.gamma))) - b,
-        d * rgb / pp.gamma,
+        a * pow(rgb, vec3(e)) - b,
+        slope * rgb,
         lessThan(rgb, vec3(cutoff))
     );
 }
