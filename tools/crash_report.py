@@ -2,10 +2,31 @@
 companion of tools/hang_report.py).
 
 The runtime (gow3_pc/src/runtime_crash.c) writes crash-<utc>-<pid>[-n].txt and, on Windows, a
-matching .dmp into GOW3_CRASH_DIR before the process ends. Nothing here uploads anything: these
-helpers only find the files a run produced, bound the folder's size and append their paths to the
-run log so the launcher can surface them in its crash message."""
+matching .dmp into GOW3_CRASH_DIR before the process ends. The file helpers below upload nothing:
+they find the files a run produced, bound the folder's size and append their paths to the run log
+so the launcher can surface them in its crash message.
+
+For GitHub bug reports, build_report() turns the crash, hardware data and log excerpts into a
+ready-to-paste issue body, and issue_url() builds GitHub's new-issue form link with the title and
+a compact body prefilled. Opening that link sends the prefilled text to GitHub in the URL (and it
+stays in browser history); the player still reviews and submits the issue. GitHub's web form
+cannot attach files from a URL, so the launcher also copies the full text to the clipboard, saves
+a local bundle and asks the player to drag the real boot.log, crash report and optional crash
+dump into the opened issue."""
 from pathlib import Path
+import os
+import platform
+import re
+import time
+from urllib.parse import urlencode
+
+
+REPO = "bc160201983/Uncharted-The-Nathan-Drake-Collection-PC-port"
+NEW_ISSUE_URL = f"https://github.com/{REPO}/issues/new"
+ISSUE_TEMPLATE_URL = f"https://github.com/{REPO}/blob/main/.github/ISSUE_TEMPLATE/crash-report.md"
+MAX_URL_LENGTH = 6000
+MAX_LOG_CHARS = 3500
+MAX_REPORT_CHARS = 5000
 
 
 KEEP_REPORTS = 10
@@ -88,3 +109,247 @@ def append_log(log_path, reports, dumps):
         return
     with open(log_path, "ab") as log:
         log.write(("\n" + "\n".join(lines) + "\n").encode("utf-8"))
+
+
+# ---- Automated GitHub crash report ---------------------------------------------------------
+
+def _windows_hardware():
+    """CPU, GPU and RAM names without spawning a process (the crash dialog must stay responsive)."""
+    result = {}
+    try:
+        import winreg
+    except ImportError:
+        return result
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+            result["CPU"] = str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+    except OSError:
+        pass
+    try:
+        gpus = []
+        base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as root:
+            index = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(root, index)
+                except OSError:
+                    break
+                index += 1
+                if not name.isdigit():
+                    continue
+                try:
+                    with winreg.OpenKey(root, name) as key:
+                        value = str(winreg.QueryValueEx(key, "DriverDesc")[0]).strip()
+                except OSError:
+                    continue
+                if value and value not in gpus:
+                    gpus.append(value)
+        if gpus:
+            result["GPU"] = " / ".join(gpus)
+    except OSError:
+        pass
+    try:
+        import ctypes
+
+        class MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            gib = status.ullTotalPhys / (1024 ** 3)
+            result["RAM"] = f"{gib:.1f} GiB"
+    except (AttributeError, OSError, ValueError):
+        pass
+    return result
+
+
+def hardware_info():
+    """A short hardware/OS summary for the crash template. Never raises."""
+    info = {
+        "OS": f"{platform.system()} {platform.release()} ({platform.version()})".strip(),
+        "CPU": platform.processor() or platform.machine() or "unknown",
+        "GPU": "unknown",
+        "RAM": "unknown",
+    }
+    if os.name == "nt":
+        info.update({key: value for key, value in _windows_hardware().items() if value})
+    return info
+
+
+def _read_excerpt(path, max_chars, max_lines=100):
+    try:
+        text = Path(path).read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = text.splitlines()
+    if len(lines) > max_lines:
+        text = "\n".join(lines[-max_lines:])
+        text = "… (earlier lines omitted)\n" + text
+    if len(text) > max_chars:
+        text = "… (start omitted)\n" + text[-max_chars:]
+    return text.rstrip()
+
+
+def _short_title(reason, game, version):
+    who = (game or "Uncharted").strip()
+    ver = f"port {version}" if version else "port version unknown"
+    return f"[Crash] {who} ({ver})"
+
+
+def _table_value(value):
+    return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _code_block(text):
+    """A fenced code block whose fence is longer than any backtick run in the text, so log lines
+    containing ``` cannot end the block and turn into Markdown headings."""
+    text = str(text).rstrip()
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [fence + "text", text, fence]
+
+
+def _compose_body(reason, hardware, files, version, game, game_version, region, settings,
+                  report_text, log_text):
+    lines = [
+        "## What were you doing when it crashed?",
+        "<!-- Please describe what you were doing, and whether it happens every time. -->",
+        "",
+        "## Crash details",
+    ]
+    lines += _code_block((reason or "The game stopped unexpectedly.").strip())
+    lines += [
+        "",
+        "## Hardware and software",
+        "| | |",
+        "| --- | --- |",
+        f"| Port version | {_table_value(version or 'unknown')} |",
+    ]
+    if game:
+        lines.append(f"| Game | {_table_value(game)} |")
+    if game_version or region:
+        detail = " / ".join(part for part in (game_version, region) if part)
+        lines.append(f"| Game version | {_table_value(detail)} |")
+    for key in ("OS", "CPU", "GPU", "RAM"):
+        lines.append(f"| {key} | {_table_value(hardware.get(key, 'unknown'))} |")
+    if settings:
+        lines += ["", "### Settings"] + _code_block(settings.strip())
+    lines += [
+        "",
+        "## Files to attach",
+        "GitHub's web form cannot attach files from a link. Drag these files into this issue "
+        "from the folder the launcher opened:",
+    ]
+    names = [Path(path).name for path in files]
+    if names:
+        lines += [f"- [ ] `{name}`" for name in names]
+    else:
+        lines.append("- [ ] boot.log from the game's log folder")
+        lines.append("- [ ] the crash report and crash dump (if the launcher showed paths for them)")
+    lines += ["", "Crash report template: " + ISSUE_TEMPLATE_URL]
+    if report_text:
+        lines += ["", "## Crash report excerpt"] + _code_block(report_text)
+    if log_text:
+        lines += ["", "## boot.log excerpt (last lines)"] + _code_block(log_text)
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def build_report(reason, *, boot_log=None, report_path=None, dump_path=None, hardware=None,
+                 version="", game="", game_version="", region="", settings="", created=None):
+    """Build a GitHub-ready crash report.
+
+    Returns {"title", "body", "url_body", "files", "hardware", "created", "bundle_name"}.
+    `body` is the full report for the clipboard/bundle; `url_body` uses shorter excerpts so the
+    prefilled GitHub link keeps hardware, crash details, the attachment list and the newest log
+    lines without hitting URL length limits. `files` lists only files that exist on disk."""
+    created = created or time.strftime("%Y-%m-%d %H:%M:%S")
+    hardware = dict(hardware or hardware_info())
+    files = []
+    for path in (boot_log, report_path, dump_path):
+        if path and Path(path).is_file():
+            files.append(str(Path(path)))
+    report_text = _read_excerpt(report_path, MAX_REPORT_CHARS) if report_path else ""
+    log_text = _read_excerpt(boot_log, MAX_LOG_CHARS) if boot_log else ""
+    body = _compose_body(reason, hardware, files, version, game, game_version, region, settings,
+                         report_text, log_text)
+    url_report = _read_excerpt(report_path, 1000) if report_path else ""
+    url_log = _read_excerpt(boot_log, 1200, max_lines=30) if boot_log else ""
+    url_body = _compose_body(reason, hardware, files, version, game, game_version, region, "",
+                             url_report, url_log)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return {
+        "title": _short_title(reason, game, version),
+        "body": body,
+        "url_body": url_body,
+        "files": files,
+        "hardware": hardware,
+        "created": created,
+        "bundle_name": f"crash-report-{stamp}.md",
+    }
+
+
+def write_bundle(report, folder):
+    """Save the full report text beside the crash files and return its path. Raises OSError when
+    the folder or file cannot be written."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / report.get("bundle_name", "crash-report.md")
+    if path.exists():
+        stem, suffix = path.stem, path.suffix
+        number = 2
+        while path.exists():
+            path = folder / f"{stem}-{number}{suffix}"
+            number += 1
+    text = f"# {report.get('title', 'Crash report')}\n\n{report.get('body', '')}"
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return path
+
+
+def _shorten_markdown(body, limit):
+    """A prefix of `body` at a line boundary, with an open code fence closed."""
+    if limit <= 0:
+        return ""
+    cut = body.rfind("\n", 0, limit)
+    if cut < 0:
+        cut = limit
+    prefix = body[:cut].rstrip()
+    fences = sum(1 for line in prefix.splitlines() if re.match(r"^\s*`{3,}", line))
+    if fences % 2:
+        prefix += "\n```"
+    return prefix
+
+
+def issue_url(title, body, max_length=MAX_URL_LENGTH):
+    """GitHub new-issue URL with the title and body prefilled. If even the compact body is too
+    long for a reliable URL, shorten at a line boundary and close any open code fence."""
+    def make(candidate):
+        return NEW_ISSUE_URL + "?" + urlencode({"title": title, "body": candidate})
+
+    url = make(body)
+    if len(url) <= max_length:
+        return url
+    note = "\n\n… (the rest of this report was shortened to fit this GitHub link.)\n"
+    low, high = 0, len(body)
+    best = make(note)
+    while low <= high:
+        middle = (low + high) // 2
+        candidate = make(_shorten_markdown(body, middle) + note)
+        if len(candidate) <= max_length:
+            best = candidate
+            low = middle + 1
+        else:
+            high = middle - 1
+    return best

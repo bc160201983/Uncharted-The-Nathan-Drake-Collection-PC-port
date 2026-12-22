@@ -40,7 +40,9 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "launcher" / "assets"
 DEFAULT_GAME_DIR = ROOT / "game" / "CUSA02344" / "uroot"
 STARTER_EXE = ROOT / "Uncharted Launcher.exe"  # the packaged build's starter (tools/package_windows.py)
-USER_DIR = ROOT / "analysis" / "uncharted-user"
+ANALYSIS_DIR = (Path(os.environ["RECOMPLAUNCHER_DATA"]) / "analysis"
+                if os.environ.get("RECOMPLAUNCHER_DATA") else ROOT / "analysis")
+USER_DIR = ANALYSIS_DIR / "uncharted-user"
 INI_FILE = USER_DIR / "probe.ini"
 RUN_SCRIPT = ROOT / "tools" / "probe_uncharted.py"
 PREFIX_CONFIG_FILE = Path(os.environ.get("APPDATA", Path.home())) / "Uncharted Launcher" / "launcher.json"
@@ -50,6 +52,47 @@ PREFIX_CONFIG_FILE = Path(os.environ.get("APPDATA", Path.home())) / "Uncharted L
 PORTABLE_CONFIG_FILE = USER_DIR / "launcher.json"
 # Uncharted 2's net games for the Multiplayer page (the co-op research's *net-games* table).
 NET_GAMES_FILE = ROOT / "launcher" / "net_games.json"
+REPO_URL = "https://github.com/bc160201983/Uncharted-The-Nathan-Drake-Collection-PC-port"
+NEW_ISSUE_URL = REPO_URL + "/issues/new"
+CRASH_TEMPLATE_URL = REPO_URL + "/blob/main/.github/ISSUE_TEMPLATE/crash-report.md"
+
+
+def crash_report_paths(reason):
+    """The crash/hang report and optional crash dump paths from crash_reason()'s message."""
+    report = dump = None
+    lines = (reason or "").splitlines()
+    for index, line in enumerate(lines):
+        if report is None and (line.startswith("The game crashed.") or line.startswith("The game froze.")):
+            report = next((value.strip() for value in lines[index + 1:] if value.strip()), None)
+        if dump is None and line.startswith("Crash dump: "):
+            value = line.split(": ", 1)[1].strip()
+            if value and not value.startswith("not written"):
+                dump = value
+    return report, dump
+
+
+def managed_by_recomplauncher():
+    """RecompLauncher installs and updates the port itself; its self-updater must stay off."""
+    return os.environ.get("RECOMPLAUNCHER") == "1"
+
+
+def fallback_crash_text(reason, log=None, report_path=None, dump_path=None, error=""):
+    """Manual crash-report text for when the automated helper cannot run."""
+    lines = ["## Crash details", "```text", (reason or "The game stopped unexpectedly.").replace("```", "'''").strip(),
+             "```", "", "## Hardware and software",
+             "Please fill in Windows version, CPU, GPU/driver and RAM (the automatic collector was unavailable).",
+             "", "## Files to attach",
+             "GitHub cannot attach files from a link; drag these files into the issue after opening it:"]
+    files = [path for path in (log, report_path, dump_path) if path and Path(path).is_file()]
+    if files:
+        lines += [f"- [ ] `{Path(path).name}`" for path in files]
+    else:
+        lines += ["- [ ] boot.log from the game's log folder", "- [ ] the crash report and crash dump"]
+    lines += ["", "Open a new GitHub issue: " + NEW_ISSUE_URL,
+              "Crash report template: " + CRASH_TEMPLATE_URL]
+    if error:
+        lines += ["", "Automatic report helper error: " + str(error)]
+    return "\n".join(lines) + "\n"
 
 
 def wine_kernel32():
@@ -149,7 +192,7 @@ def shared_config_file():
     return Path(folder) / "uncharted-launcher" / "launcher.json" if folder else None
 
 
-CONFIG_FILE = (PORTABLE_CONFIG_FILE if PORTABLE_CONFIG_FILE.is_file()
+CONFIG_FILE = (PORTABLE_CONFIG_FILE if os.environ.get("RECOMPLAUNCHER") == "1" or PORTABLE_CONFIG_FILE.is_file()
                else (WINE and shared_config_file()) or PREFIX_CONFIG_FILE)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 APP_TITLE = "Uncharted: The Nathan Drake Collection"
@@ -1179,7 +1222,7 @@ def gpu_log_info():
     """The graphics card the game used last, as its log names it: {"name", "integrated"}.
     None when no log has it. The log lists every card as "GPU 0: <name> (DiscreteGpu)" and the one
     chosen as "GPU: using <name>"; the kind is None when the log predates that line."""
-    logs = [ROOT / "analysis" / g["log"] / "boot.log" for g in GAMES]
+    logs = [ANALYSIS_DIR / g["log"] / "boot.log" for g in GAMES]
     for log in sorted((log for log in logs if log.exists()), key=lambda p: p.stat().st_mtime, reverse=True):
         name, kinds = None, {}
         try:
@@ -1824,11 +1867,15 @@ class Launcher:
         self.dll_check_result = None
         self.dll_check_note = None
         self.dll_warnings = []
-        try:
-            self.dlls = dlls.DllManager(ROOT)
-            self.dll_results = self.dlls.local_results()
-        except Exception as error:
-            self.dll_setup_error = str(error) or error.__class__.__name__
+        managed = managed_by_recomplauncher()
+        if managed:
+            self.dll_setup_error = "Managed by RecompLauncher; vendor DLL updates are disabled here."
+        else:
+            try:
+                self.dlls = dlls.DllManager(ROOT)
+                self.dll_results = self.dlls.local_results()
+            except Exception as error:
+                self.dll_setup_error = str(error) or error.__class__.__name__
         root.title(f"{APP_TITLE} - Launcher by BilalReloaded")
         root.configure(bg=BG)
         root.resizable(True, True)
@@ -1851,10 +1898,11 @@ class Launcher:
         self.update_release = None
         self.update_busy = False
         self.update_result = None
-        root.after(3000, lambda: updater.cleanup(ROOT))
-        if self.config.get("check_updates", True) and not direct:
+        if not managed:
+            root.after(3000, lambda: updater.cleanup(ROOT))
+        if self.config.get("check_updates", True) and not direct and not managed:
             root.after(1500, self.check_updates)
-        if self.dlls is not None and self.config.get("check_updates", True) and not direct:
+        if self.dlls is not None and self.config.get("check_updates", True) and not direct and not managed:
             root.after(2500, lambda: self.check_dll_updates(manual=False))
         if not direct:
             self.detect_gpu()
@@ -3615,10 +3663,16 @@ class Launcher:
         section("STEAM", (("Add to Steam", lambda: self.add_to_steam(per_game=False)),
                           ("Add games to Steam", lambda: self.add_to_steam(per_game=True))),
                 "A non-Steam game in your library: the Collection, or one entry per game.")
+        section("STEAM - ADD ONE GAME", (
+            ("Add Drake's Fortune", lambda: self.add_to_steam(single="u1")),
+            ("Add Among Thieves", lambda: self.add_to_steam(single="u2")),
+            ("Add Drake's Deception", lambda: self.add_to_steam(single="u3"))),
+                "Adds only that game; other individual entries stay. Its library title uses the game's own logo.")
         section("FOLDERS", (("Open log folder", self.open_logs), ("Open save folder", self.open_saves),
                             ("Change game folder", self.choose_game_dir),
                             ("Install game from .pkg", self.install_game_pkg),
-                            ("Check game files", self.check_game_files)))
+                            ("Check game files", self.check_game_files),
+                            ("Import language audio", self.import_voice_packs)))
         self.game_dir_label = tk.Label(page, text=f"Game files: {self.game_dir()}", font=self.f_small,
                                        bg=BG, fg=DIM, anchor="w")
         self.game_dir_label.pack(side="top", fill="x", pady=(self.px(6), 0))
@@ -3972,6 +4026,11 @@ class Launcher:
         used offline and any failure is shown, never raised into the UI.  The automatic startup
         check only checks the components needed by the selected upscaler/frame-generation role;
         the manual action checks every component this launcher can load."""
+        if managed_by_recomplauncher():
+            if manual:
+                messagebox.showinfo(APP_TITLE, "RecompLauncher manages this copy; vendor DLL updates are "
+                                               "disabled here.")
+            return
         if self.dlls is None:
             return
         if self.dll_check_busy:
@@ -4152,6 +4211,11 @@ class Launcher:
     # -- updates (launcher/updater.py) ------------------------------------------------------
 
     def check_updates(self, manual=False):
+        if managed_by_recomplauncher():
+            if manual:
+                messagebox.showinfo(APP_TITLE, "RecompLauncher keeps this copy up to date. "
+                                               "Use RecompLauncher to install updates.")
+            return
         current = updater.installed_version(ROOT)
         if current is None:
             if manual:
@@ -4697,7 +4761,7 @@ class Launcher:
         self.root.after(150, self.poll)
 
     def latest_log(self):
-        logs = [ROOT / "analysis" / g["log"] / "boot.log" for g in GAMES]
+        logs = [ANALYSIS_DIR / g["log"] / "boot.log" for g in GAMES]
         logs = [log for log in logs if log.exists()]
         return max(logs, key=lambda p: p.stat().st_mtime) if logs else None
 
@@ -4863,10 +4927,158 @@ class Launcher:
                     reason += (f"\n\nYour game is version {version.lstrip('0')} without update 1.02, so most of "
                                "the port's crash fixes are skipped. Install update 1.02 first (Advanced -> "
                                "GAME UPDATE).")
-                if messagebox.askyesno(APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\nOpen the log folder?"):
+                if crashed or froze:
+                    if messagebox.askyesno(
+                            APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\n"
+                            "Create a GitHub crash report now?\n\n"
+                            "Yes opens the GitHub issue form with your hardware data, crash details and log "
+                            "excerpts already filled in. You only need to drag the files into the issue and "
+                            "press Submit.\n\n"
+                            "No lets you open the log folder instead."):
+                        self.report_crash(reason)
+                    elif messagebox.askyesno(APP_TITLE, "Open the log folder?"):
+                        self.open_logs()
+                elif messagebox.askyesno(APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\nOpen the log folder?"):
                     self.open_logs()
         if self.direct:
             self.root.after(200, self.root.destroy)
+
+    def report_crash(self, reason):
+        """Offer the automated GitHub crash report: prefill the new-issue form, copy the full text
+        to the clipboard, save a bundle and open the crash folder for drag-and-drop attachments.
+        GitHub's web form cannot attach files from a URL, so this never pretends they were sent."""
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("crash_report", ROOT / "tools" / "crash_report.py")
+            report_helper = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(report_helper)
+        except Exception as error:  # the helper is optional: the player still gets the text
+            self.manual_crash_report(reason, f"{type(error).__name__}: {error}")
+            return
+        report_path, dump_path = crash_report_paths(reason)
+        log = self.latest_log()
+        try:
+            game = self.current_game()
+            game_name = game.get("name", "Uncharted")
+            game_version = app_version(self.game_dir()) or ""
+            version = ""
+            try:
+                installed = updater.installed_version(ROOT)
+                version = updater.version_text(installed) if installed else ""
+            except Exception:
+                pass
+            try:
+                settings = json.dumps(self.game_settings(), ensure_ascii=False, indent=2, default=str)
+            except Exception:
+                settings = ""
+            report = report_helper.build_report(
+                reason, boot_log=log, report_path=report_path, dump_path=dump_path,
+                version=version, game=game_name, game_version=game_version, settings=settings)
+            folder = (Path(report_path).parent if report_path else
+                      log.parent if log else ANALYSIS_DIR)
+            try:
+                bundle = report_helper.write_bundle(report, folder)
+            except OSError:
+                bundle = None
+            url = report_helper.issue_url(report["title"], report.get("url_body", report["body"]))
+        except Exception as error:
+            self.manual_crash_report(reason, f"{type(error).__name__}: {error}")
+            return
+        copied = self.copy_clipboard(report["body"])
+        try:
+            opened = bool(webbrowser.open(url, new=2))
+        except Exception:
+            opened = False
+        files = report.get("files", [])
+        attachment_list = "\n".join(f"- {path}" for path in files) if files else \
+            "- boot.log from the opened log folder"
+        bundle_line = f"\n\nA copy of the full report was saved to:\n{bundle}" if bundle else ""
+        clipboard_line = ("The complete report text is on your clipboard, ready to paste with Ctrl+V."
+                          if copied else
+                          "Copy the report from the saved file if the issue body is empty or shortened.")
+        folder_opened = False
+        try:
+            os.startfile(str(folder))
+            folder_opened = True
+        except (OSError, AttributeError):
+            pass
+        text_window = False
+        if not copied and bundle is None:
+            self.show_text_report("Crash report - copy this into GitHub", report["body"])
+            text_window = True
+        if copied:
+            clipboard_line = ("The complete report text is on your clipboard, ready to paste with Ctrl+V if "
+                              "you want the full excerpts.")
+        elif text_window:
+            clipboard_line = "The full report is open in the separate crash report window; copy it from there."
+        else:
+            clipboard_line = "The full report was saved to the file shown below."
+        where = "from the opened folder" if folder_opened else "from these paths"
+        if opened:
+            messagebox.showinfo(
+                APP_TITLE, "The GitHub issue form was opened in your browser with the title and report "
+                "summary already filled in.\n\n" + clipboard_line +
+                f"\n\nGitHub does not let a link attach files, so drag these files {where} "
+                "into the issue before submitting:\n" + attachment_list + bundle_line +
+                "\n\nPlease check the prefilled text, add what you were doing, and press Submit.")
+        else:
+            messagebox.showwarning(
+                APP_TITLE, "The browser could not be opened automatically.\n\n" + clipboard_line +
+                "\n\nOpen this page and paste the report:\n" + report_helper.NEW_ISSUE_URL +
+                f"\n\nThen drag these files {where} into the issue before submitting:\n" + attachment_list +
+                bundle_line +
+                ("\n\nYou can also attach the saved crash-report file itself." if bundle else ""))
+
+    def copy_clipboard(self, text):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.root.update_idletasks()
+            return True
+        except Exception:
+            return False
+
+    def show_text_report(self, title, text):
+        """A scrollable window with the report text, for manual copying if the clipboard or helper
+        failed. Kept open until the player closes it."""
+        window = tk.Toplevel(self.root)
+        window.title(title)
+        window.configure(bg=BG)
+        window.transient(self.root)
+        frame = tk.Frame(window, bg=BG)
+        frame.pack(fill="both", expand=True, padx=self.px(12), pady=self.px(12))
+        scroll = tk.Scrollbar(frame)
+        scroll.pack(side="right", fill="y")
+        widget = tk.Text(frame, wrap="word", width=100, height=28, font=self.f_small, bg=PANEL, fg=TEXT,
+                         insertbackground=TEXT, yscrollcommand=scroll.set)
+        widget.pack(side="left", fill="both", expand=True)
+        scroll.config(command=widget.yview)
+        widget.insert("1.0", text)
+        widget.focus_set()
+        controls = tk.Frame(window, bg=BG)
+        controls.pack(fill="x", padx=self.px(12), pady=(0, self.px(12)))
+        self.flat_button(controls, "Copy report", lambda: self.copy_clipboard(text)).pack(side="left")
+        self.flat_button(controls, "Close", window.destroy).pack(side="right")
+
+    def manual_crash_report(self, reason, error=""):
+        """Give the player ready-to-paste crash text and the GitHub/template links when the
+        automated helper cannot run."""
+        report_path, dump_path = crash_report_paths(reason)
+        log = self.latest_log()
+        text = fallback_crash_text(reason, log, report_path, dump_path, error)
+        copied = self.copy_clipboard(text)
+        self.show_text_report("Crash report - copy this into GitHub", text)
+        folder = Path(report_path).parent if report_path else log.parent if log else ANALYSIS_DIR
+        try:
+            os.startfile(str(folder))
+        except (OSError, AttributeError):
+            pass
+        copy_note = ("The report text is on your clipboard and open in a separate window."
+                     if copied else "The report text is open in a separate window; copy it from there.")
+        messagebox.showwarning(
+            APP_TITLE, f"The automated crash report could not be prepared:\n\n{error}\n\n{copy_note}\n\n"
+            f"Open a new GitHub issue:\n{NEW_ISSUE_URL}\n\nCrash report template:\n{CRASH_TEMPLATE_URL}\n\n"
+            "Attach boot.log, the crash report and the crash dump from the log folder.")
 
     def request_stop(self):
         """Ask the start script to end the game itself (it then removes its temporary view)."""
@@ -4898,7 +5110,7 @@ class Launcher:
 
     def open_logs(self):
         log = self.latest_log()
-        folder = log.parent if log else ROOT / "analysis"
+        folder = log.parent if log else ANALYSIS_DIR
         os.startfile(folder)
 
     def open_saves(self):
@@ -5098,6 +5310,123 @@ class Launcher:
                                                "Next, install update 1.02: GAME UPDATE -> Install from .pkg.")
         poll()
 
+    def import_voice_packs(self):
+        """Copy speech PSARC packs from another Uncharted dump into this game folder (#437).
+        Existing packs are never overwritten; the game loads the same pack names in every region."""
+        if self.process:
+            messagebox.showwarning(APP_TITLE, "Close the game first.")
+            return
+        try:
+            import voice_packs
+        except ImportError as error:
+            messagebox.showerror(APP_TITLE, f"Language audio import is missing a launcher file:\n{error}")
+            return
+        from tkinter import filedialog
+        source = filedialog.askdirectory(
+            title="Choose the other Uncharted dump folder (with u1data/u2data/u3data or CUSA folders)",
+            parent=self.root)
+        if not source:
+            return
+        target = self.game_dir()
+        if not is_game_dir(target):
+            messagebox.showinfo(APP_TITLE, "Select your Uncharted game folder first (Change game folder).")
+            return
+        try:
+            available = voice_packs.find_speech_packs(source)
+        except OSError as error:
+            messagebox.showerror(APP_TITLE, f"Could not read that folder:\n\n{error}")
+            return
+        if not available:
+            messagebox.showerror(APP_TITLE, "No speech packs (*_ps4.psarc) were found there.\n\n"
+                                           "Choose the extracted game folder that contains u1data/u2data/u3data "
+                                           "(or a parent folder with the CUSA folders inside it).")
+            return
+        languages = sorted({pack.name[:-len("_ps4.psarc")] for pack in available.values()
+                            if pack.name.lower().endswith("_ps4.psarc")})
+        dialog = tk.Toplevel(self.root)
+        dialog.title(APP_TITLE)
+        dialog.configure(bg=BG)
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        choice = {"value": None}
+
+        def pick(value):
+            choice["value"] = value
+            dialog.destroy()
+
+        tk.Label(dialog, text="Which speech language should be imported?", font=self.f_body_bold,
+                 bg=BG, fg=TEXT).pack(padx=self.px(22), pady=(self.px(18), self.px(8)))
+        for language_name in languages:
+            count = sum(1 for pack in available.values()
+                        if pack.name.lower().startswith(language_name.lower() + "_"))
+            self.flat_button(dialog, f"{language_name.capitalize()} ({count} pack{'s' if count != 1 else ''})",
+                             lambda l=language_name: pick(l)).pack(fill="x", padx=self.px(22), pady=self.px(3))
+        self.flat_button(dialog, f"All speech packs ({len(available)})", lambda: pick("")).pack(
+            fill="x", padx=self.px(22), pady=self.px(3))
+        self.flat_button(dialog, "Cancel", lambda: pick(None)).pack(fill="x", padx=self.px(22),
+                                                                   pady=(self.px(8), self.px(16)))
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.grab_set()
+        self.root.wait_window(dialog)
+        language = choice["value"]
+        if language is None:
+            return
+        language_arg = language or None
+        try:
+            preview = voice_packs.import_packs(source, target, language=language_arg, dry_run=True)
+        except (ValueError, OSError) as error:
+            messagebox.showerror(APP_TITLE, f"Language audio was not imported:\n\n{error}")
+            return
+        todo = preview.get("to_copy", [])
+        already = preview.get("skipped", [])
+        if not todo:
+            messagebox.showinfo(APP_TITLE, "Every speech pack found for that choice is already present in "
+                                           "your game folder; nothing was changed:\n\n" + "\n".join(already))
+            return
+        try:
+            size = sum(Path(preview["available"][relative]).stat().st_size for relative in todo)
+            size_text = f"{size / (1024 * 1024):.0f} MB"
+        except (OSError, KeyError):
+            size_text = "unknown size"
+        label = language.capitalize() if language else "all languages"
+        if not messagebox.askyesno(
+                APP_TITLE, f"Copy {len(todo)} speech pack(s) ({size_text}) for {label} from:\n{source}\n\n"
+                f"into:\n{target}?\n\nExisting packs are left untouched. You can keep using the launcher while "
+                "the copy runs."):
+            return
+        state = {}
+
+        def work():
+            try:
+                state["result"] = voice_packs.import_packs(source, target, language=language_arg)
+            except Exception as error:
+                state["error"] = str(error) or error.__class__.__name__
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+
+        def poll():
+            if worker.is_alive():
+                self.update_label.config(text=f"Importing {label} speech packs...")
+                self.root.after(200, poll)
+                return
+            self.update_label.config(text=self.update_text())
+            if "error" in state:
+                messagebox.showerror(APP_TITLE, f"Language audio was not imported:\n\n{state['error']}")
+                return
+            result = state["result"]
+            copied = result.get("copied", [])
+            skipped = result.get("skipped", [])
+            text = (f"Copied {len(copied)} speech pack(s) into your game folder:\n\n" + "\n".join(copied) +
+                    "\n\nIn this launcher open Advanced -> Language, choose the spoken language, then start "
+                    "the game and press Square in its main menu to switch to it. Cutscene dialogue comes from "
+                    "the same speech packs. Restart the launcher to refresh the '+ voices' marks.")
+            if skipped:
+                text += "\n\nAlready present and left untouched:\n" + "\n".join(skipped)
+            messagebox.showinfo(APP_TITLE, text)
+
+        self.root.after(200, poll)
+
     def desktop_shortcut(self):
         link, result = self.make_shortcut("Uncharted", APP_TITLE)
         if result.returncode == 0:
@@ -5120,9 +5449,10 @@ class Launcher:
                                 "\n\nEach starts its game directly with the launcher's settings. From a command "
                                 "prompt: \"Uncharted Launcher.exe\" --play u1 (or u2, u3).")
 
-    def add_to_steam(self, per_game=False):
-        """Adds the Collection (or each game, started with --play) to Steam's library as a non-Steam
-        game, with pictures made from the game's own files (launcher/steam_library.py)."""
+    def add_to_steam(self, per_game=False, single=None):
+        """Adds the Collection, all three games, or one game (single='u1'|'u2'|'u3') to Steam's
+        library as non-Steam entries, with pictures made from the game's own files
+        (launcher/steam_library.py). Adding one game keeps other individual entries already added."""
         try:
             import steam_library
         except ImportError as error:
@@ -5134,7 +5464,11 @@ class Launcher:
                                "added now would be lost.\n\nClose Steam completely (Steam menu -> Exit, or "
                                "right-click its icon by the clock -> Exit), then press Retry."):
                 return
-        games = [(game["key"], game["name"]) for game in GAMES] if per_game else None
+        if single:
+            games = [(game["key"], game["name"]) for game in GAMES if game["key"] == single]
+        else:
+            games = [(game["key"], game["name"]) for game in GAMES] if per_game else None
+        keep_games = bool(single)
         targets = steam_library.launch_targets(ROOT, STARTER_EXE, sys.executable,
                                                Path(__file__).resolve(), games)
         names = [steam_library.COLLECTION_NAME] + [game["name"] for game in GAMES]
@@ -5142,7 +5476,8 @@ class Launcher:
         self.root.config(cursor="watch")
         self.root.update_idletasks()
         try:
-            results = steam_library.add_to_steam(targets, ASSETS / "uncharted.ico", game_dir, all_names=names)
+            results = steam_library.add_to_steam(targets, ASSETS / "uncharted.ico", game_dir,
+                                                 all_names=names, keep_games=keep_games)
         except steam_library.SteamError as error:
             if error.kind == "no_steam":
                 text = ("Steam was not found on this PC (no Steam account folder in Steam's userdata). "
@@ -5167,14 +5502,18 @@ class Launcher:
                                                             (result["updated"], "updated"),
                                                             (result["removed"], "replaced")) if count]
             lines.append(f"{who}: {', '.join(changes)}")
-        added = "the three games" if per_game else f"\"{steam_library.COLLECTION_NAME}\""
-        pictures = ("Library pictures come from your game files."
+        added = (games[0][1] if single else "the three games" if per_game
+                 else f"\"{steam_library.COLLECTION_NAME}\"")
+        pictures = ("Library pictures come from your game files; individual games use their own title "
+                    "logo when it is present in their data folder, otherwise the Collection logo is kept."
+                    if (single or per_game) and game_dir else
+                    "Library pictures come from your game files."
                     if game_dir else "No library pictures: choose the game folder first, then add again.")
         backups = [str(result["backup"]) for _, _, result in results if result["backup"]]
         messagebox.showinfo(APP_TITLE, f"Added {added} to Steam:\n" + "\n".join(lines) +
                             f"\n\n{pictures}" +
                             (f"\n\nThe previous list was saved as:\n" + "\n".join(backups) if backups else "") +
-                            f"\n\nStart Steam again: {'they are' if per_game else 'it is'} in your Library.")
+                            f"\n\nStart Steam again: {'they are' if per_game or single else 'it is'} in your Library.")
 
     def reset(self):
         name = self.current_game()["name"]

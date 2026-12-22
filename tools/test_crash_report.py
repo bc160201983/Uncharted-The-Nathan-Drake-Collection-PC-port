@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -161,6 +163,322 @@ class LauncherCrashReasonTests(unittest.TestCase):
         self.assertIn("Fault: write access", reason)
         self.assertIn("Please attach boot.log", reason)
         self.assertIsNone(self.reason_for("Nothing to report\n"))
+
+
+class AutomatedCrashReportTests(unittest.TestCase):
+    def make_files(self, folder, dump=True):
+        boot = folder / "boot.log"
+        boot.write_text("first line\nFault: read access to 0000000000000020\nhost #0 gow3-probe.exe+0x1234\n",
+                        encoding="utf-8")
+        report = folder / "crash-20261222-010000-42.txt"
+        report.write_text("Fault: read access to 0000000000000020\nCrash report test body\n", encoding="utf-8")
+        dump_path = folder / "crash-20261222-010000-42.dmp"
+        if dump:
+            dump_path.write_bytes(b"MDMP")
+        return boot, report, dump_path
+
+    def test_build_report_contains_hardware_crash_and_attachment_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, dump_path = self.make_files(folder)
+            report = crash_report.build_report(
+                "The game crashed. A crash report was saved:\n" + str(report_path) +
+                "\n\nFault: read access to 0000000000000020",
+                boot_log=boot, report_path=report_path, dump_path=dump_path,
+                hardware={"OS": "Windows 11", "CPU": "Test CPU 8-core", "GPU": "Test GPU 16 GB",
+                          "RAM": "32.0 GiB"},
+                version="0.9.0", game="Uncharted 2: Among Thieves", game_version="01.02",
+                settings="hdr=0\nupscaler=dlss")
+            self.assertIn("[Crash]", report["title"])
+            self.assertIn("Uncharted 2", report["title"])
+            self.assertIn("0.9.0", report["title"])
+            self.assertIn("Test CPU 8-core", report["body"])
+            self.assertIn("Test GPU 16 GB", report["body"])
+            self.assertIn("32.0 GiB", report["body"])
+            self.assertIn("Fault: read access", report["body"])
+            self.assertIn("Crash report test body", report["body"])
+            self.assertIn("host #0 gow3-probe.exe+0x1234", report["body"])
+            self.assertIn("hdr=0", report["body"])
+            self.assertIn(crash_report.ISSUE_TEMPLATE_URL, report["body"])
+            for name in ("boot.log", report_path.name, dump_path.name):
+                self.assertIn(name, report["body"])
+            self.assertEqual(report["files"], [str(boot), str(report_path), str(dump_path)])
+
+    def test_missing_dump_is_not_listed_as_attached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, dump_path = self.make_files(folder, dump=False)
+            report = crash_report.build_report(
+                "The game crashed.", boot_log=boot, report_path=report_path, dump_path=dump_path,
+                hardware={"OS": "Windows", "CPU": "CPU", "GPU": "GPU", "RAM": "RAM"},
+                version="0.9.0", game="Uncharted 1")
+            self.assertEqual(report["files"], [str(boot), str(report_path)])
+            self.assertNotIn(dump_path.name, report["body"])
+
+    def test_issue_url_prefills_title_and_body(self):
+        url = crash_report.issue_url("[Crash] Uncharted 1 (port 0.9.0)", "## Hardware\nTest GPU\n")
+        parsed = urlparse(url)
+        self.assertEqual(f"{parsed.scheme}://{parsed.netloc}{parsed.path}", crash_report.NEW_ISSUE_URL)
+        query = parse_qs(parsed.query)
+        self.assertEqual(query["title"], ["[Crash] Uncharted 1 (port 0.9.0)"])
+        self.assertEqual(query["body"], ["## Hardware\nTest GPU\n"])
+        self.assertLessEqual(len(url), crash_report.MAX_URL_LENGTH)
+
+    def test_long_issue_body_is_shortened_but_keeps_the_beginning(self):
+        body = "## Hardware\nTest GPU\n" + ("boot log line\n" * 3000)
+        url = crash_report.issue_url("[Crash] Long report", body)
+        self.assertLessEqual(len(url), crash_report.MAX_URL_LENGTH)
+        query = parse_qs(urlparse(url).query)
+        shortened = query["body"][0]
+        self.assertTrue(shortened.startswith("## Hardware\nTest GPU\n"))
+        self.assertIn("shortened to fit this GitHub link", shortened)
+        self.assertNotIn("clipboard", shortened)
+
+    def test_compact_url_body_fits_and_keeps_newest_log_lines_and_fences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot = folder / "boot.log"
+            boot.write_text("oldest line\n" + "\n".join(f"line {i}" for i in range(500)) +
+                            "\nNEWEST-LOG-LINE\n``` injected heading\n", encoding="utf-8")
+            report_path = folder / "crash-1.txt"
+            report_path.write_text("Fault: test\n" + "report line\n" * 500 + "END-OF-REPORT\n", encoding="utf-8")
+            report = crash_report.build_report(
+                "The game crashed.\n```not a fence", boot_log=boot, report_path=report_path,
+                hardware={"OS": "Windows", "CPU": "CPU", "GPU": "GPU", "RAM": "RAM"},
+                version="0.9.0", game="Uncharted 3", settings="hdr=1\n" + "setting=value\n" * 500)
+            url = crash_report.issue_url(report["title"], report["url_body"])
+            self.assertLessEqual(len(url), crash_report.MAX_URL_LENGTH)
+            body = parse_qs(urlparse(url).query)["body"][0]
+            self.assertIn("Crash details", body)
+            self.assertIn("NEWEST-LOG-LINE", body)
+            self.assertIn("injected heading", body)
+            # Log lines containing ``` must stay inside a longer code fence, not become Markdown.
+            self.assertIn("````text", body)
+            self.assertEqual(body.count("````text"), body.count("\n````\n"))
+            # The full clipboard/bundle body keeps both the end of the report and the full settings.
+            self.assertIn("END-OF-REPORT", report["body"])
+            self.assertIn("setting=value", report["body"])
+            self.assertIn("````text", report["body"])
+
+    def test_issue_url_shortening_closes_an_open_code_fence(self):
+        body = "## Crash details\n```text\n" + ("log line\n" * 3000)
+        url = crash_report.issue_url("[Crash] Fence", body, max_length=1200)
+        self.assertLessEqual(len(url), 1200)
+        shortened = parse_qs(urlparse(url).query)["body"][0]
+        self.assertIn("shortened to fit this GitHub link", shortened)
+        before_note = shortened.split("\n\n…", 1)[0]
+        self.assertTrue(before_note.rstrip().endswith("```"))
+        # The closing fence is a real line, so the note outside is not inside the code block.
+        self.assertIn("\n```", before_note)
+
+    def test_write_bundle_is_unique_and_keeps_full_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            report = {"title": "[Crash] Test", "body": "## Full report\n" + "x" * 20000,
+                      "bundle_name": "crash-report-20261222-010203.md"}
+            first = crash_report.write_bundle(report, folder)
+            second = crash_report.write_bundle(report, folder)
+            self.assertNotEqual(first, second)
+            self.assertIn("[Crash] Test", first.read_text(encoding="utf-8"))
+            self.assertIn("x" * 20000, first.read_text(encoding="utf-8"))
+            for number in range(3, 102):
+                (folder / f"crash-report-20261222-010203-{number}.md").write_text("old", encoding="utf-8")
+            third = crash_report.write_bundle(report, folder)
+            self.assertEqual(third.name, "crash-report-20261222-010203-102.md")
+            self.assertIn("[Crash] Test", third.read_text(encoding="utf-8"))
+
+    def test_hardware_info_never_raises(self):
+        info = crash_report.hardware_info()
+        for key in ("OS", "CPU", "GPU", "RAM"):
+            self.assertIn(key, info)
+            self.assertTrue(info[key])
+
+    def test_launcher_report_flow_prefills_browser_and_clipboard(self):
+        class Root:
+            def __init__(self):
+                self.clipboard = ""
+
+            def clipboard_clear(self):
+                self.clipboard = ""
+
+            def clipboard_append(self, text):
+                self.clipboard += text
+
+            def update_idletasks(self):
+                pass
+
+        class Fake:
+            def __init__(self, log):
+                self.root = Root()
+                self.log = log
+                self.opened_logs = False
+
+            def latest_log(self):
+                return self.log
+
+            def current_game(self):
+                return {"name": "Uncharted: Drake's Fortune", "key": "u1"}
+
+            def game_dir(self):
+                return self.log.parent
+
+            def game_settings(self):
+                return {"upscale": "quality"}
+
+            def open_logs(self):
+                self.opened_logs = True
+
+            def copy_clipboard(self, text):
+                return launcher.Launcher.copy_clipboard(self, text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, dump_path = self.make_files(folder)
+            reason = ("The game crashed. A crash report was saved:\n" + str(report_path) +
+                      "\nCrash dump: " + str(dump_path) + "\n\nFault: read access\n  host #0 gow3-probe.exe+0x1")
+            fake = Fake(boot)
+            with mock.patch.object(launcher.messagebox, "showinfo") as showinfo, \
+                    mock.patch.object(launcher.webbrowser, "open", return_value=True) as browser, \
+                    mock.patch.object(launcher.updater, "installed_version", return_value=(0, 9, 0)), \
+                    mock.patch.object(launcher.os, "startfile", create=True):
+                launcher.Launcher.report_crash(fake, reason)
+            self.assertTrue(browser.called)
+            url = browser.call_args.args[0]
+            query = parse_qs(urlparse(url).query)
+            self.assertIn("[Crash]", query["title"][0])
+            self.assertIn("Uncharted", query["title"][0])
+            self.assertIn("port 0.9.0", query["title"][0])
+            self.assertNotIn("(0,", query["title"][0])
+            self.assertIn("Crash details", query["body"][0])
+            self.assertIn("boot.log", query["body"][0])
+            self.assertIn("Crash report test body", fake.root.clipboard)
+            self.assertIn("upscale", fake.root.clipboard)
+            self.assertNotEqual(fake.root.clipboard, query["body"][0])
+            self.assertTrue(showinfo.called)
+            self.assertFalse(fake.opened_logs)
+            self.assertTrue(list(folder.glob("crash-report-*.md")))
+
+    def test_launcher_report_flow_falls_back_to_manual_when_browser_fails(self):
+        class Root:
+            clipboard = ""
+            def clipboard_clear(self): self.clipboard = ""
+            def clipboard_append(self, text): self.clipboard += text
+            def update_idletasks(self): pass
+
+        class Fake:
+            def __init__(self, log):
+                self.root = Root()
+                self.log = log
+            def latest_log(self): return self.log
+            def current_game(self): return {"name": "Uncharted 2", "key": "u2"}
+            def game_dir(self): return self.log.parent
+            def game_settings(self): return {}
+            def open_logs(self): pass
+            def copy_clipboard(self, text):
+                return launcher.Launcher.copy_clipboard(self, text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, _dump = self.make_files(folder, dump=False)
+            reason = "The game crashed. A crash report was saved:\n" + str(report_path) + "\n\nFault: test"
+            fake = Fake(boot)
+            with mock.patch.object(launcher.messagebox, "showwarning") as warning, \
+                    mock.patch.object(launcher.webbrowser, "open", return_value=False), \
+                    mock.patch.object(launcher.os, "startfile", create=True):
+                launcher.Launcher.report_crash(fake, reason)
+            self.assertTrue(warning.called)
+            text = warning.call_args.args[1]
+            self.assertIn(crash_report.NEW_ISSUE_URL, text)
+            self.assertIn("clipboard", text)
+            self.assertIn("boot.log", text)
+            self.assertIn("Crash details", fake.root.clipboard)
+
+    def test_fallback_text_has_links_and_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, dump_path = self.make_files(folder)
+            text = launcher.fallback_crash_text("The game crashed.\nFault: test", boot, report_path, dump_path,
+                                                "helper missing")
+            for expected in ("Fault: test", crash_report.NEW_ISSUE_URL, crash_report.ISSUE_TEMPLATE_URL,
+                             "boot.log", report_path.name, dump_path.name, "helper missing"):
+                self.assertIn(expected, text)
+
+    def test_manual_fallback_copies_text_and_gives_links(self):
+        class Root:
+            clipboard = ""
+            def clipboard_clear(self): self.clipboard = ""
+            def clipboard_append(self, text): self.clipboard += text
+            def update_idletasks(self): pass
+
+        class Fake:
+            def __init__(self, log):
+                self.root = Root()
+                self.log = log
+                self.shown = None
+            def latest_log(self): return self.log
+            def copy_clipboard(self, text): return launcher.Launcher.copy_clipboard(self, text)
+            def show_text_report(self, title, text): self.shown = (title, text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, _dump = self.make_files(folder, dump=False)
+            fake = Fake(boot)
+            with mock.patch.object(launcher.messagebox, "showwarning") as warning, \
+                    mock.patch.object(launcher.os, "startfile", create=True):
+                launcher.Launcher.manual_crash_report(fake, "The game crashed.\nFault: test", "helper missing")
+            self.assertTrue(warning.called)
+            message = warning.call_args.args[1]
+            self.assertIn(crash_report.NEW_ISSUE_URL, message)
+            self.assertIn(crash_report.ISSUE_TEMPLATE_URL, message)
+            self.assertIn("helper missing", message)
+            self.assertIn("Fault: test", fake.root.clipboard)
+            self.assertIn("Fault: test", fake.shown[1])
+
+    def test_clipboard_and_bundle_failure_still_shows_report_text(self):
+        class Root:
+            def clipboard_clear(self): raise RuntimeError("clipboard busy")
+            def clipboard_append(self, text): raise RuntimeError("clipboard busy")
+            def update_idletasks(self): pass
+
+        class Fake:
+            def __init__(self, log):
+                self.root = Root()
+                self.log = log
+                self.shown = []
+            def latest_log(self): return self.log
+            def current_game(self): return {"name": "Uncharted 1", "key": "u1"}
+            def game_dir(self): return self.log.parent
+            def game_settings(self): return {}
+            def copy_clipboard(self, text): return launcher.Launcher.copy_clipboard(self, text)
+            def show_text_report(self, title, text): self.shown.append((title, text))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, _dump = self.make_files(folder, dump=False)
+            reason = "The game crashed. A crash report was saved:\n" + str(report_path) + "\n\nFault: test"
+            fake = Fake(boot)
+            with mock.patch.object(launcher.messagebox, "showwarning") as warning, \
+                    mock.patch.object(launcher.webbrowser, "open", return_value=False), \
+                    mock.patch.object(launcher.os, "startfile", create=True), \
+                    mock.patch.object(Path, "write_text", side_effect=OSError("read-only")):
+                launcher.Launcher.report_crash(fake, reason)
+            self.assertTrue(fake.shown)
+            self.assertIn("Fault: test", fake.shown[0][1])
+            text = warning.call_args.args[1]
+            self.assertNotIn("saved crash-report file", text)
+            self.assertNotIn("The complete report text is on your clipboard", text)
+            self.assertIn("separate crash report window", text)
+
+    def test_crash_report_paths_from_launcher_reason(self):
+        report, dump = launcher.crash_report_paths(
+            "The game crashed. A crash report was saved:\nC:\\port\\crash-1.txt\n"
+            "Crash dump: C:\\port\\crash-1.dmp\n\nFault: test")
+        self.assertEqual(report, "C:\\port\\crash-1.txt")
+        self.assertEqual(dump, "C:\\port\\crash-1.dmp")
+        report, dump = launcher.crash_report_paths(
+            "The game froze. A report of where it stopped was saved:\nC:\\port\\hang-1.txt\n\nPlease attach")
+        self.assertEqual(report, "C:\\port\\hang-1.txt")
+        self.assertIsNone(dump)
 
 
 def _c_test_binary():

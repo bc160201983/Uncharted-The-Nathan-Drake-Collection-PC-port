@@ -29,7 +29,10 @@ from pathlib import Path
 REPOSITORY = "bc160201983/Uncharted-The-Nathan-Drake-Collection-PC-port"
 RELEASES_PAGE = f"https://github.com/{REPOSITORY}/releases"
 API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"
-ASSET = "Uncharted-windows.zip"
+# Release asset names, newest first. Uncharted-Windows-x64.zip carries the system and processor
+# that RecompLauncher looks for; Uncharted-windows.zip is the legacy name on older releases.
+ASSETS = ("Uncharted-Windows-x64.zip", "Uncharted-windows-x64.zip", "Uncharted-windows.zip")
+ASSET = ASSETS[0]
 # What a package must hold to be installed over this one.
 REQUIRED = ("Uncharted Launcher.exe", "VERSION", "python/pythonw.exe", "launcher/uncharted_launcher.pyw",
             "launcher/updater.py", "launcher/vendor_dlls.py", "launcher/vendor_dlls.json",
@@ -89,7 +92,8 @@ def latest_release(current, timeout=15):
             continue
         if best and version <= best["version"]:
             continue
-        asset = next((a for a in release.get("assets", []) if a.get("name") == ASSET), None)
+        assets = {a.get("name"): a for a in release.get("assets", [])}
+        asset = next((assets[name] for name in ASSETS if name in assets), None)
         digest = (asset or {}).get("digest") or ""
         if not asset or not digest.startswith("sha256:"):
             continue

@@ -105,9 +105,10 @@ class TempSteam(unittest.TestCase):
         return steam.launch_targets(self.port, starter or self.starter, sys.executable,
                                     self.port / "launcher" / "uncharted_launcher.pyw", games)
 
-    def add(self, games=None, accounts=None, game_dir=None, starter=None):
+    def add(self, games=None, accounts=None, game_dir=None, starter=None, keep_games=False):
         return steam.add_to_steam(self.targets(games, starter), self.icon, game_dir,
-                                  accounts or [(self.account, "Tester")], ALL_NAMES)
+                                  accounts or [(self.account, "Tester")], ALL_NAMES,
+                                  keep_games=keep_games)
 
     def assert_others_intact(self):
         tree = steam.parse_vdf(self.file.read_bytes())
@@ -165,6 +166,45 @@ class AddTests(TempSteam):
         self.assertEqual((result["added"], result["removed"]), (1, 3))
         self.assertEqual(sorted(by_name(self.file)), sorted(["Other Game", "Caf\udce9 \udcff",
                                                               steam.COLLECTION_NAME]))
+        self.assert_others_intact()
+
+    def test_adding_one_game_keeps_the_other_individual_entries(self):
+        (_, _, result), = self.add(GAMES[:1], keep_games=True)
+        self.assertEqual(result["added"], 1)
+        (_, _, result), = self.add(GAMES[1:2], keep_games=True)
+        self.assertEqual(result["added"], 1)
+        names = by_name(self.file)
+        self.assertIn(GAMES[0][1], names)
+        self.assertIn(GAMES[1][1], names)
+        self.assertNotIn(GAMES[2][1], names)
+        self.assertNotIn(steam.COLLECTION_NAME, names)
+        self.assert_others_intact()
+        (_, _, result), = self.add(GAMES[2:3], keep_games=True)
+        names = by_name(self.file)
+        for _, name in GAMES:
+            self.assertIn(name, names)
+        self.assert_others_intact()
+        (_, _, result), = self.add()  # the Collection replaces the individual entries again
+        names = by_name(self.file)
+        self.assertIn(steam.COLLECTION_NAME, names)
+        for _, name in GAMES:
+            self.assertNotIn(name, names)
+        self.assertEqual(result["removed"], 3)
+        self.assert_others_intact()
+
+    def test_adding_one_game_keeps_and_migrates_other_entries_from_an_old_port_folder(self):
+        old = '"E:\\Old\\Uncharted Launcher.exe"'
+        tree = steam.parse_vdf(self.file.read_bytes())
+        for index, (key, name) in enumerate((GAMES[0], GAMES[2]), start=2):
+            steam.shortcut_list(tree).append([steam.MAP, str(index), steam.new_entry(
+                steam.app_id(old, name), name, old, '"E:\\Old"', f"--play {key}", "")])
+        self.file.write_bytes(steam.dump_vdf(tree))
+        (_, _, result), = self.add(GAMES[1:2], keep_games=True)
+        self.assertEqual((result["added"], result["removed"]), (1, 0))
+        names = by_name(self.file)
+        for _, name in GAMES:
+            self.assertIn(name, names)
+            self.assertEqual(steam.field(names[name], "Exe"), f'"{self.starter}"')
         self.assert_others_intact()
 
     def test_from_source_the_script_is_the_launch_option(self):
@@ -280,6 +320,70 @@ class PictureTests(TempSteam):
 
     def test_no_game_files_no_pictures(self):
         self.assertEqual(steam.make_pictures(self.temp / "nowhere"), {})
+
+    def test_individual_game_uses_its_own_wide_logo_and_keeps_square_icon(self):
+        from PIL import Image
+        logo = Image.new("RGBA", (400, 100), (20, 40, 200, 255))
+        with mock.patch("game_logos.game_logo", return_value=logo) as extracted:
+            pictures = steam.make_pictures(self.game, "u2")
+            extracted.assert_called_once_with(self.game, "u2")
+            self.assertEqual(pictures["_logo"].size, (steam.LOGO_WIDTH, 320))
+            self.assertEqual(pictures["_logo"].getpixel((10, 10))[:3], (20, 40, 200))
+            self.assertEqual(pictures["_hero"].size, steam.HERO)
+            # Adding just Uncharted 2: its library logo is the game's own wordmark, the shortcut
+            # square icon is still the Collection icon.
+            (_, _, result), = self.add(GAMES[1:2], game_dir=self.game, keep_games=True)
+        self.assertEqual(result["added"], 1)
+        entry = by_name(self.file)[GAMES[1][1]]
+        self.assertEqual(steam.field(entry, "icon"), str(self.icon))
+        appid = steam.app_id(f'"{self.starter}"', GAMES[1][1])
+        self.assertTrue((self.account / "config" / "grid" / f"{appid}_logo.png").is_file())
+        self.assertFalse((self.account / "config" / "grid" / f"{appid}_icon.png").exists())
+
+    def test_missing_game_logo_keeps_the_generic_collection_logo(self):
+        generic = steam.make_pictures(self.game)
+        with mock.patch("game_logos.game_logo", return_value=None):
+            fallback = steam.make_pictures(self.game, "u3")
+        self.assertEqual(fallback["_logo"].size, generic["_logo"].size)
+
+    def test_existing_generic_logo_is_upgraded_but_custom_logo_is_preserved(self):
+        from PIL import Image
+        generic = steam.make_pictures(self.game)
+        appid = steam.app_id(f'"{self.starter}"', GAMES[0][1])
+        grid = self.account / "config" / "grid"
+        with mock.patch("game_logos.game_logo", return_value=None):
+            (_, _, result), = self.add(GAMES[:1], game_dir=self.game, keep_games=True)
+        logo_path = grid / f"{appid}_logo.png"
+        self.assertTrue(logo_path.is_file())
+        actual = Image.new("RGBA", (400, 100), (200, 30, 40, 255))
+        with mock.patch("game_logos.game_logo", return_value=actual):
+            (_, _, result), = self.add(GAMES[:1], game_dir=self.game, keep_games=True)
+        self.assertGreaterEqual(result["pictures"], 1)
+        updated = Image.open(logo_path).convert("RGBA")
+        self.assertEqual(updated.size, (steam.LOGO_WIDTH, 320))
+        self.assertEqual(updated.getpixel((10, 10))[:3], (200, 30, 40))
+        # A picture the player chose themselves is never replaced.
+        custom = Image.new("RGBA", (1280, 320), (1, 2, 3, 255))
+        custom.save(logo_path)
+        before = logo_path.read_bytes()
+        other = Image.new("RGBA", (400, 100), (50, 60, 70, 255))
+        with mock.patch("game_logos.game_logo", return_value=other):
+            self.add(GAMES[:1], game_dir=self.game, keep_games=True)
+        self.assertEqual(logo_path.read_bytes(), before)
+
+    def test_kept_entry_gets_its_own_logo_when_another_game_is_added(self):
+        from PIL import Image
+        def logo(game_dir, key):
+            return {"u1": Image.new("RGBA", (200, 100), (10, 200, 10, 255)),
+                    "u2": Image.new("RGBA", (200, 100), (10, 10, 220, 255))}.get(key)
+        grid = self.account / "config" / "grid"
+        with mock.patch("game_logos.game_logo", side_effect=logo):
+            self.add(GAMES[:1], game_dir=self.game, keep_games=True)
+            self.add(GAMES[1:2], game_dir=self.game, keep_games=True)
+        for (_, name), color in zip((GAMES[0], GAMES[1]), ((10, 200, 10), (10, 10, 220))):
+            appid = steam.app_id(f'"{self.starter}"', name)
+            image = Image.open(grid / f"{appid}_logo.png").convert("RGBA")
+            self.assertEqual(image.getpixel((10, 10))[:3], color)
 
 
 if __name__ == "__main__":

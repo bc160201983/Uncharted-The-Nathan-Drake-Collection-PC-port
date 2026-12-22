@@ -17,6 +17,7 @@ tests the rest with temporary folders.
 import binascii
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import time
@@ -213,7 +214,7 @@ def set_field(entry, key, kind, value):
     entry.append([kind, key, value])
 
 
-def merge_shortcuts(tree, targets, icon, all_names=()):
+def merge_shortcuts(tree, targets, icon, all_names=(), keep_games=False):
     """Puts this launcher's entries (targets from launch_targets) into the file's nodes.
 
     An entry it made before (same executable and launch options, or one of all_names started by
@@ -228,18 +229,42 @@ def merge_shortcuts(tree, targets, icon, all_names=()):
     wanted = {options.lower(): (name, options) for name, _, _, options in targets}
     by_name = {name: options.lower() for name, _, _, options in targets}
     names = set(all_names) | set(by_name)
-    kept, done = [], set()
+    kept, done, kept_game_ids = [], set(), []
     added = updated = removed = 0
     for node in shortcuts:
         entry = node[2] if node[0] == MAP else None
+        is_owned = False
+        keep_old_game = False
         if entry is not None and owned(entry, exe, base):
+            is_owned = True
             options = str(field(entry, "LaunchOptions", "")).strip().lower()
         elif entry is not None and stale(entry, names):
             options = by_name.get(str(field(entry, "AppName", "")))  # None: the other kind
+            if options is None and keep_games:
+                old_options = str(field(entry, "LaunchOptions", "")).strip().lower()
+                if "--play" in old_options:
+                    options = old_options
+                    keep_old_game = True
         else:
             kept.append(node)
             continue
-        if options not in wanted or options in done:
+        if options not in wanted:
+            # Adding one game at a time keeps the other individual entries already present;
+            # adding the Collection or all three games still replaces the other kind.
+            if keep_games and (is_owned or keep_old_game) and "--play" in options:
+                entry_name = str(field(entry, "AppName", ""))
+                # Entries from a moved port folder follow the current install without losing
+                # their play time, tags or other Steam fields.
+                for key, kind, value in (("appid", INT32, app_id(exe, entry_name)),
+                                         ("Exe", STRING, exe), ("StartDir", STRING, start),
+                                         ("icon", STRING, str(icon))):
+                    set_field(entry, key, kind, value)
+                kept.append(node)
+                kept_game_ids.append(app_id(exe, entry_name))
+                continue
+            removed += 1
+            continue
+        if options in done:
             removed += 1
             continue
         name, real_options = wanted[options]
@@ -255,6 +280,9 @@ def merge_shortcuts(tree, targets, icon, all_names=()):
             kept.append([MAP, "", new_entry(app_id(exe, name), name, exe, start, options, icon)])
             added += 1
     ids = [app_id(exe, name) for name, _, _, _ in targets]
+    for kept_id in kept_game_ids:
+        if kept_id not in ids:
+            ids.append(kept_id)
     for number, node in enumerate(kept):
         node[1] = str(number)
     shortcuts[:] = kept
@@ -372,7 +400,7 @@ def title_logo(cover):
     return logo.resize((LOGO_WIDTH, round(logo.height * LOGO_WIDTH / logo.width)), Image.LANCZOS)
 
 
-def make_pictures(game_dir):
+def make_pictures(game_dir, game_key=None):
     """{suffix: image} for the library from the game's sce_sys pictures; {} without them.
 
     Suffixes: 'p' portrait capsule, '' wide capsule, '_hero', '_logo'."""
@@ -395,19 +423,54 @@ def make_pictures(game_dir):
         _soft_paste(wide, box.resize((WIDE[1], WIDE[1]), Image.LANCZOS), ((WIDE[0] - WIDE[1]) // 2, 0), 100)
         pictures[""] = wide
         pictures["_logo"] = title_logo(box)
+    if game_key:
+        # Individual library entries use the game's own wide title wordmark from its menu.pak
+        # (U2: logo2.tga; U1/U3: the same pak layout in their own data folders). The square
+        # shortcut icon stays the launcher's Collection icon: there are no individual square
+        # icons in the game files.
+        try:
+            import game_logos
+            logo = game_logos.game_logo(game_dir, game_key)
+        except Exception:
+            logo = None
+        if logo is not None and logo.width > 0 and logo.height > 0:
+            pictures["_logo"] = logo.resize(
+                (LOGO_WIDTH, max(1, round(logo.height * LOGO_WIDTH / logo.width))), Image.LANCZOS)
     return pictures
 
 
-def save_pictures(grid, ids, pictures):
+def save_pictures(grid, ids, pictures, fallback=None, generic_logo=None):
     """Writes the pictures for each app id into grid/, keeping any picture already there (the
-    player's own choice, in any format). Returns the number of files written."""
+    player's own choice, in any format). `pictures` is either one {suffix: image} set for every
+    id, or {app id: {suffix: image}}; `fallback` is used for ids absent from the latter.
+    A `_logo.png` that is still our old generic Collection cutout is upgraded to the game's own
+    logo; a player's custom picture (different pixels) is never replaced."""
     grid = Path(grid)
     grid.mkdir(parents=True, exist_ok=True)
     written = 0
+    per_id = bool(pictures) and all(isinstance(key, int) for key in pictures)
     for appid in ids:
-        for suffix, image in pictures.items():
+        selected = pictures.get(appid, fallback or {}) if per_id else pictures
+        for suffix, image in selected.items():
             stem = f"{appid}{suffix}"
-            if any(grid.glob(stem + ".*")):
+            existing = list(grid.glob(stem + ".*"))
+            if existing:
+                if suffix == "_logo" and generic_logo is not None and len(existing) == 1 and \
+                        existing[0].suffix.lower() == ".png":
+                    try:
+                        from PIL import Image, ImageChops
+                        new_logo = image.convert("RGBA")
+                        old_generic = generic_logo.convert("RGBA")
+                        same_new = (new_logo.size == old_generic.size and
+                                    ImageChops.difference(new_logo, old_generic).getbbox() is None)
+                        current = Image.open(existing[0]).convert("RGBA")
+                        same_old = (current.size == old_generic.size and
+                                    ImageChops.difference(current, old_generic).getbbox() is None)
+                        if not same_new and same_old:
+                            image.save(existing[0])
+                            written += 1
+                    except Exception:
+                        pass
                 continue
             image.save(grid / f"{stem}.png")
             written += 1
@@ -437,7 +500,8 @@ def backup(file):
     return copy
 
 
-def update_account(account, targets, icon, pictures, all_names=()):
+def update_account(account, targets, icon, pictures, all_names=(), keep_games=False,
+                   fallback_pictures=None, game_pictures=None):
     """Adds or updates this launcher's entries in one account's shortcuts.vdf (backed up first)
     and writes the pictures. Returns a dict for the launcher's message."""
     config = Path(account) / "config"
@@ -447,18 +511,31 @@ def update_account(account, targets, icon, pictures, all_names=()):
         tree = parse_vdf(data) if data.strip(b"\0") else []
     except (ValueError, IndexError) as error:
         raise SteamError("bad_file", f"{file}: {error}")
-    ids, added, updated, removed = merge_shortcuts(tree, targets, icon, all_names)
+    ids, added, updated, removed = merge_shortcuts(tree, targets, icon, all_names, keep_games)
     config.mkdir(parents=True, exist_ok=True)
     saved = backup(file)
     temporary = file.with_name(file.name + ".writing")
     temporary.write_bytes(dump_vdf(tree))
     os.replace(temporary, file)
-    pictures_written = save_pictures(config / "grid", ids, pictures) if pictures else 0
+    write_pictures, fallback = pictures, fallback_pictures
+    if game_pictures:
+        entries = {field(node[2], "appid"): node[2]
+                   for node in shortcut_list(tree) if node[0] == MAP}
+        selected = {}
+        for appid in ids:
+            entry = entries.get(appid)
+            options = str(field(entry, "LaunchOptions", "")) if entry is not None else ""
+            match = re.search(r"--play\s+(u[123])\b", options)
+            selected[appid] = game_pictures.get(match.group(1), pictures) if match else pictures
+        write_pictures, fallback = selected, pictures
+    generic_logo = pictures.get("_logo") if isinstance(pictures, dict) else None
+    pictures_written = (save_pictures(config / "grid", ids, write_pictures, fallback, generic_logo)
+                        if write_pictures or fallback else 0)
     return {"file": file, "backup": saved, "ids": ids, "added": added, "updated": updated,
             "removed": removed, "pictures": pictures_written}
 
 
-def add_to_steam(targets, icon, game_dir, accounts=None, all_names=()):
+def add_to_steam(targets, icon, game_dir, accounts=None, all_names=(), keep_games=False):
     """Writes the entries to every Steam account found (accounts: [(folder, name)] to use instead).
     Returns [(folder, name, result)]; raises SteamError('no_steam') when there is none.
     Every file is read and checked before the first one is written."""
@@ -473,8 +550,16 @@ def add_to_steam(targets, icon, game_dir, accounts=None, all_names=()):
             except (ValueError, IndexError) as error:
                 raise SteamError("bad_file", f"{file}: {error}")
     try:
-        pictures = make_pictures(game_dir) if game_dir else {}
+        base_pictures = make_pictures(game_dir) if game_dir else {}
     except OSError:
-        pictures = {}
-    return [(folder, name, update_account(folder, targets, icon, pictures, all_names))
+        base_pictures = {}
+    game_pictures = {}
+    if game_dir:
+        for key in ("u1", "u2", "u3"):
+            try:
+                game_pictures[key] = make_pictures(game_dir, key)
+            except OSError:
+                game_pictures[key] = base_pictures
+    return [(folder, name, update_account(folder, targets, icon, base_pictures, all_names,
+                                          keep_games, game_pictures=game_pictures))
             for folder, name in accounts]

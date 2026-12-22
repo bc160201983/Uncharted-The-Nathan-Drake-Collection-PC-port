@@ -361,6 +361,86 @@ def read_cache(path):
     return info if info['sets'] else None
 
 
+def _unlock_state(path):
+    """{trophy id: unix timestamp} from the runtime's trophyNN.txt (an "id time" line each)."""
+    unlocks = {}
+    try:
+        lines = Path(path).read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return unlocks
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        try:
+            number, when = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        if 0 <= number < 128 and when >= 0:
+            unlocks.setdefault(number, when)
+    return unlocks
+
+
+def export_shadps4_xml(user_dir, out_dir=None):
+    """Write shadPS4-compatible <NPWRxxxxx_00>.XML trophy progress files for front-ends such as
+    Playnite's trophy plugin (#396). Reads <user>/trophy/names.txt and trophyNN.txt and writes to
+    <user>/trophy (or out_dir). Returns the written/existing XML paths; never raises for an
+    unreadable or absent trophy pack."""
+    trophy_dir = Path(user_dir) / 'trophy'
+    info = read_cache(trophy_dir / CACHE_NAME)
+    if not info:
+        return []
+    target_dir = Path(out_dir) if out_dir is not None else trophy_dir
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        print(f'Trophy XML: cannot create {target_dir}: {error}')
+        return []
+    files = []
+    for list_no, entry in sorted(info['sets'].items()):
+        npcommid = entry.get('npcommid') or SETS.get(list_no, ('', ''))[1]
+        if not re.fullmatch(r'NPWR\d{5}_\d\d', npcommid):
+            continue
+        unlocks = _unlock_state(trophy_dir / f'trophy{int(list_no):02d}.txt')
+        root = ET.Element('trophyconf', {'version': '1.1'})
+        ET.SubElement(root, 'npcommid').text = npcommid
+        ET.SubElement(root, 'title-name').text = entry.get('title', '')
+        ET.SubElement(root, 'title-detail').text = entry.get('detail', '')
+        for number, trophy in sorted(entry['trophies'].items()):
+            grade = trophy.get('grade', 'B')
+            if grade not in ('P', 'G', 'S', 'B'):
+                grade = 'B'
+            attrs = {'id': f'{int(number):03d}', 'ttype': grade,
+                     'hidden': 'yes' if trophy.get('hidden') else 'no', 'pid': '-1'}
+            if number in unlocks:
+                attrs['unlockstate'] = 'true'
+                attrs['timestamp'] = str(unlocks[number])
+            node = ET.SubElement(root, 'trophy', attrs)
+            ET.SubElement(node, 'name').text = trophy.get('name', '')
+            ET.SubElement(node, 'detail').text = trophy.get('detail', '')
+        ET.indent(root, space='  ')
+        text = '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding='unicode') + '\n'
+        path = target_dir / f'{npcommid}.XML'
+        try:
+            if path.read_text(encoding='utf-8') == text:
+                files.append(path)
+                continue
+        except OSError:
+            pass
+        temporary = Path(str(path) + '.tmp')
+        try:
+            temporary.write_text(text, encoding='utf-8', newline='\n')
+            os.replace(temporary, path)
+            files.append(path)
+        except OSError as error:
+            print(f'Trophy XML: cannot write {path}: {error}')
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+    return files
+
+
 def prepare(game_dir, out_dir, lang=1):
     """Writes the names cache of every trophy pack present in game_dir into out_dir (default:
     <user>/trophy/names.txt). Reuses a cache made from the same pack files and language; returns

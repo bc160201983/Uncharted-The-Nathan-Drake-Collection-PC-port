@@ -1,0 +1,83 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "bc160201983/Uncharted-The-Nathan-Drake-Collection-PC-port",
+  "name": "Uncharted: The Nathan Drake Collection PC port",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your dumped Uncharted: The Nathan Drake Collection folder (holds eboot.bin and sce_sys)",
+      "help": "Pick the folder you dumped from your PS4, often called uroot. The port reads your own copy and ships no game files.",
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "eboot.bin",
+        "ids": [
+          "CUSA02344",
+          "CUSA02343",
+          "CUSA02320",
+          "CUSA01399"
+        ]
+      }
+    }
+  ],
+  "prepare": {
+    "program": [
+      "python/pythonw.exe",
+      "python/python.exe"
+    ],
+    "args": [
+      "{install}/tools/probe_uncharted.py",
+      "--prepare",
+      "--game={input:game}"
+    ],
+    "label": "Checking and preparing your game files"
+  },
+  "start": {
+    "program": [
+      "python/pythonw.exe",
+      "python/python.exe"
+    ],
+    "args": [
+      "{install}/tools/probe_uncharted.py",
+      "--boot",
+      "--seconds",
+      "0",
+      "--collection-menu",
+      "--game={input:game}"
+    ]
+  },
+  "saves": [
+    "{data}/analysis/uncharted-user/savedata"
+  ],
+  "folders": {
+    "logs": [
+      {
+        "path": "{data}/analysis/uncharted"
+      },
+      {
+        "path": "{data}/analysis/big2-ps4_Shipping"
+      },
+      {
+        "path": "{data}/analysis/big3-ps4_Shipping"
+      }
+    ]
+  },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    },
+    "minimum": {
+      "os": "Windows 10 or 11 (64-bit)",
+      "cpu": "4th generation Intel CPU or newer, or any AMD Ryzen (needs AVX, F16C, BMI1, MOVBE and LZCNT)",
+      "gpu": "GPU with Vulkan 1.3 support and a current driver",
+      "ram": "16 GB (at least 6 GB free)"
+    }
+  }
+}

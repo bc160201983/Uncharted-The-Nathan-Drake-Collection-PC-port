@@ -477,6 +477,10 @@ static void publish_pad_prompts(SDL_Gamepad *g) {
             if (pad_map.entries[j].ps==buttons[i]) { labels[i]=pad_prompt(g,xbox_letters,pad_map.entries[j].source); break; }
     if (!*labels[GOW3_PROMPT_L2]) labels[GOW3_PROMPT_L2]="#LT"; /* the triggers (not remapped) */
     if (!*labels[GOW3_PROMPT_R2]) labels[GOW3_PROMPT_R2]="#RT";
+    /* Non-PlayStation pads have no touchpad: the left touchpad click is Back/View (with L1 held
+     * for the left side), so the drawn controller set shows the View button instead of leaving
+     * the game's PlayStation touchpad picture on screen (#135). */
+    if (!*labels[GOW3_PROMPT_TOUCHPAD] && pad_prompt_style==2) labels[GOW3_PROMPT_TOUCHPAD]="#VIEW";
     gow3gpu_prompts_set_labels(1,labels,GOW3_PROMPT_COUNT);
 }
 /* Devices used in the current sample (sample_host), for update_prompt_device. */

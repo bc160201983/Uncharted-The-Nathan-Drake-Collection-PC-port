@@ -17,6 +17,15 @@ import struct
 
 ROOT = Path(__file__).resolve().parent.parent
 
+
+def analysis_dir():
+    """Where logs, builds and per-game outputs go. RecompLauncher passes RECOMPLAUNCHER_DATA so
+    everything it must preserve/back up lives in the game's data folder; normal starts keep
+    using <port>/analysis exactly as before."""
+    data = os.environ.get("RECOMPLAUNCHER_DATA")
+    return Path(data) / "analysis" if data else ROOT / "analysis"
+
+
 # Code patches, applied to the linked image by byte pattern (hex, "??" = any byte). A patch lists
 # variants (description, [(pattern, offset in pattern, original bytes, replacement bytes), ...]):
 # the first variant whose pattern occurs exactly once is applied. The variants cover the game
@@ -1361,6 +1370,15 @@ def game_version(game, fallback=None):
         sys.path.pop(0)
 
 
+def view_places(game):
+    """Where a game+update view may be made: always under our data folder; on a normal start
+    (not under RecompLauncher's data contract) also beside the game's drive, where links work."""
+    places = [analysis_dir() / "views"]
+    if Path(game.anchor).resolve() != Path(ROOT.anchor).resolve() and not os.environ.get("RECOMPLAUNCHER_DATA"):
+        places.insert(0, game.parent.parent / ".uncharted-views")
+    return places
+
+
 def game_view(game, update):
     """The game with its update laid over it, as a folder of links (gow3_pc/scripts/game_update.py).
     It is made on the game's drive when possible: file links can't cross drives (else copies)."""
@@ -1369,9 +1387,7 @@ def game_view(game, update):
         from game_update import create_view, remove_stale_views
     finally:
         sys.path.pop(0)
-    places = [ROOT / "analysis/views"]
-    if Path(game.anchor).resolve() != Path(ROOT.anchor).resolve():
-        places.insert(0, game.parent.parent / ".uncharted-views")
+    places = view_places(game)
     for place in places:
         try:
             # STOP kills this process without its finally (#387): views whose owner is gone go now.
@@ -1399,7 +1415,7 @@ def boot_view(base, update):
                         relative = path.relative_to(layer)
                         chosen[str(relative).lower()] = (str(relative), path)
     title, version = sfo_value(update, "TITLE_ID") or "game", sfo_value(update, "APP_VER") or "update"
-    view = ROOT / "analysis/views" / f"boot-{title}-{version}"
+    view = analysis_dir() / "views" / f"boot-{title}-{version}"
     for relative, source in chosen.values():
         dest = view / relative
         wanted = source.stat()
@@ -1514,6 +1530,59 @@ def run_once(args, executable, guest_args, loadexec):
             print(f"Game view {view} not removed: {error}")
         finally:
             sys.path.pop(0)
+
+
+def prepare_copy(args):
+    """Windowless setup for launchers (RecompLauncher --prepare): run the preparation scripts for
+    every executable in the player's copy, through the same update view a normal start uses.
+    Prints "progress <0-1> <text>" lines and returns 0 when ready, else 1 with a last stderr line."""
+    base = args.game.resolve()
+    if not (base / "eboot.bin").is_file() or not (base / "sce_sys" / "param.sfo").is_file():
+        print(f"wrong-input game {base} has no eboot.bin and sce_sys/param.sfo "
+              "(choose the dumped CUSA02344 folder)", file=sys.stderr)
+        return 1
+    update = find_update(base)
+    game, view = base, None
+    if update:
+        try:
+            if os.environ.get("UNCHARTED_TEST_OVERLAY") == "1":
+                raise SystemExit("UNCHARTED_TEST_OVERLAY=1")
+            view = game_view(base, update)
+            game = view
+        except (SystemExit, ValueError):
+            try:
+                game = boot_view(base, update)
+            except OSError as error:
+                print(f"Could not read the update files: {error}", file=sys.stderr)
+                return 1
+    try:
+        titles = {"u1": "Drake's Fortune", "u2": "Among Thieves", "u3": "Drake's Deception"}
+        missing = [name for name in GAME_KEYS if not (game / name).is_file()]
+        if missing:
+            print(f"wrong-input game {base} is missing {', '.join(missing)} "
+                  "(incomplete Collection dump; all three games are needed)", file=sys.stderr)
+            return 1
+        executables = list(GAME_KEYS)
+        for index, executable in enumerate(executables):
+            print(f"progress {index / len(executables):.2f} Preparing {titles[GAME_KEYS[executable]]}",
+                  flush=True)
+            try:
+                prepare_scripts(game, executable, output_dir(args, executable), capture=True)
+            except PrepareError as error:
+                print(f"Could not prepare {titles[GAME_KEYS[executable]]}: {error}", file=sys.stderr)
+                return 1
+        print("progress 1.00 Game files ready", flush=True)
+        return 0
+    finally:
+        if view:
+            sys.path.insert(0, str(ROOT / "gow3_pc/scripts"))
+            try:
+                from game_update import remove_view
+                remove_view(view)
+            except OSError as error:
+                print(f"Game view {view} not removed: {error}", file=sys.stderr)
+            finally:
+                sys.path.pop(0)
 
 
 def hang_watchdog(process, log_path, dumps, seconds, reports):
@@ -1635,11 +1704,11 @@ INSTANCE_USER_SEED = ("probe.ini", "probe-u1.ini", "probe-u2.ini", "probe-u3.ini
 
 def user_dir():
     """The user folder (saves, settings, caches) of this instance."""
-    main_user = ROOT / "analysis/uncharted-user"
+    main_user = analysis_dir() / "uncharted-user"
     suffix = instance_suffix()
     if not suffix:
         return main_user
-    user = ROOT / f"analysis/uncharted-user{suffix}"
+    user = analysis_dir() / f"uncharted-user{suffix}"
     if not user.exists():
         user.mkdir(parents=True)
         for name in INSTANCE_USER_SEED:
@@ -1670,6 +1739,21 @@ def add_trophy_names(env, game, user):
     if cache:
         env["GOW3_TROPHY_NAMES"] = str(cache)
     return cache
+
+
+def export_trophy_xml(user):
+    """Write shadPS4-compatible NPWRxxxxx_00.XML progress files from the runtime's trophyNN.txt
+    state and the names cache. Best effort: a missing pack never breaks a game exit."""
+    try:
+        import trophy_names
+        files = trophy_names.export_shadps4_xml(user)
+        if files:
+            print(f"Trophies: exported {len(files)} shadPS4-compatible XML file(s) to {files[0].parent}",
+                  flush=True)
+        return files
+    except Exception as error:
+        print(f"Trophies: XML export failed: {error}")
+        return []
 
 
 def net_mode():
@@ -1768,19 +1852,43 @@ def native_hdr_composite(env, game_key, render_size, hdr_on):
     return True
 
 
-def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=()):
-    """game: the folder the prepare scripts read; app0 (default: game) with overlays laid over
-    it is what the game sees as /app0."""
+class PrepareError(Exception):
+    """A preparation script rejected the game copy or failed; the message is player-readable."""
+
+
+def output_dir(args, executable):
     stem = "uncharted" if executable == "eboot.bin" else Path(executable).stem
-    out = args.analysis_root / stem if args.analysis_root else ROOT / "analysis" / (stem + instance_suffix())
-    user = args.user_dir
-    user.mkdir(parents=True, exist_ok=True)
+    return args.analysis_root / stem if args.analysis_root else analysis_dir() / (stem + instance_suffix())
+
+
+def prepare_scripts(game, executable, out, capture=False):
+    """Run the three preparation scripts for one executable. With capture=True (the windowless
+    --prepare mode), collect their output and raise PrepareError with the last useful line."""
     scripts = ROOT / "gow3_pc/scripts"
     for script in ("prepare.py", "link_modules.py", "content_profile.py"):
         prepare_command = [sys.executable, str(scripts / script), str(game), "--out", str(out)]
         if script != "content_profile.py":
             prepare_command += ["--executable", executable]
-        subprocess.run(prepare_command, check=True)
+        if not capture:
+            subprocess.run(prepare_command, check=True)
+            continue
+        try:
+            result = subprocess.run(prepare_command, capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace")
+        except OSError as error:
+            raise PrepareError(f"could not run {script}: {error}") from error
+        if result.returncode != 0:
+            lines = [line.strip() for line in (result.stderr or result.stdout).splitlines() if line.strip()]
+            raise PrepareError(lines[-1] if lines else f"{script} failed with exit code {result.returncode}")
+
+
+def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=()):
+    """game: the folder the prepare scripts read; app0 (default: game) with overlays laid over
+    it is what the game sees as /app0."""
+    out = output_dir(args, executable)
+    user = args.user_dir
+    user.mkdir(parents=True, exist_ok=True)
+    prepare_scripts(game, executable, out)
     patches = list(PATCHES[executable])
     if executable == "big2-ps4_Shipping.elf" and os.environ.get("UNCHARTED_TORCH_FORWARD", "1") != "0":
         patches.extend(TORCH_FORWARD_PATCHES)
@@ -2326,6 +2434,8 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     result["elapsed_seconds"] = round(time.monotonic() - start, 3)
     running.update(active=False, exit_code=result["exit_code"])
     (out / (name + ".running.json")).write_text(json.dumps(running, indent=2), encoding="utf-8")
+    # shadPS4-compatible trophy progress for front-ends such as Playnite (#396).
+    export_trophy_xml(user)
     # Crash reports/minidumps written by this run (the runtime also prints their paths as
     # "Crash report:"/"Crash dump:" lines; the launcher looks for those and for our summary below).
     crash_reports, crash_dumps = [], []
@@ -2391,6 +2501,9 @@ def main():
     parser.add_argument("--cpu-only", action="store_true")
     parser.add_argument("--capture", action="store_true", help="Request a renderer frame dump every three seconds")
     parser.add_argument("--seconds", type=int, default=30, help="External process time limit; 0 disables it")
+    parser.add_argument("--prepare", action="store_true",
+                        help="Only prepare the games in --game for a launcher, without a window or game "
+                             "start; prints 'progress <0-1> <text>' lines and exits 0 when ready")
     args = parser.parse_args()
     if args.runtime_executable:
         args.runtime_executable = args.runtime_executable.resolve()
@@ -2398,10 +2511,15 @@ def main():
             parser.error("--runtime-executable must name an existing file")
     if args.seconds < 0:
         parser.error("--seconds must be nonnegative")
-    user = args.user_dir.resolve() if args.user_dir else user_dir()
-    args.user_dir = user
     if args.analysis_root:
         args.analysis_root = args.analysis_root.resolve()
+    if args.prepare:
+        for stream in (sys.stdout, sys.stderr):
+            if stream and hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        return prepare_copy(args)
+    user = args.user_dir.resolve() if args.user_dir else user_dir()
+    args.user_dir = user
     user.mkdir(parents=True, exist_ok=True)
     loadexec = user / "loadexec.txt"
     executable = args.executable

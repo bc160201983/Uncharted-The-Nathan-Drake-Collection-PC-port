@@ -125,6 +125,8 @@ cp tools/pkgtool/PkgTool.exe tools/pkgtool/LibOrbisPkg.dll "$stage/tools/pkgtool
 cp launcher/*.py launcher/*.pyw launcher/*.json "$stage/launcher/"
 # The package's version (tools/VERSION; the launcher's updates compare it with the releases).
 cp tools/VERSION "$stage/VERSION"
+# RecompLauncher's setup file, at the top of the release next to the launcher executable.
+cp recomplauncher.json "$stage/recomplauncher.json"
 cp launcher/assets/uncharted.ico launcher/assets/icon.png "$stage/launcher/assets/"
 # The runtime's optimizations known to break Uncharted (GOW3_TOGGLE_FILE).
 cp tools/defaults/disabled-optimizations.txt "$stage/analysis/uncharted-user/"
@@ -227,6 +229,9 @@ fi
 # the stage, so they cannot enter the archive).
 rm -f -- "$archive"
 "$python_home/python.exe" -m zipfile -c "$archive" "$stage"
+# Release asset name with the system and processor, as RecompLauncher expects. The legacy
+# Uncharted-windows.zip stays beside it for local use and older updaters.
+cp -f -- "$archive" dist/Uncharted-Windows-x64.zip
 # Move the player's analysis folder out of the package folder before replacing its program files;
 # restore_user_data below (or cleanup, if anything fails) puts it back.
 if [[ -d $package/analysis ]]; then

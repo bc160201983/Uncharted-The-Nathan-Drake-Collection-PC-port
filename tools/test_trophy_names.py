@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -264,6 +265,67 @@ class ProbeHookTests(unittest.TestCase):
         self.assertEqual(env['GOW3_TROPHY_NAMES'], str(cache))
         self.assertNotIn('GOW3_TROPHY_NAMES_SHOW', env)
         self.assertEqual(trophy_names.read_cache(cache)['sets'][1]['trophies'][1]['name'], 'Erster')
+
+
+class Shadps4XmlExportTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.user = self.root / 'user'
+        self.trophy_dir = self.user / 'trophy'
+        self.trophy_dir.mkdir(parents=True)
+        sets = {1: {'npcommid': 'NPWR00123_00', 'title': 'Test Collection', 'detail': 'Test detail',
+                    'trophies': {
+                        0: {'grade': 'P', 'hidden': False, 'name': 'Platinum', 'detail': 'All of them'},
+                        1: {'grade': 'B', 'hidden': False, 'name': 'First', 'detail': 'Do the first thing'},
+                        2: {'grade': 'G', 'hidden': True, 'name': 'Secret', 'detail': 'Hidden thing'},
+                    }}}
+        trophy_names.write_cache(sets, self.trophy_dir / 'names.txt', 'test-stamp')
+
+    def test_exports_shadps4_compatible_progress_xml(self):
+        (self.trophy_dir / 'trophy01.txt').write_text(
+            '1 1700000000\n2 1800000000\nnot-a-number\n99 5\n', encoding='utf-8')
+        files = trophy_names.export_shadps4_xml(self.user)
+        self.assertEqual(files, [self.trophy_dir / 'NPWR00123_00.XML'])
+        root = ET.parse(files[0]).getroot()
+        self.assertEqual(root.tag, 'trophyconf')
+        self.assertEqual(root.findtext('npcommid'), 'NPWR00123_00')
+        self.assertEqual(root.findtext('title-name'), 'Test Collection')
+        trophies = {int(node.get('id')): node for node in root.findall('trophy')}
+        self.assertEqual(sorted(trophies), [0, 1, 2])
+        self.assertIsNone(trophies[0].get('unlockstate'))
+        self.assertIsNone(trophies[0].get('timestamp'))
+        self.assertEqual(trophies[0].get('ttype'), 'P')
+        self.assertEqual(trophies[1].get('unlockstate'), 'true')
+        self.assertEqual(trophies[1].get('timestamp'), '1700000000')
+        self.assertEqual(trophies[1].get('ttype'), 'B')
+        self.assertEqual(trophies[1].findtext('name'), 'First')
+        self.assertEqual(trophies[2].get('hidden'), 'yes')
+        self.assertEqual(trophies[2].get('unlockstate'), 'true')
+        self.assertEqual(trophies[2].get('timestamp'), '1800000000')
+        # Exporting again without changes is idempotent and keeps the same file.
+        before = files[0].stat().st_mtime_ns
+        self.assertEqual(trophy_names.export_shadps4_xml(self.user), files)
+        self.assertEqual(files[0].stat().st_mtime_ns, before)
+
+    def test_exports_locked_list_before_first_unlock(self):
+        files = trophy_names.export_shadps4_xml(self.user)
+        self.assertEqual(len(files), 1)
+        root = ET.parse(files[0]).getroot()
+        self.assertEqual(len(root.findall('trophy')), 3)
+        self.assertTrue(all(node.get('unlockstate') is None for node in root.findall('trophy')))
+
+    def test_missing_cache_writes_nothing(self):
+        (self.trophy_dir / 'names.txt').unlink()
+        self.assertEqual(trophy_names.export_shadps4_xml(self.user), [])
+        self.assertEqual(list(self.trophy_dir.glob('NPWR*.XML')), [])
+
+    def test_probe_export_hook_writes_files(self):
+        (self.trophy_dir / 'trophy01.txt').write_text('1 1700000000\n', encoding='utf-8')
+        files = probe.export_trophy_xml(self.user)
+        self.assertEqual(files, [self.trophy_dir / 'NPWR00123_00.XML'])
+        self.assertIn('unlockstate="true"', files[0].read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':
