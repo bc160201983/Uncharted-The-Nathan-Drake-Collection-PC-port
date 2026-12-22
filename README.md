@@ -116,8 +116,11 @@ controller buttons).
 - **Uncharted 2, chapter 22: the graphics card stops** (#373, #106) is still being looked at. Please attach `boot.log` with the breadcrumbs on and a save from just before it.
 - **Movie cutscenes freezing while the sound continues** (#226, #262, #270, #177) is not confirmed fixed yet. Attach the `hang-*.txt` report written next to `boot.log` if it happens.
 - **Uncharted 3, chapter 8 "The Citadel": crash** (#247, #296 and others).
+- **Uncharted 3 reflections** are broken.
+- **Uncharted 2 framerate and death issues** (#379, #394, #415)
+- **Startup logos** (#55) - cannot find any quick way to restore them.
+- **Inability to import PS4 save files** (#370)
 - **NVIDIA "device lost" after some time in Uncharted 2/3** (#316, #314, #76, #224, #249): The new patches may help, but please attach `boot.log` with breadcrumbs if it still happens.
-- **Drake's Fortune, mouse ignored for about a second when aiming from cover** (#366) is still being looked at.
 - **Drake's Fortune renders at most 2880×1620** (upscaled to the chosen output above that). Frame rates above 120 are not offered because the games' movement breaks. Multithreaded rendering remains experimental; keep Frames queued at 1.
 - **Uncharted 1 and 3 has had less play testing than 2.** Please report crashes with the log from **Advanced → Open log folder**.
 - **Uncharted 2's black screen-wipe into a loading screen can show an uneven diagonal edge** at 16:10 and ultrawide. One wipe band is being fitted with the HUD while its pair is not; the exact draw still needs a runtime trace before fixing it safely. Cosmetic only.
