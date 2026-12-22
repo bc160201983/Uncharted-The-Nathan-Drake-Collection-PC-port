@@ -9,31 +9,29 @@ import probe_uncharted as probe  # noqa: E402
 
 
 class DebugMenuTests(unittest.TestCase):
-    def test_all_three_games_set_the_debug_flag_and_jump(self):
+    def test_all_three_games_clear_the_debug_disable_flag(self):
         self.assertEqual(set(probe.DEBUG_MENU_PATCHES), set(probe.PATCHES))
         for executable, groups in probe.DEBUG_MENU_PATCHES.items():
             self.assertEqual(len(groups), 1)
             description, variants = groups[0]
             self.assertIn("debug menu enabled", description)
             self.assertEqual(len(variants), 1)
-            pattern, edits = variants[0]
-            self.assertRegex(pattern, r"^80 b[bf] ba 39 00 00 00 74 36 c6 ")
-            self.assertEqual(edits, [
-                (6, bytes.fromhex("00"), bytes.fromhex("01")),
-                (7, bytes.fromhex("74"), bytes.fromhex("eb")),
-            ])
+            pattern, offset, original, replacement = variants[0]
+            self.assertEqual(pattern, "41 c6 86 ba 39 00 00 01")
+            self.assertEqual((offset, original, replacement),
+                             (7, bytes.fromhex("01"), bytes.fromhex("00")))
 
-    def test_patch_sets_the_debug_flag_and_runs_the_init_block(self):
+    def test_patch_clears_the_u3_debug_disable_flag(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             image = Path(tmp) / "image.bin"
             original = bytes.fromhex(
-                "00 80 bf ba 39 00 00 00 74 36 c6 87 16 4c 00 00 01 c6 87 02 00")
+                "00 41 c6 86 ba 39 00 00 01 90")
             image.write_bytes(original)
             probe.apply_patches(image, probe.DEBUG_MENU_PATCHES["big3-ps4_Shipping.elf"])
             patched = image.read_bytes()
             self.assertEqual(patched, bytes.fromhex(
-                "00 80 bf ba 39 00 00 01 eb 36 c6 87 16 4c 00 00 01 c6 87 02 00"))
+                "00 41 c6 86 ba 39 00 00 00 90"))
 
     def test_debug_menu_is_opt_in_and_wired_through_launcher(self):
         source = (ROOT / "tools" / "probe_uncharted.py").read_text(encoding="utf-8")

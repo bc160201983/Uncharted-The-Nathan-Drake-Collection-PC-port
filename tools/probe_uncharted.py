@@ -651,37 +651,29 @@ REWARD_PATCHES = {
     ],
 }
 
-# GitHub #399: Naughty Dog's shipped debug mode, opt-in. The 1.02 builds disable debug mode
-# early in boot with a short conditional jump (`74 36`); turn it into an unconditional jump
-# (`EB 36`) so the retail debug menus stay enabled. Addresses/patterns verified against the
-# reconstructed 1.02 eboot.bin and big2/big3 ELFs (TheMagicalBlob's Naughty Dog Debug Menu
-# Patch Tool lists the same three sites for UC1 1.02, UC2 1.02 and UC3 1.02). Submenus may be
-# incomplete without a devkit's debug memory; this is experimental and off by default.
-# UNCHARTED_DEBUG_MENU=1: enable. Access: L3 + Touchpad Left (Quick Menu), L3 + Touchpad Right
-# (Dev Menu), per the patch tool's usage notes.
+# GitHub #399: Naughty Dog's shipped debug mode, opt-in. illusion's Enable Dev Menu patches for
+# Uncharted 1/2/3 (1.00 and 1.02) all rewrite the same instruction:
+#   mov byte [r14+0x39ba], 1 -> mov byte [r14+0x39ba], 0
+#   (41 c6 86 ba 39 00 00 01 -> 41 c6 86 ba 39 00 00 00)
+# The original encoding is identical in both game versions, so matching it covers 1.00 and 1.02.
+# The boot code then skips the retail debug-disable block and the dev-menu overlay stays enabled.
+# Submenus may be incomplete without a devkit's debug memory; this is experimental and off by
+# default. UNCHARTED_DEBUG_MENU=1: enable. Access: L3 + Touchpad Left (Quick Menu), L3 + Touchpad
+# Right (Dev Menu), per the patch tool's usage notes.
 DEBUG_MENU_PATCHES = {
     "eboot.bin": [
-        ("Naughty Dog debug menu enabled (Uncharted 1 1.02)", [
-            ("80 bf ba 39 00 00 00 74 36 c6 87 91 49 00 00 01 c6 87 ec", [
-                (6, bytes.fromhex("00"), bytes.fromhex("01")),  # debug-mode flag [rdi+0x39ba] = 1
-                (7, bytes.fromhex("74"), bytes.fromhex("eb")),  # and always run the init block
-            ]),
+        ("Naughty Dog debug menu enabled (Uncharted 1 1.00/1.02)", [
+            ("41 c6 86 ba 39 00 00 01", 7, bytes.fromhex("01"), bytes.fromhex("00")),
         ]),
     ],
     "big2-ps4_Shipping.elf": [
-        ("Naughty Dog debug menu enabled (Uncharted 2 1.02)", [
-            ("80 bb ba 39 00 00 00 74 36 c6 83 38 48 00 00 01 c6 83 24", [
-                (6, bytes.fromhex("00"), bytes.fromhex("01")),  # debug-mode flag [rbx+0x39ba] = 1
-                (7, bytes.fromhex("74"), bytes.fromhex("eb")),
-            ]),
+        ("Naughty Dog debug menu enabled (Uncharted 2 1.00/1.02)", [
+            ("41 c6 86 ba 39 00 00 01", 7, bytes.fromhex("01"), bytes.fromhex("00")),
         ]),
     ],
     "big3-ps4_Shipping.elf": [
-        ("Naughty Dog debug menu enabled (Uncharted 3 1.02)", [
-            ("80 bf ba 39 00 00 00 74 36 c6 87 16 4c 00 00 01 c6 87 02", [
-                (6, bytes.fromhex("00"), bytes.fromhex("01")),  # debug-mode flag [rdi+0x39ba] = 1
-                (7, bytes.fromhex("74"), bytes.fromhex("eb")),
-            ]),
+        ("Naughty Dog debug menu enabled (Uncharted 3 1.00/1.02)", [
+            ("41 c6 86 ba 39 00 00 01", 7, bytes.fromhex("01"), bytes.fromhex("00")),
         ]),
     ],
 }
