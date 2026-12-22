@@ -1771,6 +1771,16 @@ def user_dir():
     return user
 
 
+def ensure_user_defaults(user):
+    """Create the player's editable runtime toggle file on first run only."""
+    target = Path(user) / "disabled-optimizations.txt"
+    if not target.exists():
+        try:
+            target.write_text("0\n", encoding="ascii")
+        except OSError:
+            pass
+
+
 def prepare_trophy_names(game, user):
     """The names/descriptions cache for the trophy packs in the game folder (tools/trophy_names.py,
     from the player's own copy of the game); None when there is no readable pack. Names are
@@ -2575,6 +2585,9 @@ def main():
     user = args.user_dir.resolve() if args.user_dir else user_dir()
     args.user_dir = user
     user.mkdir(parents=True, exist_ok=True)
+    # Release archives no longer ship analysis\; create the player's editable runtime toggle file
+    # on first run instead, so re-extracting an archive can never overwrite an existing one.
+    ensure_user_defaults(user)
     loadexec = user / "loadexec.txt"
     executable = args.executable
     guest_args = args.guest_arg

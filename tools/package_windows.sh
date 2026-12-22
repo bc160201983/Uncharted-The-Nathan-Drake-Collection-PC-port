@@ -100,8 +100,10 @@ fi
 
 stage=dist/stage/Uncharted-windows
 rm -rf -- dist/stage
-mkdir -p "$stage/gow3_pc/out" "$stage/gow3_pc/scripts" "$stage/tools" "$stage/launcher/assets" \
-    "$stage/analysis/uncharted-user"
+# Never put analysis\ into the package or archive: it is the player's data tree (settings,
+# saves, caches). Re-extracting a release archive over an existing install must not overwrite
+# or reset anything there. The probe creates the default toggle file on first run if it is missing.
+mkdir -p "$stage/gow3_pc/out" "$stage/gow3_pc/scripts" "$stage/tools" "$stage/launcher/assets"
 
 # The runtime without debug information, and every DLL it loads from the CLANG64 tree.
 llvm-strip --strip-debug -o "$stage/gow3_pc/out/gow3-probe.exe" gow3_pc/out/gow3-probe.exe
@@ -128,8 +130,6 @@ cp tools/VERSION "$stage/VERSION"
 # RecompLauncher's setup file, at the top of the release next to the launcher executable.
 cp recomplauncher.json "$stage/recomplauncher.json"
 cp launcher/assets/uncharted.ico launcher/assets/icon.png "$stage/launcher/assets/"
-# The runtime's optimizations known to break Uncharted (GOW3_TOGGLE_FILE).
-cp tools/defaults/disabled-optimizations.txt "$stage/analysis/uncharted-user/"
 cp tools/README-Windows.txt "$stage/README.txt"
 cp gow3_pc/LICENSE "$stage/LICENSE.txt"
 cp tools/github/CHANGELOG.md "$stage/CHANGELOG.md"

@@ -19,6 +19,7 @@ _spec = importlib.util.spec_from_loader(_loader.name, _loader)
 launcher = importlib.util.module_from_spec(_spec)
 _loader.exec_module(launcher)
 import apply_update  # noqa: E402
+import probe_uncharted as probe  # noqa: E402
 
 
 class ConfigRetentionTests(unittest.TestCase):
@@ -159,6 +160,25 @@ class VersionTests(unittest.TestCase):
         self.assertIn("**0.9.1**", notes)
         self.assertNotIn("draft release notes", notes)
         self.assertIn("UPDATE TO 0.9.1", notes)
+
+
+class ArchiveRetentionTests(unittest.TestCase):
+    def test_release_archive_never_ships_the_user_analysis_tree(self):
+        script = (ROOT / "tools" / "package_windows.sh").read_text(encoding="utf-8")
+        self.assertNotIn('"$stage/analysis', script)
+        self.assertNotIn('cp tools/defaults/disabled-optimizations.txt "$stage/analysis', script)
+        self.assertIn("Never put analysis\\ into the package or archive", script)
+
+    def test_first_run_creates_toggle_default_without_overwriting_user_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            user = Path(tmp) / "uncharted-user"
+            user.mkdir()
+            probe.ensure_user_defaults(user)
+            toggle = user / "disabled-optimizations.txt"
+            self.assertEqual(toggle.read_text(encoding="ascii"), "0\n")
+            toggle.write_text("4096\n", encoding="ascii")
+            probe.ensure_user_defaults(user)
+            self.assertEqual(toggle.read_text(encoding="ascii"), "4096\n")
 
 
 if __name__ == "__main__":
