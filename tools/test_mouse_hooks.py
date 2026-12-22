@@ -69,6 +69,24 @@ class MouseHookTests(unittest.TestCase):
         self.assertIn("install_u3_mouse_snap();", patches)
         self.assertIn("if (!image) return;", patches)
 
+    def test_u2_fast_mouse_camera_sway_uses_immediate_spring_rate(self):
+        # U2's follow update 0x42d940 runs the same positional spring (target +0x9d50, velocity
+        # +0x9d60, position +0x9d70, rate +0x9ef4) but has no snap-flag path. On mouse-turn
+        # pulses its rate load at 0x42e085 is replaced by 550 for that update only.
+        self.assertIn("static volatile unsigned char u2_mouse_snap;", MOUSELOOK)
+        body = MOUSELOOK[MOUSELOOK.index("static ABI void *u2_camera_input"):
+                         MOUSELOOK.index("/* Uncharted 1 (1.02): the cameras' input step")]
+        self.assertIn("u2_mouse_snap = took && (dx != 0.0f || dy != 0.0f);", body)
+        install = MOUSELOOK[MOUSELOOK.index("static void install_u2_mouse_snap"):
+                            MOUSELOOK.index("/* Uncharted 1: the two stick reads", MOUSELOOK.index("static void install_u2_mouse_snap"))]
+        self.assertIn("0x42e085", install)
+        self.assertIn("0x42e08e", install)
+        self.assertIn("0x44098000u", install)
+        self.assertIn("patch_jump(0x42e085, sizeof(expected), stub)", install)
+        patches = MOUSELOOK[MOUSELOOK.index("void runtime_mouselook_install_patches"):
+                            MOUSELOOK.index("/* The cover camera", MOUSELOOK.index("void runtime_mouselook_install_patches"))]
+        self.assertIn("install_u2_mouse_snap();", patches)
+
     def test_u1_aim_transition_uses_native_stick_until_aim_camera_settles(self):
         # U1's aim zoom-in rebuilds the newest CameraControlZoom direction every frame; direct
         # aim turns are discarded during that animation. The camera hook explicitly marks the

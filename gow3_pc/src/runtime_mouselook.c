@@ -292,6 +292,11 @@ static FrameTurn u3_frame, u2_frame;
  * camera state predicate at 0x4e33c0, so it is not repurposed here. Instead this per-frame pulse
  * is consumed by a patch at 0x4e975e which takes only the update's own snap path. */
 static volatile unsigned char u3_mouse_snap;
+/* U2 (1.02) has the same position spring (update 0x42d940: target +0x9d50, velocity +0x9d60,
+ * smoothed position +0x9d70, rate +0x9ef4) but no separate snap flag. While this pulse is set,
+ * the guarded patch at 0x42e085 feeds the spring the same 550 rate the U3 game uses for its
+ * immediate-position path, instead of the normal 35..250 orbit-smoothing rate. */
+static volatile unsigned char u2_mouse_snap;
 /* Uncharted 3 (1.02), camera input at 0x4e42f0(camera, look direction, stick input, ...):
  * yaw rotates the look direction (x, y, z, 0) about +Y by -stickX * ramp * scale * dt degrees;
  * pitch is a 0..1 position on the camera's vertical curve, stepped by the game's own function
@@ -304,6 +309,7 @@ static ABI void *u3_camera_input(unsigned char *camera, float *look, void *stick
     float dx = 0, dy = 0;
     char mode = '-';
     const int took = frame_take(&u3_frame, camera, &dx, &dy, &mode);
+    u3_mouse_snap = took && (dx != 0.0f || dy != 0.0f);
     if (mode != 's' && camera) {
         const float *f = (const float *)camera;
         steer_update(&u3_steer, took ? dx : 0.0f, look_scale(), *(const float *)(image + 0x17b4c2c),
@@ -342,7 +348,6 @@ static ABI void *u3_camera_input(unsigned char *camera, float *look, void *stick
             }
         }
     }
-    u3_mouse_snap = took && (dx != 0.0f || dy != 0.0f);
     return steered ? steered : scale_stick(stick);
 }
 
@@ -366,6 +371,7 @@ static ABI void *u2_camera_input(unsigned char *camera, float *look, void *stick
     float dx = 0, dy = 0;
     char mode = '-';
     const int took = frame_take(&u2_frame, camera, &dx, &dy, &mode);
+    u2_mouse_snap = took && (dx != 0.0f || dy != 0.0f);
     const float *tune = camera ? *(const float *const *)(camera + 0x8d00) : NULL;
     if (mode != 's' && tune) {
         const float full_rate = tune[0x70 / 4] * *(const float *)(camera + 0x9fa8) * 0.017453292f;
@@ -970,6 +976,36 @@ static void install_u3_mouse_snap(void) {
     if (!patch_jump(0x4e975e, sizeof(expected), stub)) return;
     printf("Mouse look: Uncharted 3 camera position snaps to mouse turns (0x4e975e patched)\n");
 }
+/* U2 follow update 0x42e085: vmovss xmm2, [r15 + 0x9ef4] loads the position spring's rate.
+ * Replace only that load with a stub: on a mouse-turn pulse use 550, otherwise execute the
+ * original load. The game's camera state fields and flags are left alone. */
+static void install_u2_mouse_snap(void) {
+    static const unsigned char expected[] = {0xc4, 0xc1, 0x7a, 0x10, 0x97, 0xf4, 0x9e, 0x00, 0x00};
+    if (memcmp(image + 0x42e085, expected, sizeof(expected))) return;
+    unsigned char *stub = runtime_near_image_alloc(4096, 1);
+    if (!stub) return;
+    unsigned n = 0;
+    stub[n++] = 0x50; /* push rax */
+    stub[n++] = 0x48; stub[n++] = 0xb8; /* mov rax, &u2_mouse_snap */
+    const uint64_t pulse = (uint64_t)(uintptr_t)&u2_mouse_snap;
+    memcpy(stub + n, &pulse, 8);
+    n += 8;
+    stub[n++] = 0x80; stub[n++] = 0x38; stub[n++] = 0x00; /* cmp byte [rax], 0 */
+    stub[n++] = 0x74; stub[n++] = 27; /* je normal (over clear + 550 + jump) */
+    stub[n++] = 0xc6; stub[n++] = 0x00; stub[n++] = 0x00; /* mov byte [rax], 0 */
+    stub[n++] = 0xb8; uint32_t rate = 0x44098000u; /* mov eax, 550.0f */
+    memcpy(stub + n, &rate, 4);
+    n += 4;
+    stub[n++] = 0xc5; stub[n++] = 0xf9; stub[n++] = 0x6e; stub[n++] = 0xd0; /* vmovd xmm2, eax */
+    stub[n++] = 0x58; /* pop rax */
+    n += emit_jump_back(stub + n, 0x42e08e);
+    stub[n++] = 0x58; /* normal: pop rax */
+    memcpy(stub + n, expected, sizeof(expected));
+    n += sizeof(expected);
+    n += emit_jump_back(stub + n, 0x42e08e);
+    if (!patch_jump(0x42e085, sizeof(expected), stub)) return;
+    printf("Mouse look: Uncharted 2 camera position snaps to mouse turns (0x42e085 patched)\n");
+}
 /* Uncharted 1: the two stick reads after the follow camera's stick step (u1_stick_x_read) and the step's
  * "steering" result handed on at 0xb0204 (movzx edx, al; mov rdi, r13) with mouse_steering ORed in. */
 static void install_u1_patches(unsigned char *stub) {
@@ -1011,6 +1047,7 @@ static void install_u1_patches(unsigned char *stub) {
 void runtime_mouselook_install_patches(void) {
     if (!image) return;
     install_u3_mouse_snap();
+    install_u2_mouse_snap();
     if (!steer_enabled()) return;
     static const unsigned char u1_step_result[] = {0x0f, 0xb6, 0xd0, 0x4c, 0x89, 0xef};
     static const unsigned char u2_store[] = {0x88, 0x83, 0x71, 0x02, 0x00, 0x00};
