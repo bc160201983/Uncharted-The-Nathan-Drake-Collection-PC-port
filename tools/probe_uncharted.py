@@ -2510,6 +2510,23 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     result["elapsed_seconds"] = round(time.monotonic() - start, 3)
     running.update(active=False, exit_code=result["exit_code"])
     (out / (name + ".running.json")).write_text(json.dumps(running, indent=2), encoding="utf-8")
+    if args.boot:
+        # Recognise the engine's missing-data assertion (for example ingame-shaders.cpp after
+        # /app0/u2data/... not found) so the CLI and launcher report the real cause rather than a
+        # generic crash report. The launcher applies the same helper to boot.log after exit.
+        try:
+            sys.path.insert(0, str(ROOT / "gow3_pc" / "scripts"))
+            try:
+                from game_folder import missing_data_crash
+            finally:
+                sys.path.pop(0)
+            missing_message = missing_data_crash(
+                (out / (name + ".log")).read_text(encoding="utf-8", errors="replace"), executable)
+        except (OSError, ImportError):
+            missing_message = None
+        if missing_message:
+            result["missing_game_data"] = missing_message
+            print("Missing game data: " + " ".join(missing_message.split()), flush=True)
     # shadPS4-compatible trophy progress for front-ends such as Playnite (#396).
     export_trophy_xml(user)
     # Crash reports/minidumps written by this run (the runtime also prints their paths as

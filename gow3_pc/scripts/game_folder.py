@@ -6,6 +6,7 @@ update folder, so a real 1.02 that kept none was dropped and the games ran 1.00 
 (24 Nov 2026, #322, #7). Now there is one implementation and the rest call it.
 """
 import os
+import re
 from pathlib import Path
 
 UPDATE_SUFFIXES = ("-patch", "-update", "_patch", "_update")
@@ -24,6 +25,11 @@ GAME_TITLES = {
     "big3-ps4_Shipping.elf": "Uncharted 3: Drake's Deception",
 }
 
+# Files every complete base dump has in its data tree. The engine's shader/font loader asserts
+# early (ingame-shaders.cpp) when bin.psarc/data.psarc are absent, so a folder that merely has
+# an empty u1data/u2data/u3data directory is not usable either.
+DATA_TREE_MARKERS = ("data.psarc", "build/main/bin.psarc")
+
 # Uncharted 2's torch code as update 1.02 compiled it; 1.00 lays it out differently.
 # (tools/probe_uncharted.py TORCH_FORWARD_PATCHES carries the same bytes.)
 UPDATE_102_CODE = bytes.fromhex("488d05cc9fd5008b485084c974408a50")
@@ -41,21 +47,67 @@ def is_game_dir(folder):
 
 
 def missing_game_data(folder, executable):
-    """Return a player-facing explanation when `folder` has no data tree for `executable`."""
+    """Return a player-facing explanation when `folder` has no usable data tree for `executable`."""
     required = GAME_DATA_DIRS.get(executable)
     if not required or not folder:
         return None
     root = Path(folder)
-    if (root / required).is_dir():
+    title = GAME_TITLES.get(executable, executable)
+    tree = root / required
+    if tree.is_dir():
+        missing = [marker for marker in DATA_TREE_MARKERS if not (tree / marker).is_file()]
+        if missing:
+            return (f"The {required} folder for {title} is incomplete: it is missing "
+                    f"{required}/{missing[0]}. Re-dump or re-extract the complete game/update "
+                    f"so that {required} contains data.psarc and build/main/bin.psarc, then try again.")
         return None
     present = [name for name in GAME_DATA_DIRS.values() if (root / name).is_dir()]
-    title = GAME_TITLES.get(executable, executable)
     if present:
         return (f"The selected game folder has {', '.join(present)} but not {required}, so it "
                 f"belongs to a different Uncharted game than {title}. Each game needs its own "
                 f"dump folder containing {required}; select the folder with {required} and try again.")
     return (f"The selected game folder is missing {required}, the data files for {title}. "
             f"Select a complete game dump folder containing eboot.bin, sce_sys and {required}.")
+
+
+_MISSING_DATA_OPEN = re.compile(r"open\(/app0/(u\dd?data)/[^)]*\)\s*->\s*not found")
+
+
+def missing_data_crash(log_text, executable=None):
+    """Recognise a boot crash caused by a missing/incomplete game data tree from boot.log.
+
+    The engine logs `open(/app0/uNdata/... ) -> not found` and then hits its
+    `ASSERTION: root` in `ndlib\\render\\ingame-shaders.cpp` (or a similar data assertion).
+    Returns a player-facing explanation, or None for unrelated crashes/logs.
+    """
+    if not log_text:
+        return None
+    expected = GAME_DATA_DIRS.get(executable)
+    missing_trees = set(_MISSING_DATA_OPEN.findall(log_text))
+    if not missing_trees:
+        return None
+    # Normal logs also mention optional missing files. Only attribute the failure when the log
+    # actually contains a fatal assertion/stop and the missing path belongs to this game's tree.
+    fatal = "*** ASSERTION: root" in log_text or "ingame-shaders.cpp" in log_text
+    if not fatal and "*** ASSERTION:" in log_text:
+        # A different engine assertion is data-related only when the log also names one of the
+        # required content files; this avoids blaming optional missing assets for a GPU crash.
+        fatal = any(name in log_text for name in
+                    ("files.json", "data.psarc", "bin.psarc", "/data/fonts/"))
+    if not fatal:
+        return None
+    tree = expected if expected in missing_trees else next(iter(missing_trees))
+    if expected and expected not in missing_trees:
+        return None
+    title = GAME_TITLES.get(executable)
+    if not title:
+        title = next((name for exe, name in GAME_TITLES.items()
+                      if GAME_DATA_DIRS.get(exe) == tree), "The game")
+    return (f"{title} stopped because its data files are missing or incomplete.\n\n"
+            f"The game could not open files in /app0/{tree}/ and hit an engine data assertion. "
+            f"Make sure your game folder contains a complete {tree} tree (including "
+            f"{tree}/data.psarc and {tree}/build/main/bin.psarc), then try again. "
+            "Re-dump the game or re-extract update 1.02 if those files are absent.")
 
 
 def is_update_dir(folder):

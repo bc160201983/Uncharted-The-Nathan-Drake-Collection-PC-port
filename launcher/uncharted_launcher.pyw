@@ -930,7 +930,8 @@ def binding_label(binding):
 # copies of the rule drifted apart and cost four bugs).
 sys.path.insert(0, str(ROOT / "gow3_pc" / "scripts"))
 try:
-    from game_folder import app_version, find_update, is_game_dir, is_update_dir, missing_game_data
+    from game_folder import (app_version, find_update, is_game_dir, is_update_dir, missing_data_crash,
+                             missing_game_data)
 finally:
     sys.path.pop(0)
 
@@ -4871,9 +4872,14 @@ class Launcher:
         if not log or log.stat().st_mtime < self.started_at:
             return None
         try:
-            tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-160:]
+            text = log.read_text(encoding="utf-8", errors="replace")
+            tail = text.splitlines()[-160:]
         except OSError:
             return None
+        game = self.current_game()
+        data_problem = missing_data_crash(text, game.get("exe"))
+        if data_problem:
+            return "Missing game data:\n" + data_problem
         for line in reversed(tail):
             if line.startswith("Hang watchdog:") and " report " in line:
                 return ("The game froze. A report of where it stopped was saved:\n"
@@ -5008,27 +5014,46 @@ class Launcher:
                 pass
         self.draw_play()
         reason = self.crash_reason()
+        missing_data = bool(reason) and reason.startswith("Missing game data:")
         # A freeze is reported however the game was closed (STOP, or Task Manager).
         froze = bool(reason) and reason.startswith("The game froze")
         crashed = bool(reason) and reason.startswith("The game crashed")
-        if (code in (0, None) or getattr(self, "stopping", False)) and not froze:
+        if (code in (0, None) or getattr(self, "stopping", False)) and not froze and not missing_data:
             self.stopping = False
             self.set_status("Game closed.", "Ready to play again.")
         else:
             self.stopping = False
-            self.set_status("The game froze." if froze else "The game crashed." if crashed
+            self.set_status("Missing game data." if missing_data else
+                            "The game froze." if froze else "The game crashed." if crashed
                             else "The game stopped unexpectedly.",
+                            "Select a complete game dump folder." if missing_data else
                             "A report was saved; see the log folder." if froze or crashed
                             else f"Exit code {code}. See the log for details.")
             if reason:
+                if missing_data:
+                    messagebox.showerror(APP_TITLE, reason)
                 # 24 Oct 2026 (#148, #163, #172): crashes of a 1.00 game were reported as port bugs;
                 # most of the port's fixes are written for update 1.02.
-                version = app_version(self.game_dir())
-                if not self.update_dir() and version and version < "01.02":
+                elif not self.update_dir() and app_version(self.game_dir()) and \
+                        app_version(self.game_dir()) < "01.02":
+                    version = app_version(self.game_dir())
                     reason += (f"\n\nYour game is version {version.lstrip('0')} without update 1.02, so most of "
                                "the port's crash fixes are skipped. Install update 1.02 first (Advanced -> "
                                "GAME UPDATE).")
-                if crashed or froze:
+                    if crashed or froze:
+                        if messagebox.askyesno(
+                                APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\n"
+                                "Create a GitHub crash report now?\n\n"
+                                "Yes opens the GitHub issue form with your hardware data, crash details and log "
+                                "excerpts already filled in. You only need to drag the files into the issue and "
+                                "press Submit.\n\n"
+                                "No lets you open the log folder instead."):
+                            self.report_crash(reason)
+                        elif messagebox.askyesno(APP_TITLE, "Open the log folder?"):
+                            self.open_logs()
+                    elif messagebox.askyesno(APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\nOpen the log folder?"):
+                        self.open_logs()
+                elif crashed or froze:
                     if messagebox.askyesno(
                             APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\n"
                             "Create a GitHub crash report now?\n\n"
@@ -5039,8 +5064,9 @@ class Launcher:
                         self.report_crash(reason)
                     elif messagebox.askyesno(APP_TITLE, "Open the log folder?"):
                         self.open_logs()
-                elif messagebox.askyesno(APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\nOpen the log folder?"):
-                    self.open_logs()
+                else:
+                    if messagebox.askyesno(APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\nOpen the log folder?"):
+                        self.open_logs()
         if self.direct:
             self.root.after(200, self.root.destroy)
 
