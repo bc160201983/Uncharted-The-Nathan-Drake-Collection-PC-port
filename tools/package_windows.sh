@@ -229,9 +229,6 @@ fi
 # the stage, so they cannot enter the archive).
 rm -f -- "$archive"
 "$python_home/python.exe" -m zipfile -c "$archive" "$stage"
-# Release asset name with the system and processor, as RecompLauncher expects. The legacy
-# Uncharted-windows.zip stays beside it for local use and older updaters.
-cp -f -- "$archive" dist/Uncharted-Windows-x64.zip
 # Move the player's analysis folder out of the package folder before replacing its program files;
 # restore_user_data below (or cleanup, if anything fails) puts it back.
 if [[ -d $package/analysis ]]; then

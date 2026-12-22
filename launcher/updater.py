@@ -29,9 +29,10 @@ from pathlib import Path
 REPOSITORY = "bc160201983/Uncharted-The-Nathan-Drake-Collection-PC-port"
 RELEASES_PAGE = f"https://github.com/{REPOSITORY}/releases"
 API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"
-# Release asset names, newest first. Uncharted-Windows-x64.zip carries the system and processor
-# that RecompLauncher looks for; Uncharted-windows.zip is the legacy name on older releases.
-ASSETS = ("Uncharted-Windows-x64.zip", "Uncharted-windows-x64.zip", "Uncharted-windows.zip")
+# Release asset names, newest first. New releases publish Uncharted-windows.zip, which both this
+# updater and RecompLauncher use. Keep the experimental x64 names as fallbacks for any release
+# built while the duplicate asset was published.
+ASSETS = ("Uncharted-windows.zip", "Uncharted-Windows-x64.zip", "Uncharted-windows-x64.zip")
 ASSET = ASSETS[0]
 # What a package must hold to be installed over this one.
 REQUIRED = ("Uncharted Launcher.exe", "VERSION", "python/pythonw.exe", "launcher/uncharted_launcher.pyw",

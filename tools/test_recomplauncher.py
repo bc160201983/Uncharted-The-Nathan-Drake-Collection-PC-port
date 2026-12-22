@@ -69,10 +69,10 @@ class ManifestTests(unittest.TestCase):
     def test_packaging_ships_manifest_at_zip_root(self):
         script = (ROOT / "tools" / "package_windows.sh").read_text(encoding="utf-8")
         self.assertIn('cp recomplauncher.json "$stage/recomplauncher.json"', script)
-        self.assertIn('cp -f -- "$archive" dist/Uncharted-Windows-x64.zip', script)
+        self.assertNotIn("Uncharted-Windows-x64.zip", script)
         workflow = (ROOT / ".github" / "workflows" / "build-windows.yml").read_text(encoding="utf-8")
-        self.assertIn("dist/Uncharted-Windows-x64.zip", workflow)
-        self.assertNotIn("gh release upload $tag dist/Uncharted-windows.zip", workflow)
+        self.assertIn("dist/Uncharted-windows.zip", workflow)
+        self.assertNotIn("Uncharted-Windows-x64.zip", workflow)
 
 
 class PrepareModeTests(unittest.TestCase):
@@ -205,11 +205,11 @@ class UpdaterOptOutTests(unittest.TestCase):
             self.assertEqual(launcher.CONFIG_FILE, launcher.PORTABLE_CONFIG_FILE)
             self.assertEqual(launcher.CONFIG_FILE.parent, launcher.USER_DIR)
 
-    def test_updater_accepts_new_and_legacy_release_assets(self):
+    def test_updater_uses_the_uncharted_windows_zip_asset(self):
         sys.path.insert(0, str(ROOT / "launcher"))
         import updater
-        self.assertIn("Uncharted-Windows-x64.zip", updater.ASSETS)
-        self.assertIn("Uncharted-windows.zip", updater.ASSETS)
+        self.assertEqual(updater.ASSET, "Uncharted-windows.zip")
+        self.assertEqual(updater.ASSETS[0], "Uncharted-windows.zip")
 
 
 if __name__ == "__main__":
