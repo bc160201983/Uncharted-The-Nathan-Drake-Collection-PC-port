@@ -3654,7 +3654,10 @@ class Launcher:
                           lambda v: self.change_config("debug_menu", bool(v)))
         self.row(page, "Naughty Dog debug menu (experimental)",
                  "Keeps the shipped debug mode enabled in all three games (needs update 1.02). Access: "
-                 "L3 + Touchpad Left for the Quick Menu, L3 + Touchpad Right for the Dev Menu. Submenus "
+                 "L3 + Touchpad Left for the Quick Menu, L3 + Touchpad Right for the Dev Menu. Without a "
+                 "touchpad: keyboard F7 = Quick Menu, F8 = Dev Menu (or hold Left Shift with Tab / "
+                 "Backspace); controller: hold L3 and press Back/View/Minus for the Quick Menu, or Start/Menu/Plus "
+                 "for the Dev Menu. Submenus "
                  "may be incomplete or unstable without devkit debug memory; off by default.", debug_menu)
 
         def diagnostics(parent):

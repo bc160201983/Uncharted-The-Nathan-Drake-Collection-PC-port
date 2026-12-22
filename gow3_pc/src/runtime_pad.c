@@ -91,6 +91,15 @@ static uint16_t touch_axis(float v, int max) {
     return (uint16_t)(v<=0.0f ? 0 : v>=1.0f ? max : (int)(v*max+0.5f));
 }
 
+/* #399: only when the launcher's experimental debug-menu patch is active do the synthetic
+ * touchpad clicks move into the upper quadrants (where the game's debug-menu shortcuts look)
+ * and do F7/F8 become one-key Quick Menu / Dev Menu shortcuts. */
+static int debug_menu_enabled(void) {
+    static int enabled=-1;
+    if (enabled<0) { const char *e=getenv("UNCHARTED_DEBUG_MENU"); enabled=e && e[0]=='1'; }
+    return enabled;
+}
+
 /* A click without a touch surface (Back/View, Tab, Backspace, the pad file) is played like a
  * finger: the touch is reported CLICK_LEAD_US before the button, the button stays at least
  * CLICK_HOLD_US, and the touch lingers CLICK_TAIL_US after the release. God of War III opens
@@ -117,7 +126,12 @@ static void play_click(PadData *d) {
     else if (click.released>up) up=click.released;
     if (now>=up && now-up>=CLICK_TAIL_US) { click.side=-1; return; }
     if (d->touch_count<2) {
-        d->touches[d->touch_count]=(PadTouch){.x=click.side ? 1440 : 480,.y=471,.id=d->touch_count};
+        /* The debug menu (L3 + touchpad upper left / upper right) checks the finger position,
+         * unlike the ordinary pause/photo touchpad clicks. A non-PlayStation pad reaches the
+         * sides through Back/View (right) and L1+Back/View (left); with L3 held and the debug
+         * menu enabled, place the synthetic finger in the matching upper quadrant. */
+        const uint16_t y=(debug_menu_enabled() && (d->buttons & BTN_L3)) ? 235 : 471;
+        d->touches[d->touch_count]=(PadTouch){.x=click.side ? 1440 : 480,.y=y,.id=d->touch_count};
         ++d->touch_count;
     }
     if (now>=down && now<up) d->buttons|=BTN_TOUCHPAD;
@@ -754,6 +768,26 @@ static void sample_host(PadData *d) {
         /* Past half way: resting sticks that drift do not count as use. */
         gamepad_used=mapped || abs(d->left_x-128)>64 || abs(d->left_y-128)>64 || abs(d->right_x-128)>64 ||
                      abs(d->right_y-128)>64 || d->l2>64 || d->r2>64;
+        /* #399: pads without a touch surface (Xbox, Switch Pro, generic) use L3 + Back/View/Minus
+         * for the upper-left click (Quick Menu) and L3 + Start/Menu/Plus for the upper-right
+         * click (Dev Menu). Clear the ordinary Back/Start actions while the chord is held so
+         * the pause menu does not open at the same time. Real PlayStation touchpads keep their
+         * native upper-left/upper-right touches. */
+        if (debug_menu_enabled() && SDL_GetNumGamepadTouchpads(g)<=0) {
+            const bool l3=SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_LEFT_STICK) ||
+                          (taps & (1ull<<SDL_GAMEPAD_BUTTON_LEFT_STICK));
+            const bool back=SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_BACK) ||
+                            (taps & (1ull<<SDL_GAMEPAD_BUTTON_BACK));
+            const bool start=SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_START) ||
+                             (taps & (1ull<<SDL_GAMEPAD_BUTTON_START));
+            if (l3 && back) {
+                d->buttons&=~(BTN_OPTIONS|CLICK_LEFT|CLICK_RIGHT);
+                d->buttons|=BTN_L3|CLICK_LEFT;
+            } else if (l3 && start) {
+                d->buttons&=~(BTN_OPTIONS|CLICK_LEFT|CLICK_RIGHT);
+                d->buttons|=BTN_L3|CLICK_RIGHT;
+            }
+        }
         if (SDL_GetNumGamepadTouchpads(g)>0) {
             const int fingers=SDL_GetNumGamepadTouchpadFingers(g,0);
             for (int finger=0;finger<fingers && d->touch_count<2;++finger) {
@@ -777,6 +811,12 @@ static void sample_host(PadData *d) {
         key_axis(&d->left_y,held[LS_UP],held[LS_DOWN]);
         key_axis(&d->right_x,held[RS_LEFT],held[RS_RIGHT]);
         key_axis(&d->right_y,held[RS_UP],held[RS_DOWN]);
+        if (debug_menu_enabled()) {
+            /* #399: keyboards/pads without a touch surface get direct shortcuts. F7 and F8
+             * synthesize L3 plus the matching upper touchpad click for the whole press. */
+            if (k[SDL_SCANCODE_F7]) { d->buttons|=BTN_L3|CLICK_LEFT; keyboard_used=1; }
+            if (k[SDL_SCANCODE_F8]) { d->buttons|=BTN_L3|CLICK_RIGHT; keyboard_used=1; }
+        }
     }
     if (sample_mouse(d)) keyboard_used=1;
     qte_hold_face_buttons(d);

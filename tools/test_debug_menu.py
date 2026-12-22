@@ -46,6 +46,22 @@ class DebugMenuTests(unittest.TestCase):
         self.assertIn("L3 + Touchpad Left", launcher)
         self.assertIn("L3 + Touchpad Right", launcher)
 
+    def test_non_playstation_shortcuts_reach_the_upper_touch_quadrants(self):
+        pad = (ROOT / "gow3_pc" / "src" / "runtime_pad.c").read_text(encoding="utf-8")
+        self.assertIn('const char *e=getenv("UNCHARTED_DEBUG_MENU"); enabled=e && e[0]==\'1\';', pad)
+        self.assertIn("const uint16_t y=(debug_menu_enabled() && (d->buttons & BTN_L3)) ? 235 : 471;", pad)
+        self.assertIn("if (k[SDL_SCANCODE_F7]) { d->buttons|=BTN_L3|CLICK_LEFT; keyboard_used=1; }", pad)
+        self.assertIn("if (k[SDL_SCANCODE_F8]) { d->buttons|=BTN_L3|CLICK_RIGHT; keyboard_used=1; }", pad)
+        self.assertIn("if (debug_menu_enabled() && SDL_GetNumGamepadTouchpads(g)<=0) {", pad)
+        self.assertIn("const bool back=SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_BACK)", pad)
+        self.assertIn("const bool start=SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_START)", pad)
+        self.assertIn("d->buttons|=BTN_L3|CLICK_LEFT;", pad)
+        self.assertIn("d->buttons|=BTN_L3|CLICK_RIGHT;", pad)
+        launcher = (ROOT / "launcher" / "uncharted_launcher.pyw").read_text(encoding="utf-8")
+        self.assertIn("keyboard F7 = Quick Menu, F8 = Dev Menu", launcher)
+        self.assertIn("L3 and press Back/View/Minus for the Quick Menu", launcher)
+        self.assertIn("Start/Menu/Plus", launcher)
+
 
 if __name__ == "__main__":
     unittest.main()
