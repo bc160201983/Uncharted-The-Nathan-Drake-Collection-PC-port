@@ -15,6 +15,7 @@
 // optimum.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace Gow3Vrr {
@@ -92,6 +93,67 @@ inline FrameLimit ChooseLimit(bool vrr_enabled, double refresh_hz, int user_limi
 inline std::int64_t FramePeriodNs(double fps) {
     return fps > 0.0 ? std::int64_t(1'000'000'000.0 / fps) : 0;
 }
+
+struct VrrRange {
+    int min_hz = 0;
+    int max_hz = 0;
+    [[nodiscard]] bool Valid() const noexcept { return min_hz > 0 && max_hz > min_hz; }
+};
+
+/// Parse the EDID/CTA blocks that advertise variable refresh (AMD FreeSync VSDB or HDMI Forum
+/// VRR). Returns an invalid range when no such block exists, which is the safe default for a
+/// fixed-refresh display. The pure parser is shared with the launcher's Python copy.
+inline VrrRange ParseEdidVrr(const unsigned char* edid, std::size_t length) noexcept {
+    if (!edid || length < 128 || edid[0] != 0x00 || edid[1] != 0xff || edid[2] != 0xff ||
+        edid[3] != 0xff || edid[4] != 0xff || edid[5] != 0xff || edid[6] != 0xff ||
+        edid[7] != 0x00) {
+        return {};
+    }
+    const std::size_t extensions = edid[126] < 32 ? edid[126] : 32;
+    for (std::size_t block = 1; block <= extensions && (block + 1) * 128 <= length; ++block) {
+        const unsigned char* ext = edid + block * 128;
+        if (ext[0] != 0x02 || ext[1] < 3) {
+            continue;
+        }
+        const std::size_t dtd = ext[2] == 0 || ext[2] > 127 ? 127 : ext[2];
+        for (std::size_t p = 4; p + 1 <= dtd;) {
+            const unsigned char header = ext[p];
+            const std::size_t size = header & 0x1f;
+            if (p + 1 + size > 128) {
+                break;
+            }
+            const unsigned char* payload = ext + p + 1;
+            const unsigned tag = header >> 5;
+            if (tag == 3 && size >= 8) { // CTA vendor-specific data block
+                const std::uint32_t oui = std::uint32_t(payload[0]) |
+                                          (std::uint32_t(payload[1]) << 8) |
+                                          (std::uint32_t(payload[2]) << 16);
+                if (oui == 0x00001au) { // AMD FreeSync / VESA Adaptive-Sync VSDB
+                    VrrRange range{payload[5], payload[6]};
+                    if (range.Valid()) {
+                        return range;
+                    }
+                } else if (oui == 0xc45dd8u && size >= 10) { // HDMI Forum VSDB
+                    VrrRange range{payload[8] & 0x3f, ((payload[8] & 0xc0) << 2) | payload[9]};
+                    if (range.Valid()) {
+                        return range;
+                    }
+                }
+            } else if (tag == 7 && size >= 6 && payload[0] == 0x79) { // HDMI Forum extended tag
+                VrrRange range{payload[4] & 0x3f, ((payload[4] & 0xc0) << 2) | payload[5]};
+                if (range.Valid()) {
+                    return range;
+                }
+            }
+            p += size + 1;
+        }
+    }
+    return {};
+}
+
+/// Windows implementation in gow3gpu.cpp: reads the active monitor EDID from the registry and
+/// caches whether it advertises a VRR range. False on non-Windows/unknown (fail closed).
+bool DisplaySupportsVrr();
 
 } // namespace Gow3Vrr
 

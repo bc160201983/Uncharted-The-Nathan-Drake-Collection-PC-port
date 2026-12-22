@@ -458,7 +458,7 @@ std::string LatencyLabel(const Gow3Settings::Values& s) {
 /// (lower of the user's frame limit and Special K's VRR ceiling), the locked VSync and the
 /// detected presentation flip mode. Empty when VRR is off.
 std::string VrrLabel(const Gow3Settings::Values& s) {
-    if (!s.vrr.load()) {
+    if (!s.vrr.load() || !Gow3Vrr::DisplaySupportsVrr()) {
         return {};
     }
     const double refresh = Gow3DisplayRefreshRate();
@@ -623,7 +623,7 @@ void ImageTab() {
         ChoiceRow("Display mode", s.display_mode, G::DisplayModeNames.data(), nullptr, G::DisplayModeCount,
                   "Windowed, borderless window or exclusive fullscreen.");
         {
-            const bool vrr_on = s.vrr.load();
+            const bool vrr_on = s.vrr.load() && Gow3Vrr::DisplaySupportsVrr();
             if (vrr_on) {
                 std::atomic<bool> forced{true};
                 ImGui::BeginDisabled();
@@ -634,12 +634,21 @@ void ImageTab() {
                          "Waits for the monitor: no tearing, a little more input delay.");
             }
         }
-        CheckRow("VRR optimization", s.vrr,
-                 "For G-Sync/FreeSync/VRR monitors with VRR enabled. Locks VSync on and caps the "
-                 "frame rate below the refresh rate using Special K's VRR formula: "
-                 "max = refresh - refresh^2 / 3600, minus 0.5% + 0.0015 FPS safety margin, for "
-                 "displays up to 120 Hz. A lower Frame rate limit is kept. Turn off for "
-                 "fixed-refresh monitors.");
+        if (Gow3Vrr::DisplaySupportsVrr()) {
+            CheckRow("VRR optimization", s.vrr,
+                     "For G-Sync/FreeSync/VRR monitors with VRR enabled. Locks VSync on and caps the "
+                     "frame rate below the refresh rate using Special K's VRR formula: "
+                     "max = refresh - refresh^2 / 3600, minus 0.5% + 0.0015 FPS safety margin, for "
+                     "displays up to 120 Hz. A lower Frame rate limit is kept.");
+        } else {
+            std::atomic<bool> unavailable{false};
+            ImGui::BeginDisabled();
+            CheckRow("VRR optimization", unavailable,
+                     "Unavailable: no VRR-capable display was detected in the monitor EDID. "
+                     "VRR optimization is only offered on a monitor that advertises FreeSync/"
+                     "Adaptive-Sync or HDMI VRR; fixed-refresh displays keep VSync as chosen.");
+            ImGui::EndDisabled();
+        }
         // One dynamic latency row for the vendor API this GPU/driver actually offers.
         if (s.anti_lag_supported) {
             CheckRow("AMD Anti-Lag", s.anti_lag,

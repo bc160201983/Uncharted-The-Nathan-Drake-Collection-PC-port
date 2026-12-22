@@ -3148,7 +3148,10 @@ class Launcher:
             return
         limit = self.ini.get("fps_limit", "60")
         hz = monitor_refresh_hz()
-        if self.ini.get("vrr", "0") == "1":
+        if not display.vrr_display_supported():
+            self.fps_note.config(text="VRR optimization is unavailable: no VRR-capable display was "
+                                      "detected in the monitor EDID.")
+        elif self.ini.get("vrr", "0") == "1":
             effective, capped = display.vrr_effective_limit(limit, hz, True)
             if capped:
                 self.fps_note.config(
@@ -3171,10 +3174,17 @@ class Launcher:
     def refresh_vrr_row(self):
         """VRR locks VSync on in the UI too: show VSync on and disabled while VRR is enabled,
         restoring the stored value when VRR is turned off."""
+        supported = display.vrr_display_supported()
+        vrr_widget = self.widgets.get("vrr")
+        if isinstance(vrr_widget, Toggle):
+            if not supported:
+                self.ini["vrr"] = "0"
+                vrr_widget.value = False
+            vrr_widget.set_enabled(supported)
         widget = self.widgets.get("vsync")
         if not isinstance(widget, Toggle):
             return
-        vrr_on = self.ini.get("vrr", "0") == "1"
+        vrr_on = supported and self.ini.get("vrr", "0") == "1"
         widget.value = True if vrr_on else self.ini.get("vsync", "1") == "1"
         widget.set_enabled(not vrr_on)
 
@@ -4395,6 +4405,8 @@ class Launcher:
     def change(self, key, value):
         if key == "frame_gen_multiplier" and display.frame_gen_choice(self.ini) == "2":
             value = "2"  # AMD FSR 3 Frame Generation is 2x only.
+        if key == "vrr" and value == "1" and not display.vrr_display_supported():
+            value = "0"  # no VRR-capable display detected: never enable the optimization
         self.ini[key] = value
         self.save_ini({key: value})
         if key in ("frame_gen", "frame_gen_multiplier"):

@@ -454,7 +454,40 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
 void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst) {
     const u32 num_mips = std::min(src->info.resources.levels, dst->info.resources.levels);
     const u32 num_layers = std::min(src->info.resources.layers, dst->info.resources.layers);
-    ASSERT(src->info.resources.layers == dst->info.resources.layers && num_mips == 1);
+    // U3 issues depth/colour copies whose source and destination layer counts differ (the
+    // direct CopyImage path already coerces these to the minimum in SanitizeCopyLayers). Do the
+    // same here instead of asserting: stage the common layers, and skip a multi-mip request
+    // rather than crashing. The guest can continue with the remaining layers/frames.
+    if (num_mips != 1 || num_layers == 0) {
+        static std::atomic<u32> logged{0};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Render_Vulkan,
+                        "Depth/colour staging copy skipped: {} source mips / {} destination mips, "
+                        "{} source layers / {} destination layers",
+                        src->info.resources.levels, dst->info.resources.levels,
+                        src->info.resources.layers, dst->info.resources.layers);
+        }
+        return;
+    }
+    if (src->info.resources.layers != dst->info.resources.layers) {
+        static std::atomic<u32> logged{0};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Render_Vulkan,
+                        "Depth/colour staging copy: coercing source layers {} and destination "
+                        "layers {} to minimum {}",
+                        src->info.resources.layers, dst->info.resources.layers, num_layers);
+        }
+    }
+    if (src->info.size.depth != dst->info.size.depth) {
+        static std::atomic<u32> logged{0};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+            LOG_WARNING(Render_Vulkan,
+                        "Depth/colour staging copy skipped: source depth {} differs from "
+                        "destination depth {}",
+                        src->info.size.depth, dst->info.size.depth);
+        }
+        return;
+    }
 
     vk::BufferImageCopy buffer_copy = {
         .bufferOffset = 0,

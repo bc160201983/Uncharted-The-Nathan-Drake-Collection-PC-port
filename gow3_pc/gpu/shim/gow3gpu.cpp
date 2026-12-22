@@ -5,11 +5,15 @@
 #include "gow3_overlay.h"
 #include "gow3_png.h"
 #include "gow3_settings.h"
+#include "gow3_vrr.h"
 #include "gow3_thumbnail.h"
 #include "gow3_trophies.h"
 #include "gow3_copy.h"
 #ifndef _WIN32
 #include <sys/resource.h>
+#else
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #endif
 #include "gow3_toggles.h"
 #include <algorithm>
@@ -20,6 +24,7 @@
 #include "common/polyfill_thread.h"
 #include "video_core/renderdoc.h"
 #include <cstring>
+#include <cwchar>
 #include <map>
 #include <mutex>
 #include <string>
@@ -465,6 +470,105 @@ u32 Gow3DisplayRefreshHz() {
     }();
     return hz;
 }
+
+namespace Gow3Vrr {
+bool DisplaySupportsVrr() {
+    static const bool supported = [] {
+        bool found = false;
+#ifdef _WIN32
+        HKEY display{};
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\DISPLAY", 0,
+                          KEY_READ, &display) == ERROR_SUCCESS) {
+            for (DWORD i = 0; !found; ++i) {
+                wchar_t cls[256];
+                DWORD cls_len = DWORD(sizeof(cls) / sizeof(cls[0]));
+                if (RegEnumKeyExW(display, i, cls, &cls_len, nullptr, nullptr, nullptr, nullptr) !=
+                    ERROR_SUCCESS) {
+                    break;
+                }
+                HKEY class_key{};
+                if (RegOpenKeyExW(display, cls, 0, KEY_READ, &class_key) != ERROR_SUCCESS) {
+                    continue;
+                }
+                for (DWORD j = 0; !found; ++j) {
+                    wchar_t instance[256];
+                    DWORD instance_len = DWORD(sizeof(instance) / sizeof(instance[0]));
+                    if (RegEnumKeyExW(class_key, j, instance, &instance_len, nullptr, nullptr,
+                                      nullptr, nullptr) != ERROR_SUCCESS) {
+                        break;
+                    }
+                    const std::wstring parameters = std::wstring(instance) + L"\\Device Parameters";
+                    HKEY params{};
+                    if (RegOpenKeyExW(class_key, parameters.c_str(), 0, KEY_READ, &params) !=
+                        ERROR_SUCCESS) {
+                        continue;
+                    }
+                    DWORD type = 0, size = 0;
+                    if (RegQueryValueExW(params, L"EDID", nullptr, &type, nullptr, &size) ==
+                            ERROR_SUCCESS &&
+                        type == REG_BINARY && size >= 128 && size <= 4096) {
+                        std::vector<unsigned char> edid(size);
+                        if (RegQueryValueExW(params, L"EDID", nullptr, &type, edid.data(), &size) ==
+                            ERROR_SUCCESS) {
+                            const auto range = ParseEdidVrr(edid.data(), size);
+                            if (range.Valid()) {
+                                found = true;
+                                std::printf("VRR: display EDID advertises %d-%d Hz\n",
+                                            range.min_hz, range.max_hz);
+                            }
+                        }
+                    }
+                    RegCloseKey(params);
+                }
+                RegCloseKey(class_key);
+            }
+            RegCloseKey(display);
+        }
+#endif
+#ifdef _WIN32
+        if (found) {
+            // Windows Graphics > Advanced graphics settings > Variable refresh rate stores
+            // DirectXUserGlobalSettings = "VRROptimizeEnable=1;...". Require that explicit
+            // opt-in (or a vendor driver that exposes VRR as enabled); a monitor EDID alone is
+            // not proof that VRR is active on this system (e.g. hybrid laptops).
+            bool opt_in = false;
+            HKEY prefs{};
+            if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                              L"Software\\Microsoft\\DirectX\\UserGpuPreferences", 0, KEY_READ,
+                              &prefs) == ERROR_SUCCESS) {
+                wchar_t data[2048]{};
+                DWORD size = sizeof(data) - sizeof(wchar_t), type = 0;
+                if (RegQueryValueExW(prefs, L"DirectXUserGlobalSettings", nullptr, &type,
+                                     reinterpret_cast<LPBYTE>(data), &size) == ERROR_SUCCESS &&
+                    (type == REG_SZ || type == REG_EXPAND_SZ)) {
+                    static constexpr wchar_t key[] = L"VRROptimizeEnable=";
+                    for (const wchar_t* p = data; (p = std::wcsstr(p, key)) != nullptr;
+                         p += sizeof(key) / sizeof(key[0]) - 1) {
+                        const wchar_t* value = p + sizeof(key) / sizeof(key[0]) - 1;
+                        if (value[0] == L'1' && (value[1] == 0 || value[1] == L';')) {
+                            opt_in = true;
+                            break;
+                        }
+                    }
+                }
+                RegCloseKey(prefs);
+            }
+            if (!opt_in) {
+                found = false;
+                std::printf("VRR: monitor EDID advertises a VRR range, but Windows Variable refresh "
+                            "rate is not enabled; VRR optimization unavailable\n");
+            }
+        }
+#endif
+        if (!found) {
+            std::printf("VRR: no VRR-capable display detected (EDID); VRR optimization unavailable\n");
+        }
+        std::fflush(stdout);
+        return found;
+    }();
+    return supported;
+}
+} // namespace Gow3Vrr
 
 #if defined(GOW3_PGO_GENERATE) && defined(GOW3_PGO_CLANG)
 extern "C" int __llvm_profile_write_file(void);

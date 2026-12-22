@@ -556,7 +556,7 @@ void Swapchain::FindPresentMode() {
     // must stay in its VRR presentation path, so VSync off cannot be selected while it is on.
     auto& settings = Gow3Settings::Get();
     const bool user_vsync = settings.vsync.load();
-    vsync = Gow3Vrr::EffectiveVsync(user_vsync, settings.vrr.load());
+    vsync = Gow3Vrr::EffectiveVsync(user_vsync, settings.vrr.load() && Gow3Vrr::DisplaySupportsVrr());
     const auto has = [&](vk::PresentModeKHR mode) { return std::ranges::find(modes, mode) != modes.cend(); };
     present_mode = vsync ? vk::PresentModeKHR::eFifo
                    : has(vk::PresentModeKHR::eMailbox) ? vk::PresentModeKHR::eMailbox
@@ -578,7 +578,8 @@ void Swapchain::FindPresentMode() {
 void Swapchain::UpdateVsync() {
     if (headless) return;
     const auto& settings = Gow3Settings::Get();
-    if (Gow3Vrr::EffectiveVsync(settings.vsync.load(), settings.vrr.load()) == vsync) {
+    if (Gow3Vrr::EffectiveVsync(settings.vsync.load(),
+                                settings.vrr.load() && Gow3Vrr::DisplaySupportsVrr()) == vsync) {
         return;
     }
     FindPresentMode();

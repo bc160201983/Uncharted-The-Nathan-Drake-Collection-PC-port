@@ -443,3 +443,132 @@ def vrr_effective_limit(fps_limit, refresh_hz, enabled=True):
 def vrr_effective_vsync(vsync, vrr):
     """VRR locks VSync on; turning VRR off restores the user's stored VSync value."""
     return bool(vsync or vrr)
+
+
+def parse_edid_vrr(edid):
+    """Return (min_hz, max_hz) from CTA AMD FreeSync/HDMI Forum VRR blocks, else (0, 0).
+
+    Mirrors Gow3Vrr::ParseEdidVrr in gow3_pc/gpu/shim/gow3_vrr.h. A fixed-refresh display has
+    no such block, so VRR optimization must stay unavailable rather than offering a placebo.
+    """
+    if not isinstance(edid, (bytes, bytearray)) or len(edid) < 128:
+        return (0, 0)
+    if bytes(edid[:8]) != b"\x00\xff\xff\xff\xff\xff\xff\x00":
+        return (0, 0)
+    for block in range(1, min(edid[126], 32) + 1):
+        start = block * 128
+        if start + 128 > len(edid):
+            break
+        ext = edid[start:start + 128]
+        if ext[0] != 0x02 or ext[1] < 3:
+            continue
+        dtd = 127 if ext[2] in (0,) or ext[2] > 127 else ext[2]
+        p = 4
+        while p + 1 <= dtd:
+            header = ext[p]
+            size = header & 0x1F
+            if p + 1 + size > 128:
+                break
+            payload = ext[p + 1:p + 1 + size]
+            tag = header >> 5
+            if tag == 3 and size >= 8:
+                oui = payload[0] | (payload[1] << 8) | (payload[2] << 16)
+                if oui == 0x00001A:
+                    lo, hi = payload[5], payload[6]
+                    if 0 < lo < hi:
+                        return (lo, hi)
+                elif oui == 0xC45DD8 and size >= 10:
+                    lo = payload[8] & 0x3F
+                    hi = ((payload[8] & 0xC0) << 2) | payload[9]
+                    if 0 < lo < hi:
+                        return (lo, hi)
+            elif tag == 7 and size >= 6 and payload[0] == 0x79:
+                lo = payload[4] & 0x3F
+                hi = ((payload[4] & 0xC0) << 2) | payload[5]
+                if 0 < lo < hi:
+                    return (lo, hi)
+            p += size + 1
+    return (0, 0)
+
+
+_VRR_DISPLAY_CACHE = {}
+
+
+def parse_vrr_opt_in(value):
+    """Windows Graphics > Advanced graphics settings > Variable refresh rate writes
+    DirectXUserGlobalSettings = "VRROptimizeEnable=1;..." for this user. Only an explicit
+    enable counts: a missing value is treated as unavailable (fail closed)."""
+    if not isinstance(value, str):
+        return False
+    for part in value.split(";"):
+        key, sep, val = part.partition("=")
+        if sep and key.strip().lower() == "vrroptimizeenable":
+            return val.strip() == "1"
+    return False
+
+
+def vrr_display_supported():
+    """Whether an active monitor EDID advertises FreeSync/Adaptive-Sync or HDMI VRR."""
+    if "value" in _VRR_DISPLAY_CACHE:
+        return _VRR_DISPLAY_CACHE["value"]
+    supported = False
+    opt_in = False
+    try:
+        import winreg
+    except ImportError:
+        _VRR_DISPLAY_CACHE["value"] = False
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\DirectX\UserGpuPreferences") as prefs:
+            value, _kind = winreg.QueryValueEx(prefs, "DirectXUserGlobalSettings")
+        opt_in = parse_vrr_opt_in(value)
+    except OSError:
+        opt_in = False
+    if not opt_in:
+        _VRR_DISPLAY_CACHE["value"] = False
+        return False
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                              r"SYSTEM\CurrentControlSet\Enum\DISPLAY")
+        try:
+            index = 0
+            while not supported:
+                try:
+                    cls = winreg.EnumKey(root, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    class_key = winreg.OpenKey(root, cls)
+                except OSError:
+                    continue
+                try:
+                    sub = 0
+                    while not supported:
+                        try:
+                            instance = winreg.EnumKey(class_key, sub)
+                        except OSError:
+                            break
+                        sub += 1
+                        try:
+                            params = winreg.OpenKey(class_key, instance + r"\Device Parameters")
+                        except OSError:
+                            continue
+                        try:
+                            edid, _kind = winreg.QueryValueEx(params, "EDID")
+                        except OSError:
+                            continue
+                        finally:
+                            winreg.CloseKey(params)
+                        lo, hi = parse_edid_vrr(edid)
+                        if lo and hi:
+                            supported = True
+                finally:
+                    winreg.CloseKey(class_key)
+        finally:
+            winreg.CloseKey(root)
+    except (ImportError, OSError, AttributeError):
+        supported = False
+    _VRR_DISPLAY_CACHE["value"] = supported
+    return supported

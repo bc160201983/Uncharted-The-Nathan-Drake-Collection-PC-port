@@ -1011,7 +1011,8 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                                           : u32(Gow3Graphics::PresentLimit(s.fps_limit));
         // VRR optimization: lower of the user's limit and Special K's VRR-friendly ceiling
         // (displays <= 120 Hz), and VSync is forced on separately in paced_period/swapchain.
-        return Gow3Vrr::ChooseLimit(s.vrr.load(), Gow3DisplayRefreshRate(), int(requested));
+        return Gow3Vrr::ChooseLimit(s.vrr.load() && Gow3Vrr::DisplaySupportsVrr(),
+                                    Gow3DisplayRefreshRate(), int(requested));
     };
     Gow3Vrr::FrameLimit frame_limit = current_limit();
     auto frame_period = std::chrono::nanoseconds(Gow3Vrr::FramePeriodNs(frame_limit.fps));
@@ -1065,7 +1066,8 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         }
         static const double refresh = Gow3DisplayRefreshRate();
         const auto& s = Gow3Settings::Get();
-        const bool vsync = Gow3Vrr::EffectiveVsync(s.vsync.load(), s.vrr.load());
+        const bool vsync = Gow3Vrr::EffectiveVsync(
+            s.vsync.load(), s.vrr.load() && Gow3Vrr::DisplaySupportsVrr());
         if (Gow3Pacing::FollowsDisplayPeriod(adaptive_vblank, vsync, refresh, limit.fps)) {
             follows_display_period = true;
             return std::chrono::nanoseconds(s64(1e9 / refresh));

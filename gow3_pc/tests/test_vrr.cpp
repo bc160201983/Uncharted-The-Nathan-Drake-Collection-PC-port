@@ -97,5 +97,20 @@ int main() {
     s.vrr.clear();
     assert(P::Format(s, P::Latency, true) == "NVIDIA Reflex");
 
+    // EDID capability detection: fixed-refresh EDID has no VRR range; an AMD FreeSync VSDB
+    // advertises its min/max range and makes the feature available.
+    unsigned char edid[256]{};
+    edid[0] = 0x00; edid[1] = edid[2] = edid[3] = edid[4] = edid[5] = edid[6] = 0xff;
+    edid[7] = 0x00;
+    assert(!Gow3Vrr::ParseEdidVrr(edid, sizeof(edid)).Valid());
+    edid[126] = 1;
+    unsigned char* ext = edid + 128;
+    ext[0] = 0x02; ext[1] = 0x03; ext[2] = 13;
+    ext[4] = 0x68; // CTA tag 3 (vendor-specific), 8-byte payload
+    ext[5] = 0x1a; ext[6] = 0x00; ext[7] = 0x00; // AMD OUI
+    ext[10] = 48; ext[11] = 144; // min / max Hz
+    const auto range = Gow3Vrr::ParseEdidVrr(edid, sizeof(edid));
+    assert(range.Valid() && range.min_hz == 48 && range.max_hz == 144);
+
     std::puts("VRR/pacing: PASS");
 }
