@@ -10,6 +10,7 @@
 #include <vulkan/vulkan.h>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/hdr_refresh.h"
 #include "video_core/renderer_vulkan/latency_markers.h"
 #include <vk_mem_alloc.h>
 
@@ -106,6 +107,11 @@ public:
     /// Applies the requested output now (recreating the swapchain when it changes). When HDR10
     /// is not offered or the HDR10 swapchain cannot be created, falls back to SDR output.
     void SetHDR(bool hdr);
+    /// The display, window's monitor or Windows HDR state changed: re-query the surface formats
+    /// on the next SetHDR. Event-driven, never polled from the present path.
+    void RequestHdrRefresh() {
+        hdr_refresh_requested.store(true, std::memory_order_release);
+    }
 
     /// gow3: VSync from the in-game menu (Gow3Settings::vsync); recreates the swapchain when it
     /// changed. Present thread only.
@@ -207,7 +213,8 @@ private:
     bool surface_lost = false; ///< gow3: made again in Create (Mevlock 223765c9 M5)
     std::atomic<bool> needs_hdr{false};    // The output is an HDR10 swapchain
     std::atomic<bool> supports_hdr{false}; // SC supports HDR output now
-    std::chrono::steady_clock::time_point last_hdr_query{};
+    HdrRefresh::Policy hdr_refresh; ///< rising request or display event, not a timer
+    std::atomic<bool> hdr_refresh_requested{false}; ///< set by RequestHdrRefresh (any thread)
     bool hdr_create_failed = false; ///< HDR10 swapchain creation was refused; wait for a state change
     PFN_vkSetHdrMetadataEXT set_hdr_metadata{};
     float hdr_metadata_peak{};

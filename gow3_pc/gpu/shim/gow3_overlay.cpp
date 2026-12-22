@@ -24,6 +24,7 @@
 #include "core/emulator_settings.h"
 #include "gow3_graphics.h"
 #include "gow3_perf_stats.h"
+#include "gow3_vrr.h"
 
 extern "C" void runtime_restart(void); // src/probe.c: starts run.py again, ends this process
 extern "C" int runtime_gamesettings_active(void); // src/runtime_gamesettings.c
@@ -453,6 +454,29 @@ std::string LatencyLabel(const Gow3Settings::Values& s) {
     return label;
 }
 
+/// VRR status for the overlay when the VRR optimization toggle is on: the effective lock
+/// (lower of the user's frame limit and Special K's VRR ceiling), the locked VSync and the
+/// detected presentation flip mode. Empty when VRR is off.
+std::string VrrLabel(const Gow3Settings::Values& s) {
+    if (!s.vrr.load()) {
+        return {};
+    }
+    const double refresh = Gow3DisplayRefreshRate();
+    const auto limit = Gow3Vrr::ChooseLimit(true, refresh, s.fps_limit.load());
+    const char* flip = Gow3Vrr::FlipModeName(s.flip_mode.load());
+    char text[160];
+    if (limit.vrr_capped) {
+        std::snprintf(text, sizeof(text), "VRR %.2f FPS (VSync on, %s)", limit.fps, flip);
+    } else if (Gow3Vrr::OptimalFps(refresh) <= 0.0) {
+        std::snprintf(text, sizeof(text), "VRR on (VSync on, %s; no cap above 120 Hz, lock kept)",
+                      flip);
+    } else {
+        std::snprintf(text, sizeof(text), "VRR on (VSync on, %s; %.0f FPS lock kept)", flip,
+                      limit.fps);
+    }
+    return text;
+}
+
 // The unified Upscaling picker: Off, FSR 1 and the temporal upscalers. TAA lives in the
 // separate Anti-aliasing picker below.
 void UpscalingPickerRow(const char* help) {
@@ -587,6 +611,7 @@ std::string OverlayText() {
     sample.hdr_supported = s.hdr_supported.load();
     sample.hdr_peak_nits = s.hdr_peak_nits.load();
     sample.latency = LatencyLabel(s);
+    sample.vrr = VrrLabel(s);
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
@@ -597,8 +622,24 @@ void ImageTab() {
     if (BeginRows("##display")) {
         ChoiceRow("Display mode", s.display_mode, G::DisplayModeNames.data(), nullptr, G::DisplayModeCount,
                   "Windowed, borderless window or exclusive fullscreen.");
-        CheckRow("VSync", s.vsync,
-                 "Waits for the monitor: no tearing, a little more input delay.");
+        {
+            const bool vrr_on = s.vrr.load();
+            if (vrr_on) {
+                std::atomic<bool> forced{true};
+                ImGui::BeginDisabled();
+                CheckRow("VSync", forced, "Locked on while VRR optimization is enabled.");
+                ImGui::EndDisabled();
+            } else {
+                CheckRow("VSync", s.vsync,
+                         "Waits for the monitor: no tearing, a little more input delay.");
+            }
+        }
+        CheckRow("VRR optimization", s.vrr,
+                 "For G-Sync/FreeSync/VRR monitors with VRR enabled. Locks VSync on and caps the "
+                 "frame rate below the refresh rate using Special K's VRR formula: "
+                 "max = refresh - refresh^2 / 3600, minus 0.5% + 0.0015 FPS safety margin, for "
+                 "displays up to 120 Hz. A lower Frame rate limit is kept. Turn off for "
+                 "fixed-refresh monitors.");
         // One dynamic latency row for the vendor API this GPU/driver actually offers.
         if (s.anti_lag_supported) {
             CheckRow("AMD Anti-Lag", s.anti_lag,

@@ -15,13 +15,31 @@ def decode(v):
 
 
 def display_gamma(linear, gamma):
-    """The presentation shader's gamma() curve (sceVideoOutAdjustColor, 1 = sRGB)."""
+    """The presentation shader's gamma() transfer (PS4 DCE math; gamma scales the sRGB exponent)."""
+    cutoff = 0.0031308
+    exponent = min(max(gamma, 0.1), 2.0) / 2.4
+    if exponent >= 1.0:
+        offset = (exponent - 1.0) * cutoff
+        y0 = ((cutoff + offset) / (offset + 1.0)) ** exponent
+    else:
+        offset = 1.0 / (1.0 / ((1.0 - exponent) * cutoff**exponent) - 1.0)
+        y0 = (offset + 1.0) * cutoff**exponent - offset
+    x = max(linear, 0.0)
+    if x < cutoff:
+        return y0 / cutoff * x
+    if exponent >= 1.0:
+        return ((x + offset) / (offset + 1.0)) ** exponent
+    return (offset + 1.0) * x**exponent - offset
+
+
+def old_display_gamma(linear, gamma):
+    """The replaced additive mapping 1 / (2.4 + 1.0 - gamma), kept to quantify the regression."""
     cutoff, a, b, d = 0.0031308, 1.055, 0.055, 12.92
     exponent = 1.0 / (2.4 + 1.0 - gamma)
     if gamma > 1.0:
         tangent = (b / (a * (1.0 - exponent))) ** (1.0 / exponent)
         slope = a * exponent * tangent ** (exponent - 1.0)
-        return slope * linear if linear < tangent else a * linear ** exponent - b
+        return slope * linear if linear < tangent else a * linear**exponent - b
     slope = d if gamma == 1.0 else (a * cutoff**exponent - b) / cutoff
     return slope * linear if linear < cutoff else a * linear**exponent - b
 
@@ -173,29 +191,69 @@ class CompositionTests(unittest.TestCase):
         # Regression: post_process_sdr.frag kept the old d * rgb / gamma toe after the HDR shader
         # was fixed. At low gamma the toe rose above the curve and dark colours jumped.
         cutoff = 0.0031308
-        for gamma in (0.1, 0.5, 1.0, 1.5, 2.0):
+        for gamma in (0.1, 0.5, 0.8, 1.0, 1.2, 1.5, 2.0):
             below = display_gamma(cutoff * 0.999, gamma)
             above = display_gamma(cutoff * 1.001, gamma)
             self.assertAlmostEqual(below, above, delta=0.001)
-            if gamma == 1.0:
-                for linear in (0.0, 0.0001, cutoff, 0.01, 0.18, 1.0):
-                    self.assertAlmostEqual(display_gamma(linear, 1.0), encode(linear), places=10)
+            # The power segment and the linear toe also meet with the same slope (C1).
+            epsilon = cutoff * 1e-3
+            toe_slope = (display_gamma(cutoff, gamma) -
+                         display_gamma(cutoff - epsilon, gamma)) / epsilon
+            curve_slope = (display_gamma(cutoff + epsilon, gamma) -
+                           display_gamma(cutoff, gamma)) / epsilon
+            self.assertAlmostEqual(toe_slope, curve_slope, delta=max(0.01, curve_slope * 2e-3))
+        # At unit gamma the DCE curve is essentially the sRGB transfer (the hardware-derived
+        # continuity offset is 0.0556 rather than 0.055, so the dark toe is slightly different).
+        self.assertEqual(display_gamma(0.0, 1.0), 0.0)
+        self.assertAlmostEqual(display_gamma(1.0, 1.0), 1.0, places=6)
+        for linear in (0.0001, cutoff, 0.01, 0.18, 0.5):
+            self.assertAlmostEqual(display_gamma(linear, 1.0), encode(linear), delta=0.001)
         # The old toe at gamma 0.1 was ~3x brighter than the curve at the cutoff.
         old_toe = 12.92 * cutoff / 0.1
         self.assertGreater(old_toe, display_gamma(cutoff, 0.1) * 2.0)
         shaders = Path(__file__).resolve().parent.parent / 'gpu/shadps4/video_core/host_shaders'
-        sdr = (shaders / 'post_process_sdr.frag').read_text()
-        self.assertIn('if (pp.gamma > 1.0)', sdr)
-        self.assertIn('const float slope = a * e * pow(xt, e - 1.0);', sdr)
-        self.assertNotIn('d * rgb / pp.gamma', sdr)
-        # gamma > 1 used to make the fixed-cutoff toe negative and crush shadows to black.
-        for gamma in (1.5, 1.8, 2.0):
+        for name in ('post_process_sdr.frag', 'post_process.frag'):
+            shader = (shaders / name).read_text()
+            self.assertIn('float g = clamp(pp.gamma, 0.1, 2.0);', shader)
+            self.assertIn('return display_transfer(g / 2.4, cutoff, rgb);', shader)
+            self.assertNotIn('2.4 + 1.0 - pp.gamma', shader)
+            self.assertNotIn('d * rgb / pp.gamma', shader)
+            self.assertNotIn('if (pp.gamma > 1.0)', shader)
+        # The old fixed-cutoff formula went negative / non-monotonic around gamma > 1; the DCE
+        # transfer stays non-negative, continuous and increasing over the whole valid range.
+        for gamma in (0.1, 0.5, 0.8, 1.0, 1.2, 1.5, 2.0):
             previous = -1.0
-            for linear in (0.0, 0.0001, 0.001, 0.003, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1, 0.18):
+            for linear in (0.0, 0.0001, 0.001, 0.003, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1, 0.18, 1.0):
                 value = display_gamma(linear, gamma)
                 self.assertGreaterEqual(value, 0.0)
                 self.assertGreaterEqual(value, previous)
                 previous = value
+
+    def test_u3_brightness_slider_uses_the_full_dce_gamma_slope(self):
+        # Uncharted 3 computes gamma = 0.8 + 0.004 * (100 - brightness) at its
+        # sceVideoOutColorSettingsSetGamma call sites: slider 0 passes 1.2, 50 passes 1.0 and
+        # 100 passes 0.8. The replaced additive formula moved the output exponent by only
+        # +/-0.035 over the whole slider; scaling the sRGB exponent by gamma moves it +/-0.083.
+        def slider_gamma(slider):
+            return 0.8 + 0.004 * (100 - slider)
+
+        self.assertAlmostEqual(slider_gamma(0), 1.2, places=6)
+        self.assertAlmostEqual(slider_gamma(50), 1.0, places=6)
+        self.assertAlmostEqual(slider_gamma(100), 0.8, places=6)
+        for linear in (0.05, 0.1, 0.18, 0.5):
+            darkest = display_gamma(linear, slider_gamma(0))
+            default = display_gamma(linear, slider_gamma(50))
+            brightest = display_gamma(linear, slider_gamma(100))
+            self.assertLess(darkest, default)
+            self.assertLess(default, brightest)
+            old_swing = (old_display_gamma(linear, slider_gamma(100)) -
+                         old_display_gamma(linear, slider_gamma(0)))
+            self.assertGreater(brightest - darkest, 1.5 * old_swing)
+        # The default slider position is gamma 1.0, which matches sRGB closely.
+        self.assertAlmostEqual(display_gamma(0.18, slider_gamma(50)), encode(0.18), delta=0.001)
+        # The shader clamps the game value to the documented range.
+        self.assertEqual(display_gamma(0.18, 0.0), display_gamma(0.18, 0.1))
+        self.assertEqual(display_gamma(0.18, 5.0), display_gamma(0.18, 2.0))
 
     def test_movie_autohdr_is_bt2446a_inverse_with_video_peak(self):
         # RenoDX's SDR-video AutoHDR (UpscaleVideoPass / BT.2446a inverse): black stays black,

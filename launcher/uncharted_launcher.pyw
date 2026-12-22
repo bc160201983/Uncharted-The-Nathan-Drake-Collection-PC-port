@@ -284,7 +284,7 @@ FPS_LIMITS = [(30, "30"), (40, "40"), (45, "45"), (50, "50"), (55, "55"), (60, "
 
 # Runtime options in probe.ini (key -> default) and launcher-only ones.
 INI_DEFAULTS = {
-    "display_mode": "windowed", "vsync": "1", "reflex": "1", "anti_lag": "0",
+    "display_mode": "windowed", "vsync": "1", "vrr": "0", "reflex": "1", "anti_lag": "0",
     "fps_limit": "60", "frames_queued": "1",
     "async_shaders": "1", "fsr1": "0", "movie_fsr1": "0", "rcas": "1", "rcas_strength": "75",
     "movie_rcas": "1", "movie_rcas_strength": "75",
@@ -930,7 +930,7 @@ def binding_label(binding):
 # copies of the rule drifted apart and cost four bugs).
 sys.path.insert(0, str(ROOT / "gow3_pc" / "scripts"))
 try:
-    from game_folder import app_version, find_update, is_game_dir, is_update_dir
+    from game_folder import app_version, find_update, is_game_dir, is_update_dir, missing_game_data
 finally:
     sys.path.pop(0)
 
@@ -2680,6 +2680,14 @@ class Launcher:
                         [("windowed", "Windowed"), ("borderless", "Borderless"), ("fullscreen", "Fullscreen")])
         self.ini_toggle(page, "vsync", "VSync", "Stops tearing (a line across the picture when the camera turns). "
                                                "Recommended on. Can be used with Frame Generation on or off.")
+        self.ini_toggle(page, "vrr", "VRR optimization",
+                        "For G-Sync / FreeSync / VRR monitors with VRR enabled. Locks VSync on and "
+                        "caps the frame rate just below the refresh rate using Special K's VRR formula: "
+                        "max = refresh - refresh^2 / 3600, minus 0.5% + 0.0015 FPS safety margin, "
+                        "for displays up to 120 Hz. A lower Frame rate limit is kept unchanged; "
+                        "the cap only replaces an uncapped or higher limit. Turn off for fixed-refresh "
+                        "monitors.")
+        self.refresh_vrr_row()
         # One latency row: NVIDIA Reflex on NVIDIA cards, AMD Anti-Lag on AMD cards.
         def latency(parent):
             box = tk.Frame(parent, bg=BG)
@@ -3140,11 +3148,35 @@ class Launcher:
             return
         limit = self.ini.get("fps_limit", "60")
         hz = monitor_refresh_hz()
-        if int(limit) > 60:
+        if self.ini.get("vrr", "0") == "1":
+            effective, capped = display.vrr_effective_limit(limit, hz, True)
+            if capped:
+                self.fps_note.config(
+                    text=f"VRR optimization: VSync locked on; frame rate capped to {effective:.2f} "
+                         f"FPS (monitor {hz} Hz; Special K VRR formula).")
+            elif display.vrr_optimal_fps(hz) > 0.0:
+                self.fps_note.config(
+                    text=f"VRR optimization: VSync locked on; your {int(limit)} FPS lock is below "
+                         f"the VRR optimum ({display.vrr_optimal_fps(hz):.2f} FPS) and is kept.")
+            else:
+                self.fps_note.config(
+                    text=f"VRR optimization: VSync locked on; the VRR cap is not derived above "
+                         f"120 Hz, your {int(limit)} FPS lock is kept (monitor {hz} Hz).")
+        elif int(limit) > 60:
             self.fps_note.config(text=f"Frame rate unlocked up to {limit} FPS (your monitor: {hz} Hz). "
                                       "Applied when the game starts.")
         else:
             self.fps_note.config(text="")
+
+    def refresh_vrr_row(self):
+        """VRR locks VSync on in the UI too: show VSync on and disabled while VRR is enabled,
+        restoring the stored value when VRR is turned off."""
+        widget = self.widgets.get("vsync")
+        if not isinstance(widget, Toggle):
+            return
+        vrr_on = self.ini.get("vrr", "0") == "1"
+        widget.value = True if vrr_on else self.ini.get("vsync", "1") == "1"
+        widget.set_enabled(not vrr_on)
 
     def page_controls(self):
         page = self.page(scroll=False)
@@ -3706,14 +3738,13 @@ class Launcher:
                     side="left", padx=(self.px(6), 0))
         section("SHORTCUTS", (("Desktop shortcut", self.desktop_shortcut), ("Game shortcuts", self.game_shortcuts)),
                 "Game shortcuts: one per game on the desktop, each starts its game directly.")
-        section("STEAM", (("Add to Steam", lambda: self.add_to_steam(per_game=False)),
-                          ("Add games to Steam", lambda: self.add_to_steam(per_game=True))),
-                "A non-Steam game in your library: the Collection, or one entry per game.")
-        section("STEAM - ADD ONE GAME", (
+        section("STEAM", (
+            ("Add to Steam", lambda: self.add_to_steam(per_game=False)),
             ("Add Drake's Fortune", lambda: self.add_to_steam(single="u1")),
             ("Add Among Thieves", lambda: self.add_to_steam(single="u2")),
             ("Add Drake's Deception", lambda: self.add_to_steam(single="u3"))),
-                "Adds only that game; other individual entries stay. Its library title uses the game's own logo.")
+                "A non-Steam game in your library: add the Collection as one entry, or add an individual "
+                "game with its own library logo. Adding one game keeps other individual entries.")
         section("FOLDERS", (("Open log folder", self.open_logs), ("Open save folder", self.open_saves),
                             ("Change game folder", self.choose_game_dir),
                             ("Install game from .pkg", self.install_game_pkg),
@@ -4374,6 +4405,9 @@ class Launcher:
             self.redraw_presets()
         if key == "fps_limit":
             self.update_fps_note()
+        if key in ("vsync", "vrr"):
+            self.refresh_vrr_row()
+            self.update_fps_note()
         if key in ("upscaler", "fsr1"):
             self.refresh_render_size()
         if hasattr(self, "refresh_dll_ui"):
@@ -4578,6 +4612,10 @@ class Launcher:
                        "preset": preset})
         write_config(self.config)
         game = next(g for g in GAMES if g["key"] == "u2") if net else self.current_game()
+        problem = missing_game_data(self.game_dir(), game["exe"])
+        if problem:
+            messagebox.showerror(APP_TITLE, "Cannot start this game:\n\n" + problem)
+            return
         env = os.environ.copy()
         # Stop button: the start script polls this file and ends only the game process, so its
         # `finally` removes the temporary view it made (analysis/views/game-update-*, #387).

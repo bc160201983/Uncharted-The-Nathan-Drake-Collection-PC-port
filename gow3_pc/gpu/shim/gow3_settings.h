@@ -122,6 +122,12 @@ struct Values {
     // Graphics (gow3_graphics.h). Live: applied on the next frame.
     std::atomic<int> display_mode{0};
     std::atomic<bool> vsync{true};
+    /// VRR optimization (off by default): one opt-in toggle next to VSync. While on, VSync is
+    /// forced on and the present limiter uses the lower of fps_limit and the VRR-friendly cap
+    /// (Special K formula, displays up to 120 Hz). See gow3_vrr.h.
+    std::atomic<bool> vrr{false};
+    /// Set by the swapchain: detected presentation flip mode (Gow3Vrr::FlipMode).
+    std::atomic<int> flip_mode{0};
     /// NVIDIA Reflex low-latency sleep (VK_NV_low_latency2), also usable with Frame Generation off.
     /// While a Frame Generation provider is selected Reflex is forced on (ReflexActive), and its
     /// control is locked until Frame Generation is turned off.

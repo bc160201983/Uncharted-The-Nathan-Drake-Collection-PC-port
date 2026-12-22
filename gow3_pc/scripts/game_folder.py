@@ -10,6 +10,20 @@ from pathlib import Path
 
 UPDATE_SUFFIXES = ("-patch", "-update", "_patch", "_update")
 
+# Each executable reads its own data tree. Separate dumps (for example an Uncharted 3 folder
+# that also contains the shared executables but only u3data) must not be mixed: the game asserts
+# deep in shader/font loading when its data tree is absent. Give the player the reason instead.
+GAME_DATA_DIRS = {
+    "eboot.bin": "u1data",
+    "big2-ps4_Shipping.elf": "u2data",
+    "big3-ps4_Shipping.elf": "u3data",
+}
+GAME_TITLES = {
+    "eboot.bin": "Uncharted: Drake's Fortune",
+    "big2-ps4_Shipping.elf": "Uncharted 2: Among Thieves",
+    "big3-ps4_Shipping.elf": "Uncharted 3: Drake's Deception",
+}
+
 # Uncharted 2's torch code as update 1.02 compiled it; 1.00 lays it out differently.
 # (tools/probe_uncharted.py TORCH_FORWARD_PATCHES carries the same bytes.)
 UPDATE_102_CODE = bytes.fromhex("488d05cc9fd5008b485084c974408a50")
@@ -24,6 +38,24 @@ def is_game_dir(folder):
     """The dumped game: eboot.bin and sce_sys/param.sfo."""
     return bool(folder) and (Path(folder) / "eboot.bin").is_file() and \
         (Path(folder) / "sce_sys" / "param.sfo").is_file()
+
+
+def missing_game_data(folder, executable):
+    """Return a player-facing explanation when `folder` has no data tree for `executable`."""
+    required = GAME_DATA_DIRS.get(executable)
+    if not required or not folder:
+        return None
+    root = Path(folder)
+    if (root / required).is_dir():
+        return None
+    present = [name for name in GAME_DATA_DIRS.values() if (root / name).is_dir()]
+    title = GAME_TITLES.get(executable, executable)
+    if present:
+        return (f"The selected game folder has {', '.join(present)} but not {required}, so it "
+                f"belongs to a different Uncharted game than {title}. Each game needs its own "
+                f"dump folder containing {required}; select the folder with {required} and try again.")
+    return (f"The selected game folder is missing {required}, the data files for {title}. "
+            f"Select a complete game dump folder containing eboot.bin, sce_sys and {required}.")
 
 
 def is_update_dir(folder):

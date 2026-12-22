@@ -186,6 +186,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.display_mode = Gow3Graphics::ParseDisplayMode(value);
     } else if (key == "vsync") {
         v.vsync = i != 0;
+    } else if (key == "vrr") {
+        v.vrr = i != 0;
     } else if (key == "reflex") {
         v.reflex = i != 0;
     } else if (key == "anti_lag") {
@@ -440,6 +442,7 @@ void Load() {
         {"GOW3_HDR_UI_NITS", "hdr_ui_nits"},           {"GOW3_HDR_TONE_MAPPER", "hdr_tone_mapper"},
         {"GOW3_HDR_MOVIE_AUTOHDR", "hdr_movie_autohdr"}, {"GOW3_HDR_MOVIE_NITS", "hdr_movie_nits"},
         {"GOW3_REFLEX", "reflex"},                      {"GOW3_ANTI_LAG", "anti_lag"},
+        {"GOW3_VRR", "vrr"},
         {"GOW3_XESS_DLL", "xess_dll"},
         {"GOW3_PAD_MAP", "pad_map"},                  {"GOW3_KEY_MAP", "key_map"},
         {"GOW3_MOUSE_MAP", "mouse_map"},              {"GOW3_MOUSE", "mouse"},
@@ -690,13 +693,13 @@ KeyValues Current() {
                  int(v.overlay_items >> 9 & 1), v.overlay_scale.load(), v.overlay_corner.load(),
                  v.overlay_opacity.load(), v.overlay_layout.load(), v.menu_tab.load());
     Append(text,
-                 "display_mode=%s\nvsync=%d\nreflex=%d\nanti_lag=%d\nfps_limit=%d\nasync_shaders=%d\n"
+                 "display_mode=%s\nvsync=%d\nvrr=%d\nreflex=%d\nanti_lag=%d\nfps_limit=%d\nasync_shaders=%d\n"
                  "fsr1=%d\nmovie_fsr1=%d\nrcas=%d\nrcas_strength=%d\n"
                  "movie_rcas=%d\nmovie_rcas_strength=%d\nframes_queued=%d\n"
                  "deferred_readback=%d\nstale_readback=%d\n"
                  "restart_unconfirmed=%d\n",
                  Gow3Graphics::DisplayModeKeys[std::clamp(v.display_mode.load(), 0, 2)].data(),
-                 int(v.vsync.load()), int(v.reflex.load()), int(v.anti_lag.load()),
+                 int(v.vsync.load()), int(v.vrr.load()), int(v.reflex.load()), int(v.anti_lag.load()),
                  v.fps_limit.load(), int(v.async_shaders.load()),
                  int(v.fsr1.load()), int(v.movie_fsr1.load()), int(v.rcas.load()),
                  v.rcas_strength.load(), int(v.movie_rcas.load()), v.movie_rcas_strength.load(),

@@ -99,11 +99,13 @@ int main() {
     assert(!t.Draw(0xabc, scene, false, true));                 // the scene
     assert(!t.Draw(0x484cdbf5, frame, false, false));           // tonemap
     assert(t.Draw(0x111, frame, false, true));                  // HUD quad over the frame
+    assert(!t.after_copy && t.over_frame);                      // gameplay HUD phase
     assert(t.Draw(0x222, frame, false, false));                 // non-indexed candidate
     assert(!t.Draw(0x333, scene, false, true));                 // offscreen work: not the HUD
     assert(t.Draw(0x111, frame, false, true));                  // still over the frame
     assert(!t.Draw(0x749bbec9, display, true, false));          // the copy: full width
     assert(t.Draw(0x444, display, true, true));                 // menu after the copy
+    assert(t.after_copy && !t.over_frame);                      // menu UI phase
     assert(!t.Draw(0x333, scene, false, true));
     assert(t.Draw(0x444, display, true, false));                // still after the copy
     assert(!t.Draw(0x484cdbf5, frame, false, false));           // next frame
@@ -222,6 +224,45 @@ int main() {
     assert(x_anchor(unit_fade, Anchor::Full));
     const auto ui_right_half = Classify(E(true, 640, 1280, 100, 200), true);
     assert(x_anchor(ui_right_half, Anchor::Right));
+    // Uncharted 2's menu/loading screen wipe: clip-space bands taller than the target
+    // (y -2..1) whose x slides far past the NDC bounds. When x passes +-4 they are still clip
+    // space, not 1280x720 UI, and the whole family is a full-target screen effect: fitting the
+    // partial-width bands with the HUD moves their diagonal edges away from the full-width
+    // bands and uncovers a strip of the frame between them (16:10: top-anchored squeeze;
+    // ultrawide: horizontal squeeze).
+    {
+        for (const auto& band : {std::array<float, 2>{-1.938f, -1.0f},
+                                 std::array<float, 2>{-1.312f, 2.312f},
+                                 std::array<float, 2>{2.0f, 2.938f},
+                                 std::array<float, 2>{3.083f, 4.02f},
+                                 std::array<float, 2>{5.062f, 6.0f},
+                                 std::array<float, 2>{-5.875f, -4.938f}}) {
+            const auto wipe = Classify(E(true, band[0], band[1], -2.0f, 1.0f), false);
+            assert(x_anchor(wipe, Anchor::Full) && y_mode(wipe, Vertical::Full));
+            for (const auto& [w, h] : {std::array<uint32_t, 2>{2560, 1600},
+                                       std::array<uint32_t, 2>{3408, 960},
+                                       std::array<uint32_t, 2>{3440, 1440}}) {
+                const auto fit = Fit(hud, w, h, w, h, wipe.anchor, wipe.vertical);
+                assert(fit.x == 1.0f && fit.y == 1.0f);
+            }
+        }
+        // Vertical overscan the other way is the same screen-space effect.
+        const auto flipped = Classify(E(true, -2.0f, 2.9f, -1.0f, 2.0f), false);
+        assert(x_anchor(flipped, Anchor::Full) && y_mode(flipped, Vertical::Full));
+        // An NDC quad sliding past x +-4 has only one axis beyond the NDC range and is not UI
+        // space; a real 1280x720 UI quad lies beyond it on both axes.
+        assert(!UiSpace(E(true, 5.062f, 6.0f, -2.0f, 1.0f)));
+        assert(UiSpace(E(true, 640, 1280, 100, 200)));
+        // A clip-space HUD element extending past the right edge is still a fitted HUD draw.
+        const auto spinner = Classify(E(true, 1.075f, 1.888f, -0.532f, -0.421f), false);
+        assert(x_anchor(spinner, Anchor::Centre) && y_mode(spinner, Vertical::Centre));
+        const auto spinner_1610 = Fit(hud, 2560, 1600, 2560, 1600, spinner.anchor,
+                                      spinner.vertical);
+        assert(spinner_1610.x == 1.0f && near(spinner_1610.y, 0.9f));
+        const auto spinner_uw = Fit(hud, 3440, 1440, 3440, 1440, spinner.anchor,
+                                    spinner.vertical);
+        assert(near(spinner_uw.x, Factor(hud, 3440, 1440)) && spinner_uw.y == 1.0f);
+    }
     // Unknown/invalid extent keeps the whole target (so a full-screen draw never uncovers edges).
     for (const auto& p : {Classify(E(false, 0, 0, 0, 0), true),
                           Classify(E(true, 1, -1, 0, 0), false),

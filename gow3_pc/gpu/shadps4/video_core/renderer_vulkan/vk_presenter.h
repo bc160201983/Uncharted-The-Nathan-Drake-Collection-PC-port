@@ -13,6 +13,7 @@
 
 #include "core/libraries/videoout/buffer.h"
 #include "gow3_settings.h"
+#include "sdl_window.h"
 #include "video_core/renderer_vulkan/host_passes/fsr_pass.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
 #include "video_core/renderer_vulkan/hdr_session.h"
@@ -109,6 +110,11 @@ public:
     /// serializes this with frame preparation (the frame being presented keeps its old mode and
     /// is dropped by Present if the swapchain changed under it).
     void SetHDR(bool enable, bool encode = false) {
+        // SDL reports HDR/monitor/mode changes (and focus regained after changing them elsewhere)
+        // as events on the window thread. Re-query only then, never on a per-frame timer.
+        if (window.ConsumeDisplayChange()) {
+            swapchain.RequestHdrRefresh();
+        }
         std::scoped_lock lock{hdr_mutex};
         auto& settings = Gow3Settings::Get();
         const bool guest_hdr = enable && !encode;

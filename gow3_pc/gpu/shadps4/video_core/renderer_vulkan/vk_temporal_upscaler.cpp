@@ -3548,14 +3548,14 @@ bool TemporalUpscaler::GetFrameGenInputs(FrameGenInputs& out) const {
     return UiComposition::FrameGenerationAllowed(out.valid, frame_gen_blocked);
 }
 
-void TemporalUpscaler::BlockFrameGenerationForUi3D() {
+void TemporalUpscaler::BlockFrameGenerationForUi() {
     std::scoped_lock lock{frame_gen_mutex};
     if (!frame_gen_blocked && Gow3Settings::ActiveFrameGenProvider() >= 0) {
         static bool noted = false;
         if (!noted) {
             noted = true;
-            std::printf("Frame Generation: paused for post-upscale 3D UI/menu depth "
-                        "(Treasures/pickup model is not in the scene depth and motion)\n");
+            std::printf("Frame Generation: paused for post-upscale UI/menu draws "
+                        "(not in the captured scene depth and motion)\n");
             std::fflush(stdout);
         }
     }

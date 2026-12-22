@@ -16,6 +16,7 @@
 #include "core/emulator_settings.h"
 #include "gow3_settings.h"
 #include "gow3_toggles.h"
+#include "gow3_vrr.h"
 #include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/hdr_session.h"
@@ -253,10 +254,12 @@ void Swapchain::Recreate(u32 width_, u32 height_) {
 
 void Swapchain::SetHDR(bool hdr) {
     if (headless) return; // Diagnostic target is SDR RGBA8.
-    const auto now = std::chrono::steady_clock::now();
-    if (last_hdr_query == std::chrono::steady_clock::time_point{} ||
-        now - last_hdr_query >= std::chrono::milliseconds(500)) {
-        last_hdr_query = now;
+    // Do not query the surface formats on a timer here: this runs on the present thread before
+    // every frame, and the WSI query can stall long enough to miss a display refresh (0.9.0's
+    // 500 ms poll produced a frametime spike every ~30 frames at 60 FPS, regardless of any
+    // setting). Query only when HDR is first requested or after a real display/HDR state change.
+    const bool force_refresh = hdr_refresh_requested.exchange(false, std::memory_order_acq_rel);
+    if (hdr_refresh.ShouldQuery(hdr, force_refresh)) {
         RefreshHdrSupport();
     }
     if (!supports_hdr.load() || !EmulatorSettings.IsHdrAllowed()) {
@@ -543,24 +546,39 @@ void Swapchain::FindPresentMode() {
         LOG_ERROR(Render, "Failed to query available present modes, falling back to Fifo as "
                           "guaranteed supported option.");
         present_mode = vk::PresentModeKHR::eFifo;
+        Gow3Settings::Get().flip_mode = Gow3Vrr::FlipFifo;
         return;
     }
 
     // gow3: VSync on is Fifo (no tearing, waits for the display); off is Mailbox when the
     // driver has it, else Immediate (tearing allowed), else Fifo.
-    vsync = Gow3Settings::Get().vsync;
+    // VRR optimization locks VSync on (Special K's sync_interval_clamp = 1): a VRR monitor
+    // must stay in its VRR presentation path, so VSync off cannot be selected while it is on.
+    auto& settings = Gow3Settings::Get();
+    const bool user_vsync = settings.vsync.load();
+    vsync = Gow3Vrr::EffectiveVsync(user_vsync, settings.vrr.load());
     const auto has = [&](vk::PresentModeKHR mode) { return std::ranges::find(modes, mode) != modes.cend(); };
     present_mode = vsync ? vk::PresentModeKHR::eFifo
                    : has(vk::PresentModeKHR::eMailbox) ? vk::PresentModeKHR::eMailbox
                    : has(vk::PresentModeKHR::eImmediate) ? vk::PresentModeKHR::eImmediate
                                                          : vk::PresentModeKHR::eFifo;
-    std::printf("Swapchain: VSync %s (%s)\n", vsync ? "on" : "off",
-                vk::to_string(present_mode).c_str());
+    // Flip-mode detection: the chosen Vulkan WSI present mode is the Windows flip-model path;
+    // remember which one the overlay reports (FIFO/Mailbox/Immediate).
+    const int flip = present_mode == vk::PresentModeKHR::eFifo      ? Gow3Vrr::FlipFifo
+                     : present_mode == vk::PresentModeKHR::eMailbox ? Gow3Vrr::FlipMailbox
+                     : present_mode == vk::PresentModeKHR::eImmediate ? Gow3Vrr::FlipImmediate
+                                                                      : Gow3Vrr::FlipUnknown;
+    settings.flip_mode = flip;
+    std::printf("Swapchain: VSync %s (%s%s), flip mode %s\n", vsync ? "on" : "off",
+                vk::to_string(present_mode).c_str(),
+                !user_vsync && vsync ? ", locked on by VRR" : "",
+                Gow3Vrr::FlipModeName(flip));
 }
 
 void Swapchain::UpdateVsync() {
     if (headless) return;
-    if (Gow3Settings::Get().vsync == vsync) {
+    const auto& settings = Gow3Settings::Get();
+    if (Gow3Vrr::EffectiveVsync(settings.vsync.load(), settings.vrr.load()) == vsync) {
         return;
     }
     FindPresentMode();

@@ -1945,6 +1945,15 @@ def prepare_scripts(game, executable, out, capture=False):
 def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=()):
     """game: the folder the prepare scripts read; app0 (default: game) with overlays laid over
     it is what the game sees as /app0."""
+    sys.path.insert(0, str(ROOT / "gow3_pc/scripts"))
+    try:
+        from game_folder import missing_game_data
+    finally:
+        sys.path.pop(0)
+    problem = missing_game_data(app0 or game, executable)
+    if problem:
+        print(f"ERROR: {problem}")
+        raise SystemExit(2)
     out = output_dir(args, executable)
     user = args.user_dir
     user.mkdir(parents=True, exist_ok=True)
@@ -2094,9 +2103,12 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     # UNCHARTED_CONFIG_FILE: another settings file (tests that must not touch the player's).
     env["GOW3_CONFIG"] = os.environ.get("UNCHARTED_CONFIG_FILE") or str(settings)
     # Frame rates above 60 need the fast vblank (GOW3_VBLANK_HZ=0); an explicit one is kept.
+    # VRR optimization also uses the fast vblank: its fractional cap below the display refresh
+    # is paced by the present limiter, not by display-rate vblank ticks.
     if "GOW3_VBLANK_HZ" not in os.environ:
         limit = ini_value(Path(env["GOW3_CONFIG"]), "fps_limit", "60")
-        if limit.isdigit() and (int(limit) == 0 or int(limit) > 60):
+        vrr = ini_value(Path(env["GOW3_CONFIG"]), "vrr", "0")
+        if vrr == "1" or (limit.isdigit() and (int(limit) == 0 or int(limit) > 60)):
             env["GOW3_VBLANK_HZ"] = "0"
     # Save profiles (launcher Advanced, GitHub #66, 24 Oct 2026): profile N plays as PS4 user N,
     # whose saves are in analysis\uncharted-user\savedata\N (profile 1: the folder of every earlier

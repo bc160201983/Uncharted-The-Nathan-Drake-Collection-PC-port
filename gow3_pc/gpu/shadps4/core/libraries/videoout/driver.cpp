@@ -23,6 +23,7 @@
 #include "gow3_toggles.h"
 #include "gow3_settings.h"
 #include "gow3_graphics.h"
+#include "gow3_vrr.h"
 #include "gow3_movie.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
@@ -1004,17 +1005,25 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     // Uncharted: the menu's limit also applies with the frame rate unlocked (GOW3_VBLANK_HZ=0,
     // 480 Hz vblank); only an explicit GOW3_FPS_LIMIT fixes it.
     const bool fixed_limit = std::getenv("GOW3_FPS_LIMIT") != nullptr;
-    const auto current_limit = [&] {
+    const auto current_limit = [&]() -> Gow3Vrr::FrameLimit {
         const auto& s = Gow3Settings::Get();
-        return fixed_limit ? EmulatorSettings.GetFrameLimit()
-                           : u32(Gow3Graphics::PresentLimit(s.fps_limit));
+        const u32 requested = fixed_limit ? EmulatorSettings.GetFrameLimit()
+                                          : u32(Gow3Graphics::PresentLimit(s.fps_limit));
+        // VRR optimization: lower of the user's limit and Special K's VRR-friendly ceiling
+        // (displays <= 120 Hz), and VSync is forced on separately in paced_period/swapchain.
+        return Gow3Vrr::ChooseLimit(s.vrr.load(), Gow3DisplayRefreshRate(), int(requested));
     };
-    u32 frame_limit = current_limit();
-    auto frame_period = frame_limit ? std::chrono::nanoseconds(1000000000 / frame_limit)
-                                    : std::chrono::nanoseconds(0);
+    Gow3Vrr::FrameLimit frame_limit = current_limit();
+    auto frame_period = std::chrono::nanoseconds(Gow3Vrr::FramePeriodNs(frame_limit.fps));
     auto next_flip = std::chrono::steady_clock::now();
-    std::printf("VideoOut: vblank %u Hz, frame limit %u FPS\n",
-                EmulatorSettings.GetVblankFrequency(), frame_limit);
+    if (frame_limit.vrr_capped) {
+        std::printf("VideoOut: vblank %u Hz, frame limit %.2f FPS (VRR optimum; requested %d)\n",
+                    EmulatorSettings.GetVblankFrequency(), frame_limit.fps,
+                    frame_limit.requested_fps);
+    } else {
+        std::printf("VideoOut: vblank %u Hz, frame limit %.0f FPS\n",
+                    EmulatorSettings.GetVblankFrequency(), frame_limit.fps);
+    }
 
     const auto receive_request = [this] -> Request {
         std::scoped_lock lk{mutex};
@@ -1028,7 +1037,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 
     // gow3: with a frame limit (uncapped presets) a queued flip is presented as soon as it
     // arrives and its slot allows, between vblanks, instead of on the next vblank tick.
-    bool immediate_flips = frame_limit != 0;
+    bool immediate_flips = frame_limit.fps > 0.0;
 
     // gow3 18 Oct 2026: the frame rate unlocked (480 Hz vblank, the limit paces the presents)
     // with VSync and a limit at or above the display's refresh rate: frames the game made
@@ -1039,13 +1048,26 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     // none over 20 ms. Live with the menu's VSync and limit; displays above 120 Hz, VSync off
     // and lower limits keep the fast vblank (frames shown as soon as they are done).
     const bool adaptive_vblank = EmulatorSettings.GetVblankFrequency() == 480;
-    const auto paced_period = [&](u32 limit) {
+    // Whether the current vblank period is the display-following mode (not merely whether its
+    // duration differs from base_period: an exact 60.000 Hz display has the same period).
+    bool follows_display_period = false;
+    bool paced_initialized = false;
+    const auto paced_period = [&](const Gow3Vrr::FrameLimit& limit) {
+        follows_display_period = false;
+        // VRR optimization: VSync is locked on. When the VRR optimum supplies the limit, run
+        // the fast vblank and let the fractional frame_period pace flips; the game's own
+        // vblank stays responsive and the present limiter keeps the rate below the display.
+        if (limit.vrr_capped) {
+            return std::chrono::nanoseconds(1000000000 / 480);
+        }
         if (!adaptive_vblank) {
             return base_period;
         }
         static const double refresh = Gow3DisplayRefreshRate();
-        const bool vsync = Gow3Settings::Get().vsync;
-        if (vsync && refresh > 29.5 && refresh < 120.5 && (limit == 0 || limit + 0.5 >= refresh)) {
+        const auto& s = Gow3Settings::Get();
+        const bool vsync = Gow3Vrr::EffectiveVsync(s.vsync.load(), s.vrr.load());
+        if (Gow3Pacing::FollowsDisplayPeriod(adaptive_vblank, vsync, refresh, limit.fps)) {
+            follows_display_period = true;
             return std::chrono::nanoseconds(s64(1e9 / refresh));
         }
         return base_period;
@@ -1124,9 +1146,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         const char* env = std::getenv("GOW3_DISPLAY_QUEUE");
         return env && env[0] == '0' ? 0 : env && !std::strcmp(env, "drain") ? 1 : 2;
     }();
-    const auto following_display = [&] {
-        return display_queue_fix && vblank_period != base_period;
-    };
+    const auto following_display = [&] { return display_queue_fix && follows_display_period; };
     u32 window_flips = 0;
     const auto advance_flip_slot = [&](std::chrono::steady_clock::time_point now) {
         ++window_flips;
@@ -1143,33 +1163,44 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     u32 drains_shown = 0;
 
     while (!token.stop_requested()) {
-        if (const u32 limit = current_limit(); limit != frame_limit) {
+        if (const Gow3Vrr::FrameLimit limit = current_limit();
+            limit.fps != frame_limit.fps || limit.vrr_capped != frame_limit.vrr_capped) {
             frame_limit = limit;
-            frame_period = limit ? std::chrono::nanoseconds(1000000000 / limit) : std::chrono::nanoseconds(0);
+            frame_period = std::chrono::nanoseconds(Gow3Vrr::FramePeriodNs(frame_limit.fps));
             vblank_period = base_period - std::chrono::nanoseconds(1); // re-evaluated below
-            immediate_flips = limit != 0;
+            immediate_flips = frame_limit.fps > 0.0;
             next_flip = std::chrono::steady_clock::now();
-            std::printf("VideoOut: frame limit %u FPS\n", limit);
+            if (frame_limit.vrr_capped) {
+                std::printf("VideoOut: frame limit %.2f FPS (VRR optimum; requested %d)\n",
+                            frame_limit.fps, frame_limit.requested_fps);
+            } else {
+                std::printf("VideoOut: frame limit %.0f FPS\n", frame_limit.fps);
+            }
         }
-        if (const auto period = paced_period(frame_limit); period != vblank_period) {
+        if (const auto period = paced_period(frame_limit);
+            !paced_initialized || period != vblank_period) {
+            paced_initialized = true;
             vblank_period = period;
             timer = Common::AccurateTimer{period};
             // Following the display, presents keep its rate too (the higher limit let them run
             // ahead between vblanks and queue up behind VSync again).
-            frame_period = period != base_period ? period
-                           : frame_limit         ? std::chrono::nanoseconds(1000000000 / frame_limit)
-                                                 : std::chrono::nanoseconds(0);
+            frame_period = follows_display_period
+                               ? period
+                               : std::chrono::nanoseconds(Gow3Vrr::FramePeriodNs(frame_limit.fps));
             next_flip = std::chrono::steady_clock::now();
             chain_ticks = false;
             std::printf("VideoOut: vblank %.2f Hz (%s)\n", 1e9 / double(period.count()),
-                        period == base_period ? "fast" : "follows the display with VSync");
+                        follows_display_period ? "follows the display with VSync"
+                                               : frame_limit.vrr_capped
+                                                     ? "VRR fast vblank, fractional frame limiter"
+                                                     : "fast");
         }
         // gow3 29 Oct 2026 (user, Uncharted 3 at 4K, 120 FPS limit, movies too fast): with a 60 Hz
         // vblank and a limit above 60 the flips still come between vblanks (immediate flips), so
         // a movie showed one frame per flip at 120 FPS: twice its speed. Movie pacing now also
         // applies when the frame limit, not only the vblank, is faster than the movie's 60 Hz.
         const bool fast_vblank = vblank_period < movie_period - std::chrono::microseconds(500) ||
-                                 (frame_limit != 0 && immediate_flips &&
+                                 (frame_limit.fps > 0.0 && immediate_flips &&
                                   frame_period < movie_period - std::chrono::microseconds(500));
         timer.Start();
         const auto tick_start = std::chrono::steady_clock::now();
@@ -1230,10 +1261,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             window_flips = 0;
             queue_window = now;
         }
-        const bool flip_slot = movie || !frame_limit || now >= next_flip;
+        const bool flip_slot = movie || !(frame_limit.fps > 0.0) || now >= next_flip;
         if (flip_slot && vblank_status.count % (main_port.flip_rate + 1) == 0) {
             const auto request = receive_request();
-            if (request && frame_limit) {
+            if (request && frame_limit.fps > 0.0) {
                 advance_flip_slot(now);
             }
             if (!request) {

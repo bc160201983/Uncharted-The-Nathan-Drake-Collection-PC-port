@@ -112,11 +112,27 @@ inline bool ScreenSpaceEffect(bool depth_tested, bool over_frame, bool enabled =
     return enabled && depth_tested && over_frame;
 }
 
-/// Whether a vertex extent is in the game's 1280x720 UI space (any coordinate beyond the NDC
-/// range): UI quads use these coordinates; full-screen passes use clip or normalized space.
+/// Whether a vertex extent is in the game's 1280x720 UI space: both axes lie beyond the NDC
+/// range. UI quads use pixel coordinates on both axes; full-screen passes use clip or normalized
+/// space. One axis alone sliding past +-4 is not UI: Uncharted 2's menu/loading wipe bands are
+/// clip-space quads (y -2..1) whose x runs far past +-4 as they leave the screen, and treating
+/// that as UI space squeezes them (top-anchored and shortened at 16:10, narrower at ultrawide).
 inline bool UiSpace(const Extent& e) {
-    return std::max({std::fabs(e.min_x), std::fabs(e.max_x), std::fabs(e.min_y),
-                     std::fabs(e.max_y)}) > 4.0f;
+    return std::max(std::fabs(e.min_x), std::fabs(e.max_x)) > 4.0f &&
+           std::max(std::fabs(e.min_y), std::fabs(e.max_y)) > 4.0f;
+}
+
+/// A clip-space quad taller than the target that overscans it vertically while still covering
+/// its whole height is a full-target screen-space effect, not a HUD element. Uncharted 2's
+/// screen wipe draws such bands (y -2..1) that slide across; fitting only the bands whose x
+/// extent is partial leaves them a different size and slope from the unfitted full-width
+/// bands, uncovering a diagonal strip of the frame between them.
+inline bool ScreenOverscan(const Extent& e, bool ui) {
+    if (ui) {
+        return false;
+    }
+    return (e.min_y < -1.001f && e.max_y >= 0.999f) ||
+           (e.max_y > 1.001f && e.min_y <= -0.999f);
 }
 
 /// The dimensions whose aspect decides the HUD correction: the final output image when the
@@ -162,6 +178,9 @@ inline Placement Classify(const Extent& e, bool wide) {
         return {};
     }
     const bool ui = UiSpace(e);
+    if (ScreenOverscan(e, ui)) {
+        return {Anchor::Full, Vertical::Full};
+    }
     const float min_x = ui ? e.min_x / 640.0f - 1.0f : e.min_x;
     const float max_x = ui ? e.max_x / 640.0f - 1.0f : e.max_x;
     // A [0, 1] x [0, 1] quad (not NDC's [-1, 1], not UI space) is a full-target fade/backdrop in

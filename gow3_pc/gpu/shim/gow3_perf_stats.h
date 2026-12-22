@@ -63,6 +63,8 @@ struct Sample {
     int hdr_peak_nits = 0;
     /// Active low-latency mode ("NVIDIA Reflex", "AMD Anti-Lag", ...), or empty.
     std::string latency;
+    /// Active VRR presentation status ("VRR 115.42 FPS (VSync on, FIFO flip)"), or empty.
+    std::string vrr;
     std::string gpu_name;
     float gpu_percent = -1.0f, cpu_percent = -1.0f;
     float gpu_temp_c = -1.0f, cpu_temp_c = -1.0f;
@@ -198,6 +200,10 @@ inline std::string Format(const Sample& s, unsigned mask, bool row) {
     }
     if ((mask & Latency) && !s.latency.empty()) {
         std::snprintf(part, sizeof(part), "%s", s.latency.c_str());
+        add();
+    }
+    if ((mask & Latency) && !s.vrr.empty()) {
+        std::snprintf(part, sizeof(part), "%s", s.vrr.c_str());
         add();
     }
     // The card's name is not shown (24 Oct 2026): "GPU" keeps the one-line counter short.

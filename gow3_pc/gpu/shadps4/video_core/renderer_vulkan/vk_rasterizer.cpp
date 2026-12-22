@@ -2495,6 +2495,20 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     HudLayout::Extent hud_extent;
     bool hud_extent_valid = false;
     std::string hud_detail;
+    const bool depth_tested =
+        Regs().depth_control.depth_enable || Regs().depth_control.depth_write_enable;
+    const bool screen_effect =
+        HudLayout::ScreenSpaceEffect(depth_tested, hud_tracker.over_frame, blood_overlay);
+    if (upscaler->Enabled() &&
+        UiComposition::UiBlocksFrameGeneration(hud_tracked, hud_tracker.over_frame,
+                                               hud_tracker.after_copy, depth_tested,
+                                               screen_effect)) {
+        // Post-upscale UI is displayed over the upscaled scene, but the captured scene depth and
+        // motion vectors do not describe it: menu UI drawn after the frame copy (2D or 3D) and
+        // 3D UI/menu geometry drawn over the frame. Pause FG for this frame; the in-game HUD
+        // over the frame stays allowed so gameplay keeps Frame Generation.
+        upscaler->BlockFrameGenerationForUi();
+    }
     if (hud_draw) {
         // gow3: depth-tested HUD draws are either in-game screen-space effects drawn over the
         // finished frame (between the tonemap draw and the frame copy) or 3D menu models drawn
@@ -2508,17 +2522,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         // - Menu models have model-space vertices, so reading them as NDC or the 1280x720 UI
         //   space makes the placement vary from frame to frame (at 16:10 the model jumped between
         //   Min and Full). They are menu content: fit them like the surrounding UI.
-        const bool depth_tested =
-            Regs().depth_control.depth_enable || Regs().depth_control.depth_write_enable;
-        const bool screen_effect =
-            HudLayout::ScreenSpaceEffect(depth_tested, hud_tracker.over_frame, blood_overlay);
         const bool geometry = depth_tested && !screen_effect;
-        if (geometry && upscaler->Enabled()) {
-            // This 3D draw is composited after the upscale; the scene depth/motion vectors that
-            // Frame Generation consumes do not cover it. Generating an intermediate frame from
-            // that mismatch flickers the model and the UI over it.
-            upscaler->BlockFrameGenerationForUi3D();
-        }
         HudLayout::Placement placement = HudLayout::Centred();
         // Only the in-game HUD is split in wide mode; menus stay in the 16:9 area.
         const bool splittable =
@@ -6954,21 +6958,22 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
 // gow3: Uncharted 2 ultrawide HUD (hud_layout.h, HudLayout::Tracker): which draws are the HUD's.
 void Rasterizer::NoteHudDraw(u64 ps_hash, bool indexed) {
     hud_draw = false;
-    if (hud_aspect <= 0.0f) {
-        return;
-    }
+    hud_tracked = false;
     const auto& cb = Regs().color_buffers[0];
     if (!cb) {
         return;
     }
     const VAddr target = cb.Address();
     const u64 frames = hud_tracker.frames;
-    hud_draw = hud_tracker.Draw(ps_hash, target, FrameCapture::IsDisplayBuffer(target), indexed);
+    // Frame Generation must know about every post-upscale UI draw even when the HUD layout fit is
+    // off (standard 16:9: GOW3_HUD_ASPECT unset); only the layout path depends on hud_aspect.
+    hud_tracked = hud_tracker.Draw(ps_hash, target, FrameCapture::IsDisplayBuffer(target), indexed);
+    hud_draw = hud_tracked && hud_aspect > 0.0f;
     if (hud_trace) {
         static constexpr size_t kShaders = 12;
         static u64 shaders[kShaders]{};
         static u32 shader_count = 0;
-        if (hud_draw && shader_count < kShaders &&
+        if (hud_tracked && shader_count < kShaders &&
             std::find(shaders, shaders + shader_count, ps_hash) == shaders + shader_count) {
             shaders[shader_count++] = ps_hash;
         }

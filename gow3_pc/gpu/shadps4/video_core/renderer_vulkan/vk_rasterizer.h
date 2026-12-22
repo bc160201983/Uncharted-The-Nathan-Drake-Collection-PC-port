@@ -415,7 +415,8 @@ private:
     // 16:9 area by its horizontal and vertical extent.
     float hud_aspect = 0.0f;   ///< GOW3_HUD_ASPECT (0: off)
     HudLayout::Tracker hud_tracker; ///< which draws are the HUD's
-    bool hud_draw = false;     ///< the current draw is the HUD's
+    bool hud_tracked = false;  ///< the current draw was classified as UI (always tracked, also at 16:9)
+    bool hud_draw = false;     ///< the current draw is UI laid out by the HUD fit (GOW3_HUD_ASPECT on)
     bool hud_wide = false;     ///< GOW3_HUD_MODE=wide: side elements at the screen edges
     bool blood_overlay = true; ///< GOW3_BLOOD_OVERLAY: in-game hit/blood overlays stay full-target
     HudLayout::Anchor hud_anchor = HudLayout::Anchor::Centre; ///< where the current HUD draw goes

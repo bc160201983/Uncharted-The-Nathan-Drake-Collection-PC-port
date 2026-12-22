@@ -14,11 +14,24 @@ int main() {
     assert(Choose(true, true, true, false) == Background::Copy);
     assert(Choose(true, false, true, true) == Background::None);
     assert(Choose(false, true, true, true) == Background::None);
-    // A post-upscale 3D/UI draw with its own depth (Treasures screen) must suppress Frame
-    // Generation for that frame; gameplay captures stay allowed.
+    // A post-upscale UI draw not described by the captured scene depth/motion must suppress
+    // Frame Generation for that frame; gameplay captures stay allowed.
     assert(FrameGenerationAllowed(true, false));
     assert(!FrameGenerationAllowed(true, true));
     assert(!FrameGenerationAllowed(false, false));
+    // UI classification drives the per-frame FG suppression:
+    // - in-game HUD over the frame (2D, or a depth-tested hit/blood screen effect) stays allowed;
+    // - post-copy menu UI blocks FG whether it is 2D or depth-tested 3D;
+    // - 3D UI geometry over the frame blocks FG unless it is a screen-space effect;
+    // - non-UI and pre-tonemap draws never block.
+    assert(!UiBlocksFrameGeneration(false, true, false, true, false));
+    assert(!UiBlocksFrameGeneration(false, false, true, true, false));
+    assert(!UiBlocksFrameGeneration(true, true, false, false, false)); // 2D HUD over the frame
+    assert(!UiBlocksFrameGeneration(true, true, false, true, true));   // hit/blood screen effect
+    assert(!UiBlocksFrameGeneration(true, false, false, false, false)); // scene/other draw
+    assert(UiBlocksFrameGeneration(true, true, false, true, false));   // 3D UI geometry over frame
+    assert(UiBlocksFrameGeneration(true, false, true, false, false));  // 2D menu after the copy
+    assert(UiBlocksFrameGeneration(true, false, true, true, true));    // 3D menu model after copy
     assert(NativeViewport(1920, -1080));
     assert(!NativeViewport(960, -540));
     assert(MovieShader(0x34e8a281) && MovieShader(0x24042a9b));

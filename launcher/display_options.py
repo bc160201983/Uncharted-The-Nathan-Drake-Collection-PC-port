@@ -406,3 +406,40 @@ def frame_gen_selected(ini):
 def reflex_locked(ini):
     """Reflex is forced on and its control disabled while Frame Generation is selected."""
     return frame_gen_selected(ini)
+
+
+# VRR optimization (Special K formula, displays up to 120 Hz). Mirrors gow3_vrr.h; the runtime
+# is authoritative, these helpers drive the launcher's explanation and tests.
+VRR_MAX_REFRESH_HZ = 120.0
+
+
+def vrr_optimal_fps(refresh_hz):
+    """Special K's VRR-friendly frame rate ceiling: R - R^2/3600, minus 0.5% + 0.0015 FPS.
+
+    Only displays at or below 120 Hz get a derived cap; above that the user's lock is kept.
+    """
+    refresh_hz = float(refresh_hz or 0.0)
+    if refresh_hz <= 0.0 or refresh_hz > VRR_MAX_REFRESH_HZ:
+        return 0.0
+    fps = refresh_hz - (refresh_hz * refresh_hz) / 3600.0
+    fps -= 0.005 * fps + 0.0015
+    return fps if fps > 0.0 else 0.0
+
+
+def vrr_effective_limit(fps_limit, refresh_hz, enabled=True):
+    """(effective FPS, vrr_capped): lower of the user's lock and the VRR optimum.
+
+    fps_limit 0 means uncapped. A lower explicit lock is kept unchanged; only a higher or
+    uncapped limit is lowered to the VRR optimum. Returns (user limit as float, False) when
+    VRR is off or no cap applies.
+    """
+    user = int(fps_limit or 0)
+    optimum = vrr_optimal_fps(refresh_hz) if enabled else 0.0
+    if optimum > 0.0 and (user <= 0 or user > optimum):
+        return optimum, True
+    return float(user), False
+
+
+def vrr_effective_vsync(vsync, vrr):
+    """VRR locks VSync on; turning VRR off restores the user's stored VSync value."""
+    return bool(vsync or vrr)

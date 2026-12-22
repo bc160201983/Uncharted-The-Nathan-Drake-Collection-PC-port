@@ -28,6 +28,11 @@ public:
     SDL_Window* GetSDLWindow() const { return window; }
     WindowSystemInfo GetWindowInfo() const { return window_info; }
     bool IsOpen() const { return is_open.load(std::memory_order_relaxed); }
+    /// True once after SDL reported a display, HDR-state, monitor or focus change; lets the
+    /// presenter re-check HDR10 surface support event-driven instead of polling every 500 ms.
+    bool ConsumeDisplayChange() {
+        return display_changed.exchange(false, std::memory_order_acq_rel);
+    }
     /// Processes pending window events. Returns false once the user closed the window.
     bool PollEvents();
     /// Keyboard text entry for the system IME dialog; typed text shows in the title bar.
@@ -38,6 +43,7 @@ public:
 private:
     std::atomic<s32> width, height;
     std::atomic<bool> is_open{true};
+    std::atomic<bool> display_changed{false};
     std::mutex text_mutex;
     bool text_requested{}, text_active{};
     int display_mode = -1; ///< applied Gow3Settings display mode (window thread)
