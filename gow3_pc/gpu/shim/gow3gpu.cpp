@@ -537,6 +537,10 @@ extern "C" int gow3gpu_init(const Gow3GpuConfig* config) {
             WindowThreadIdle(window->GetSDLWindow());
         }
         LOG_INFO(Frontend, "Window closed by user");
+        // Alt-F4/close is a hard stop of the guest (it runs forever). Hide the window first so
+        // Windows does not leave the last frame frozen on screen while the large process tears
+        // down its GPU allocations and worker threads.
+        SDL_HideWindow(window->GetSDLWindow());
         std::fflush(stdout);
         std::_Exit(0);
     });
