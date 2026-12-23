@@ -227,7 +227,7 @@ class LauncherDlss45Tests(unittest.TestCase):
         control = app.widgets["upscaling"]
         self.assertIsInstance(control, launcher.UpscalingControl)
         self.assertIsInstance(control.primary, launcher.Segmented)
-        self.assertEqual(list(control.primary.labels), ["off", "fsr", "dlss", "xess"])
+        self.assertEqual(list(control.primary.labels), ["off", "taau", "fsr", "dlss", "xess"])
         self.assertEqual(control.primary.value, "dlss")
         self.assertEqual(control.version_label.cget("text"), "DLSS 4.5 (310.9.16)")
         self.assertEqual(control.version_label.winfo_manager(), "pack")

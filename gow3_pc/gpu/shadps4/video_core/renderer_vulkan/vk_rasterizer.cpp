@@ -2989,42 +2989,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (hud_clip) {
         ApplyHudPushData(push_data, hud_split ? HudLayout::Anchor::Left : hud_anchor);
     }
+    PrepareDrawJitter(pipeline, false, db_desc.first == camera_motion->Depth(), push_data);
     pipeline->BindResources(set_writes, push_data);
-    // gow3: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
-    // full-screen quad leaves an edge column unwritten).
-    draw_jitter = {};
-    // gow3 4 Nov 2026: a draw of up to 6 indices is usually a full-screen quad, but a quad that
-    // writes depth or tests it for equality is scene geometry: Uncharted 3's chateau wall panels
-    // are single quads. Unjittered, they sat a fraction of a pixel off their jittered neighbours and
-    // the seams opened into pinholes showing the scene colour's clear (0, 0, 1, 0): rows of bright
-    // blue dots, only with an upscaler on. Full-screen depth copies and resolves write depth with
-    // an always-passing test: not these. GOW3_JITTER_SMALL=0: off.
-    static const bool jitter_small = [] {
-        const char* env = std::getenv("GOW3_JITTER_SMALL");
-        return !(env && env[0] == '0');
-    }();
-    const auto small_scene_geometry = [&] {
-        if (!jitter_small || !regs.depth_control.depth_enable) {
-            return false;
-        }
-        const auto func = regs.depth_control.depth_func;
-        return func != AmdGpu::CompareFunc::Always &&
-               (bool(regs.depth_control.depth_write_enable) || func == AmdGpu::CompareFunc::Equal);
-    };
-    if (upscaler->Enabled() && db_desc.first && db_desc.first == camera_motion->Depth() &&
-        (regs.num_indices > 6 || regs.num_instances.NumInstances() > 1 || small_scene_geometry())) {
-        draw_jitter = upscaler->Jitter();
-    } else if (const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
-               ps && upscaler->Enabled() && JitterFullScreenPass(ps->pgm_hash) &&
-               !Gow3Toggle::Disabled(Gow3Toggle::FullScreenPassJitter)) {
-        draw_jitter = upscaler->Jitter();
-        static bool noted = false;
-        if (!noted) {
-            noted = true;
-            std::printf("Upscaler: full-screen pass %08x gets the scene jitter\n",
-                        u32(ps->pgm_hash));
-        }
-    }
     if (hud_split) {
         hud_anchor = HudLayout::Anchor::Left; // first of the passes below
     }
@@ -3352,11 +3318,8 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     push_data.xoffset *= target_scale[0];
     push_data.yscale *= target_scale[1];
     push_data.yoffset *= target_scale[1];
+    PrepareDrawJitter(pipeline, true, db_desc.first == camera_motion->Depth(), push_data);
     pipeline->BindResources(set_writes, push_data);
-    draw_jitter = {};
-    if (upscaler->Enabled() && db_desc.first && db_desc.first == camera_motion->Depth()) {
-        draw_jitter = upscaler->Jitter();
-    }
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
     if (FrameCapture::Active()) {
@@ -4954,13 +4917,19 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     const auto bt0 = bind_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     buffer_cache.PollReadbacks();
     const auto bt1 = bind_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    // gow3: G-buffer passes sample material textures for a scene rendered below the output
-    // size; the temporal upscaler restores the detail of the output's mip level (FSR guide:
-    // log2(render / output)). Shadows, post-processing and UI keep the guest's bias.
+    // gow3: scene colour passes (G-buffer, forward foliage/transparents) sample material
+    // textures while the scene is rendered below the output size. Keep the output's texel
+    // density with the FSR guide's bias log2(render / output). Do not restrict this to >=5
+    // MRTs: forward material passes at reduced scales kept the coarse render-size LOD while
+    // the multi-MRT G-buffer was sharpened, which looked like textures degrading below a
+    // resolution threshold. Shadows (no colour MRT), post-processing after the trigger and
+    // UI/native output (RasterScaling false) keep the guest's bias.
     sampler_lod_bias = 0.0f;
+    const u32 color_mask =
+        static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey().mrt_mask;
     if (!pipeline->IsCompute() && !Gow3Toggle::Disabled(Gow3Toggle::SceneMipBias) &&
-        std::popcount(static_cast<const GraphicsPipeline*>(pipeline)->GetGraphicsKey().mrt_mask &
-                      0xff) >= 5) {
+        color_mask != 0 && (upscaler->RasterScaling() ||
+                            std::popcount(color_mask & 0xff) >= 5)) {
         sampler_lod_bias = upscaler->SceneMipBias();
         static float reported = 0.0f;
         if (sampler_lod_bias != reported) {
@@ -6430,13 +6399,15 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     // gow3 21 Oct 2026 (GOW3_CPU_TRIMS=1): a stage without images only binds its samplers (the
     // path below did the same after clearing its lists and initializing ~1 KiB of memo state).
     if (CpuTrims() && stage.images.empty()) {
-        BindSamplers(stage, prepared, binding, write_index);
+        BindSamplers(stage, prepared, binding, write_index, 0.0f);
         return;
     }
     const u32 first_image_idx = image_infos.size();
     TextureSet* set_slot = nullptr;
+    bool material_sampled = false;
     if (!on_helper && !GarbageSlotTarget(stage.pgm_hash) &&
-        BindTexturesFromSet(stage, prepared, first_image_idx, barrier, set_slot)) {
+        BindTexturesFromSet(stage, prepared, first_image_idx, barrier, set_slot,
+                            material_sampled)) {
         // Descriptor writes: one per image (no mip arrays in a memoized set).
         for (u32 i = 0; i < stage.images.size(); ++i) {
             auto& set_write = set_writes[write_index++];
@@ -6447,7 +6418,8 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             set_write.descriptorType = vk::DescriptorType::eSampledImage;
             set_write.pImageInfo = &image_infos[first_image_idx + i];
         }
-        BindSamplers(stage, prepared, binding, write_index);
+        BindSamplers(stage, prepared, binding, write_index,
+                     material_sampled ? sampler_lod_bias : 0.0f);
         return;
     }
     image_bindings.clear();
@@ -6470,8 +6442,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     // SampleSceneProxies: bindings that may read a reduced scene proxy instead of the native
     // image (normalized sampling only; see Shader::ImageResource::needs_native).
     boost::container::small_vector<bool, 16> binding_proxy_ok;
-    const bool sample_proxies = !Gow3Toggle::Disabled(Gow3Toggle::SampleSceneProxies) &&
-                                !on_helper && scene_targets->Reduced();
+    // Textures are decoupled from render resolution: material/sampled scene targets always
+    // read the native image and are resolved there; only rasterised attachments are proxies.
+    const bool sample_proxies = false;
 
     for (u32 image_index = 0; image_index < stage.images.size(); ++image_index) {
         const auto& image_desc = stage.images[image_index];
@@ -6686,6 +6659,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             auto& image_view = texture_cache.FindTexture(
                 image_id, desc, memo_entry ? &memo_entry->view_memo : nullptr, !on_helper);
             const auto binding = image.binding;
+            if (!is_storage && !image.scene_proxy) {
+                material_sampled = true;
+            }
 
             // gow3: a proxied scene image sampled with normalized coordinates reads the proxy:
             // no resample to the native size (the native image is not touched).
@@ -6813,18 +6789,21 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         binding.unified += array_size;
     }
 
-    BindSamplers(stage, prepared, binding, write_index);
+    BindSamplers(stage, prepared, binding, write_index,
+                 material_sampled ? sampler_lod_bias : 0.0f);
 }
 
 void Rasterizer::BindSamplers(const Shader::Info& stage, const PreparedStage* prepared,
-                              Shader::Backend::Bindings& binding, u32& write_index) {
+                              Shader::Backend::Bindings& binding, u32& write_index,
+                              float extra_lod_bias) {
     for (u32 sampler_index = 0; sampler_index < stage.samplers.size(); ++sampler_index) {
         const auto& sampler = stage.samplers[sampler_index];
         auto ssharp =
             prepared ? prepared->sampler_sharps[sampler_index] : sampler.GetSharp(stage);
         TestGarbageSamplerSlot(stage, sampler_index, ssharp);
         const auto vk_sampler = texture_cache.GetSampler(
-            ssharp, Regs().ta_bc_base, sampler.is_depth, sampler.is_depth ? 0.0f : sampler_lod_bias);
+            ssharp, Regs().ta_bc_base, sampler.is_depth,
+            sampler.is_depth ? 0.0f : extra_lod_bias);
         image_infos.emplace_back(vk_sampler, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
         auto& set_write = set_writes[write_index++];
         set_write.dstSet = VK_NULL_HANDLE;
@@ -6866,7 +6845,8 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
 }
 
 bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
-                                     u32 first_image_idx, bool& barrier, TextureSet*& slot) {
+                                     u32 first_image_idx, bool& barrier, TextureSet*& slot,
+                                     bool& material_sampled) {
     const u32 count = static_cast<u32>(stage.images.size());
     if (!prepared || count == 0 || count > TextureSet::MaxImages ||
         Gow3Toggle::Disabled(Gow3Toggle::TextureSetMemo) || FrameCapture::Active()) {
@@ -6928,7 +6908,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         const auto& image = texture_cache.GetImage(entry.id);
         // Proxy entries need a current proxy; native entries of a proxied image go through
         // BindTextures, which may sample the proxy instead.
-        const bool proxies_on = !Gow3Toggle::Disabled(Gow3Toggle::SampleSceneProxies);
+    const bool proxies_on = false;
         if (image.backing != entry.backing || image.binding.needs_rebind ||
             image.binding.is_target || !texture_cache.IsUpToDate(entry.id) ||
             (entry.proxy ? !proxies_on ||
@@ -6952,6 +6932,9 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         }
         texture_cache.MarkFound(entry.id);
         auto& image = texture_cache.GetImage(entry.id);
+        if (!image.scene_proxy) {
+            material_sampled = true;
+        }
         image.binding.is_bound = 1u;
         bound_images.emplace_back(entry.id);
         image.usage.texture = 1u;
@@ -8360,6 +8343,58 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     }
 }
 
+void Rasterizer::PrepareDrawJitter(const GraphicsPipeline* pipeline, bool indirect_geometry,
+                                   bool scene_depth, Shader::PushData& push_data) {
+    const auto& regs = Regs();
+    draw_jitter = {};
+    // Menu and HUD draws are native-resolution UI composited after upscaling. They must not
+    // move with the scene's subpixel jitter: a 3D menu mesh that happens to write/test the
+    // scene depth target otherwise shifts against its neighbour/border quads every phase,
+    // opening a one-pixel gap between the menu square and its border on some frames (and none
+    // with the upscaler off, where the jitter is zero).
+    if (hud_tracked) {
+        return;
+    }
+    if (upscaler->Enabled()) {
+        if (scene_depth && indirect_geometry) {
+            draw_jitter = upscaler->Jitter();
+        } else if (scene_depth) {
+            // gow3 4 Nov 2026: a draw of up to 6 indices is usually a full-screen quad, but a
+            // quad that writes depth or tests it for equality is scene geometry (single-quad
+            // wall panels). Full-screen depth copies write depth with an always-passing test.
+            static const bool jitter_small = [] {
+                const char* env = std::getenv("GOW3_JITTER_SMALL");
+                return !(env && env[0] == '0');
+            }();
+            const auto small_scene_geometry = [&] {
+                if (!jitter_small || !regs.depth_control.depth_enable) return false;
+                const auto func = regs.depth_control.depth_func;
+                return func != AmdGpu::CompareFunc::Always &&
+                       (bool(regs.depth_control.depth_write_enable) ||
+                        func == AmdGpu::CompareFunc::Equal);
+            };
+            if (regs.num_indices > 6 || regs.num_instances.NumInstances() > 1 ||
+                small_scene_geometry()) {
+                draw_jitter = upscaler->Jitter();
+            }
+        }
+        if (draw_jitter[0] == 0.0f && draw_jitter[1] == 0.0f) {
+            const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+            if (ps && JitterFullScreenPass(ps->pgm_hash) &&
+                !Gow3Toggle::Disabled(Gow3Toggle::FullScreenPassJitter)) {
+                draw_jitter = upscaler->Jitter();
+                static bool noted = false;
+                if (!noted) {
+                    noted = true;
+                    std::printf("Upscaler: full-screen pass %08x gets the scene jitter\n",
+                                u32(ps->pgm_hash));
+                }
+            }
+        }
+    }
+    (void)push_data;
+}
+
 void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
     {
         const auto* vs = pipeline ? pipeline->GetStages()[u32(Shader::SwStage::Vertex)] : nullptr;
@@ -8463,8 +8498,9 @@ void Rasterizer::UpdateViewportScissorState() const {
             const auto yoffset = vp_ctl.yoffset_enable ? vp.yoffset : 0.f;
             const auto yscale = vp_ctl.yscale_enable ? vp.yscale : 1.f;
 
-            // gow3: sub-pixel jitter of scene geometry for the temporal upscaler; the same
-            // shift as jittering the projection.
+            // Sub-pixel jitter of scene geometry for temporal upscaling: translate the
+            // viewport by the jitter in pixels; its width/height stay canonical (no one-pixel
+            // padding, which changed the viewport scale).
             viewport.x = (xoffset - xscale) * target_scale[0] + draw_jitter[0];
             viewport.y = (yoffset - yscale) * target_scale[1] + draw_jitter[1];
             viewport.width = xscale * 2.0f * target_scale[0];
@@ -8491,27 +8527,6 @@ void Rasterizer::UpdateViewportScissorState() const {
                                                                hud_self_centre, hud_self_s);
                 viewport.x = span.x;
                 viewport.width = span.width;
-            }
-            // gow3 21 Nov 2026 (TLOU port commit cdea9b6d by Aedan Lawrence; Arc B580 and
-            // GitHub #188 on an RX 580: a line flickering along the bottom and right edges with
-            // every upscaler): a jittered viewport ends a fraction of a pixel inside the target
-            // when the jitter is negative (959.94 for a 960-row target), and the driver
-            // rasterizes nothing in the last row (column) then, though its pixel centres are
-            // inside: the depth stayed cleared there and lighting made it sky, every other frame.
-            // One pixel more around it (half on each side: the centre, and with it the jitter,
-            // unchanged) keeps both edges past the target's: a constant (w + 1) / w scale, at
-            // most half a pixel at the edges. GOW3_JITTER_VIEWPORT_PAD=0: off.
-            static const bool jitter_pad = [] {
-                const char* env = std::getenv("GOW3_JITTER_VIEWPORT_PAD");
-                return !(env && env[0] == '0');
-            }();
-            if (jitter_pad && (draw_jitter[0] != 0.0f || draw_jitter[1] != 0.0f)) {
-                const float sx = viewport.width < 0.0f ? -1.0f : 1.0f;
-                const float sy = viewport.height < 0.0f ? -1.0f : 1.0f;
-                viewport.x -= 0.5f * sx;
-                viewport.width += sx;
-                viewport.y -= 0.5f * sy;
-                viewport.height += sy;
             }
         }
 

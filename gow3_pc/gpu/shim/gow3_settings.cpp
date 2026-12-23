@@ -293,6 +293,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.fsr4_invert_jitter = i != 0;
     } else if (key == "live_resolution") {
         v.live_resolution = value == "auto" ? -1 : std::clamp(i, 0, 1);
+    } else if (key == "render_percent") {
+        v.render_percent = std::clamp(i, 20, 100);
     } else if (key == "output_res") {
         for (int r = 0; r < OutputCount; ++r) {
             if (value == std::to_string(OutputWidths[r]) + "x" + std::to_string(OutputHeights[r])) {
@@ -457,6 +459,7 @@ void Load() {
         {"GOW3_VRR", "vrr"},
         {"GOW3_XESS_DLL", "xess_dll"},
         {"GOW3_DLSS_PRESET", "dlss_preset"},
+        {"GOW3_RENDER_PERCENT", "render_percent"},
         {"GOW3_PAD_MAP", "pad_map"},                  {"GOW3_KEY_MAP", "key_map"},
         {"GOW3_MOUSE_MAP", "mouse_map"},              {"GOW3_MOUSE", "mouse"},
         {"GOW3_MOUSE_SENS", "mouse_sens"},            {"GOW3_MOUSE_INVERT", "mouse_invert"},
@@ -569,6 +572,21 @@ void ConfigureXessSupport(bool available, const char* problem) {
     }
 }
 
+void ConfigureDittoSupport(bool available, const char* problem) {
+    auto& v = Get();
+    v.ditto_supported = available;
+    static std::string kept;
+    kept = problem ? problem : "";
+    v.ditto_problem = available || kept.empty() ? nullptr : kept.c_str();
+    if (v.upscaler == UpscalerDitto && !available) {
+        const int fallback = v.fsr4lite_supported ? UpscalerFsr4Lite : UpscalerFsr3;
+        std::printf("Upscaler: DittoSR unavailable (%s); falling back to %s\n",
+                    kept.empty() ? "dittosr_vk.dll missing or unsupported" : kept.c_str(),
+                    UpscalerName(fallback));
+        v.upscaler = fallback;
+    }
+}
+
 bool Dlss45Active() {
     const auto& v = Get();
     return v.dlss45.load() && v.upscaler.load() == UpscalerDlss;
@@ -661,8 +679,7 @@ bool FixedRenderSession() {
 
 int RenderPreset() {
     const auto& v = Get();
-    return FixedRenderSession() ? v.startup_preset :
-        v.upscaler == UpscalerTaa ? NativeAA : v.preset.load();
+    return FixedRenderSession() ? v.startup_preset : v.preset.load();
 }
 
 bool ResolutionNeedsRestart() {
@@ -671,7 +688,8 @@ bool ResolutionNeedsRestart() {
     return FixedRenderSession() &&
         (v.preset != v.startup_preset || v.output_res != v.startup_output_res ||
          (v.upscaler == UpscalerOff) != (v.startup_upscaler == UpscalerOff) ||
-         (v.upscaler == UpscalerTaa) != (v.startup_upscaler == UpscalerTaa));
+         ((v.upscaler == UpscalerTaa || v.upscaler == UpscalerTaau) !=
+          (v.startup_upscaler == UpscalerTaa || v.startup_upscaler == UpscalerTaau)));
 }
 
 namespace {
@@ -760,6 +778,7 @@ KeyValues Current() {
     Append(text, "frame_gen=%d\nframe_gen_multiplier=%d\nxess_dll=%s\ndlss_preset=%s\n",
            int(v.frame_gen.load()), v.frame_gen_multiplier.load(), v.xess_dll.c_str(),
            DlssPresetName(v.dlss_preset.load()));
+    Append(text, "render_percent=%d\n", v.render_percent.load());
     // Read by run.sh at start.
     Append(text, "live_resolution=%s\n", v.live_resolution < 0 ? "auto"
                                                   : v.live_resolution ? "1" : "0");
@@ -867,8 +886,8 @@ const char* PresetName(int preset) {
 }
 
 const char* UpscalerName(int upscaler) {
-    static constexpr const char* names[UpscalerCount] = {"off",      "fsr3", "fsr4", "fsr4lite",
-                                                         "fsr4v07", "taa",  "dlss", "xess"};
+    static constexpr const char* names[UpscalerCount] = {
+        "off", "fsr3", "fsr4", "fsr4lite", "fsr4v07", "taa", "dlss", "xess", "ditto", "taau"};
     return names[std::clamp(upscaler, 0, UpscalerCount - 1)];
 }
 

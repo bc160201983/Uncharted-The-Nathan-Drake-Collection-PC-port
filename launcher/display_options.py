@@ -2,7 +2,7 @@
 
 The runtime persists the two pickers as the existing keys:
 
-    upscaler=off|taa|fsr3|fsr4|fsr4lite|fsr4v07|dlss|xess
+upscaler=off|taa|taau|fsr3|fsr4|fsr4lite|fsr4v07|dlss|xess|ditto
     fsr1=0|1
 
 The Upscaling picker lists Off, FSR 1, the bundled official FSR 3.1.6 / 4.1.2 / 4.1.2 Lite,
@@ -28,7 +28,7 @@ except ImportError:  # pragma: no cover - only when imported outside the launche
     dlls = None
 
 
-TEMPORAL_UPSCALERS = ("fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess")
+TEMPORAL_UPSCALERS = ("taau", "fsr3", "fsr4", "fsr4lite", "fsr4v07", "dlss", "xess", "ditto")
 
 # NVIDIA DLSS driver render-preset hints (NVSDK_NGX_DLSS_Hint_Render_Preset), grouped and
 # labelled by model family: second-generation Transformer (L/M, DLSS 4.5), first-generation
@@ -56,12 +56,14 @@ def normalize_dlss_preset(ini):
 UPSCALING_LABELS = (
     ("off", "Off"),
     ("fsr1", "FSR 1"),
+    ("taau", "TAAU"),
     ("fsr3", "FSR 3.1.6"),
     ("fsr4", "FSR 4.1.2"),
     ("fsr4lite", "FSR 4.1.2 Lite"),
     ("fsr4v07", "FSR 4.0 INT8 (unofficial)"),
     ("dlss", "DLSS"),
     ("xess", "XeSS"),
+    ("ditto", "DittoSR 0.7.1"),
 )
 ANTI_ALIASING_LABELS = (("off", "Off"), ("taa", "TAA"))
 UPSCALING_ACTIVE = ("fsr1",) + TEMPORAL_UPSCALERS
@@ -256,6 +258,11 @@ def _dlss_bridge(root):
     return (Path(root) / "gow3_pc/out/gow3_dlss.dll").is_file()
 
 
+def _ditto_dll(root):
+    """The MIT-licensed DittoSR FFX Vulkan provider shipped beside the runtime."""
+    return (Path(root) / "gow3_pc/out/dittosr_vk.dll").is_file()
+
+
 def fsr4_official_capable_gpu(gpu_name):
     """GPUs AMD's official FSR 4.1.2 provider advertises a full model for: Radeon RX
     6000/7000/9000, Radeon 8000S (Ryzen AI Max) and Radeon 880M/890M (Ryzen AI 9/Z2).
@@ -301,7 +308,7 @@ def upscaling_options(root, gpu_name=None):
     def capable(check):
         return gpu_name is None or check(gpu_name)
 
-    options = [entry for entry in UPSCALING_LABELS[:3]]  # Off, FSR 1, FSR 3.1.6
+    options = [entry for entry in UPSCALING_LABELS[:4]]  # Off, FSR 1, TAAU, FSR 3.1.6
     if _fsr4_assets(root) and capable(fsr4_lite_capable_gpu):
         options.append(("fsr4v07", "FSR 4.0 INT8 (unofficial)"))
     if _fsr_official(root):
@@ -314,6 +321,8 @@ def upscaling_options(root, gpu_name=None):
     # XeSS is offered before the optional runtime is installed: without the downloaded
     # libxess.dll the runtime reports why and falls back to FSR 3.1.
     options.append(("xess", xess_label(root)))
+    if _ditto_dll(root):
+        options.append(("ditto", "DittoSR 0.7.1"))
     return options
 
 
@@ -331,12 +340,16 @@ def upscaling_family_options(options):
     DLSS and XeSS (only families that have at least one available choice)."""
     values = {value for value, _ in options}
     families = [("off", "Off")]
+    if "taau" in values:
+        families.append(("taau", "TAAU"))
     if any(value in values for value in FSR_VERSION_CHOICES):
         families.append(("fsr", "FSR"))
     if "dlss" in values:
         families.append(("dlss", "DLSS"))
     if "xess" in values:
         families.append(("xess", "XeSS"))
+    if "ditto" in values:
+        families.append(("ditto", "DittoSR"))
     return families
 
 
@@ -401,11 +414,19 @@ def dlss_label(root):
 
 
 def xess_runtime_version(root):
-    """Version of the downloaded libxess.dll, read from its file version, or None."""
+    """Installed XeSS SDK release (or the DLL's file version as a fallback), or None.
+
+    Intel's SDK 3.0.2 archive labels its libxess.dll 2.0.2.68 (the API/file version lags the
+    SDK release), so the launcher's recorded release version wins while the DLL still matches
+    the installed file checksum.
+    """
     path = Path(root) / "gow3_pc/out/libxess.dll"
     if not path.is_file():
         return None
     if dlls is not None:
+        release = dlls.installed_release_version(root, "intel_xess", "libxess.dll")
+        if release:
+            return dlls.version_text(release)
         try:
             version = dlls.read_file_version(path)
         except OSError:

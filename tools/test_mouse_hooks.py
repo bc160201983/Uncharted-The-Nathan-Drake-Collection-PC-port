@@ -136,6 +136,35 @@ class MouseHookTests(unittest.TestCase):
         self.assertIn("look_x = look_y = 0;", mouse)
         self.assertIn("if (!SDL_SetWindowRelativeMouseMode(window, want))", mouse)
 
+    def test_u1_stationary_gun_turns_standalone_zoom_direction_directly(self):
+        # #250: Uncharted 1's stationary machine guns run CameraControlZoom (0xc43b0) with RMB up
+        # and no follow camera. Its persistent aim direction (cam+0x1830, the aim function's dir)
+        # must take the mouse directly; the aim-button-only path and the native stick are slow.
+        start = MOUSELOOK.index("static int u1_standalone_gun")
+        end = MOUSELOOK.index("/* A cover camera:", start)
+        body = MOUSELOOK[start:end]
+        for needle in (
+            "if (runtime_pad_aim_held() || !u1_zoom.current || controller - 0xa50 != u1_zoom.current) return 0;",
+            "if (!look_camera_ms || now - look_camera_ms <= 100) return 0;",
+            "return !u1_zoom.aim_held_ms || now - u1_zoom.aim_held_ms > 120;",
+            "if (!aim_usable(dir)) return NULL;",
+            "const int took = take_mouse(&dx, &dy) && (dx != 0.0f || dy != 0.0f);",
+            "if (took) game_invert((const int *)(image + 0x95ca20), &dx, &dy);",
+            'mouse_trace("u1g", controller, 1, heading, pitch, dx, dy, took ? \'d\' : \'-\');',
+            "if (dx != 0.0f) rotate_look(dir, dx, per_count);",
+            "if (dy != 0.0f) pitch_dir(dir, dy, per_count, -70.0f, 70.0f);",
+        ):
+            self.assertIn(needle, body)
+        # The gun branch must run before the RMB aim/camera-stack bookkeeping that rejects non-aim frames.
+        self.assertLess(body.index("if (u1_standalone_gun(controller, now))"),
+                        body.index("if (!u1_zoom.direct_ready)"))
+        self.assertLess(body.index("if (u1_standalone_gun(controller, now))"),
+                        body.index("if (!u1_press.held)"))
+        zoom_start = MOUSELOOK.index("static ABI void *u1_zoom_update")
+        zoom = MOUSELOOK[zoom_start:MOUSELOOK.index("int runtime_mouselook_aim_stick(void)", zoom_start)]
+        self.assertIn("if (runtime_pad_aim_held()) u1_zoom.aim_held_ms = now_ms();", zoom)
+        self.assertIn("uint64_t aim_held_ms;", MOUSELOOK)
+
 
 if __name__ == "__main__":
     unittest.main()

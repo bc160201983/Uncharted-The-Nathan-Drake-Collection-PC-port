@@ -1316,18 +1316,18 @@ static ABI void *u1_rail_look_input(unsigned char *camera, unsigned char *look, 
     return NULL;
 }
 
-/* GitHub #250: Uncharted 1's stationary machine gun without the aim button uses the non-zoom
- * CameraControlAiming update (0xa1750, vtable 0x927120 + 0x98). The rail hook above only covers
- * CameraControlRailVehicle (the jeep); the RMB aim hook below is inside CameraControlZoom and
- * is gated on aim held. CameraControlAiming reads the right stick through params+0x10 ->
- * input+8/+0xc and turns its quaternion/scalar directly:
+/* Uncharted 1's non-zoom CameraControlAiming update (0xa1750, vtable 0x927120 + 0x98) reads the
+ * right stick through params+0x10 -> input+8/+0xc and turns its quaternion/scalar directly:
  *   full yaw = -X' * tune[0x14] * camera_speed * (pi/180)    (camera + 0x1f0)
  *   pitch     = clamp(old - Y' * tune[0x18] * camera_speed, -tune[0x08], tune[0x04])
  * with camera_speed = *(float *)(image + 0xa4cb10) and the game's invert options applied by the
  * getters (image + 0x95ca20/0x95ca24). While RMB is held the verified Zoom hook keeps the mouse;
  * otherwise inject the equivalent right-stick deflection into copies of params and input so the
  * game's own quaternion, clamp and smoothing run unchanged. GOW3_MOUSE_LOOK_U1_AIMING=0: the old
- * stick emulation again. */
+ * stick emulation again.
+ * Note: this is not the camera of Uncharted 1's #250 stationary machine guns. Those run
+ * CameraControlZoom (0xc43b0) standalone with the aim button up and no follow camera; that path is
+ * handled directly at its aim function in u1_aim_input below. */
 static int u1_aiming_enabled(void) {
     static int enabled = -1;
     if (enabled < 0) {
@@ -1597,6 +1597,7 @@ static struct {
     int direct_ready;             /* a complete settled aim frame has run: direct hook owns mouse */
     unsigned older_seen_this;
     unsigned older_seen_prev;
+    uint64_t aim_held_ms;         /* last frame RMB had the aim camera active */
 } u1_zoom;
 /* U1 aim zoom-in stick path. Native aim rates are 45/30 degrees per second; while the mouse drives
  * the transition runtime_pad.c supplies the exact angular turn wanted this frame and the processed
@@ -1617,6 +1618,7 @@ static void u1_zoom_mark_older(void) {
 static ABI void *u1_zoom_update(unsigned char *out, unsigned char *cam, unsigned char *params) {
     (void)out;
     if (!cam || !params) return NULL;
+    if (runtime_pad_aim_held()) u1_zoom.aim_held_ms = now_ms();
     u1_zoom.current = cam;
     u1_zoom.current_newest = params[8] != 0;
     if (u1_zoom.current_newest) {
@@ -1701,12 +1703,44 @@ static struct {
     float last[3];               /* the last turned direction */
     int have_last;
 } u1_press;
+/* GitHub #250: Uncharted 1's stationary machine guns run CameraControlZoom (0xc43b0) without RMB
+ * and without a follow camera behind it. Its remembered aim direction is cam+0x1830 (the rcx
+ * argument of the aim function 0x276a10), persistent from frame to frame, and the right stick turns
+ * it there every frame. A standalone Zoom update with neither the aim button nor a follow-camera
+ * call for 100 ms is that gun camera. Rotate its own direction by the mouse counts before the aim
+ * function runs; the game keeps the turn and applies its own limits. Waiting 120 ms after RMB lets
+ * an on-foot aim release hand the mouse back to the follow/zoom path without entering gun mode. */
+static int u1_standalone_gun(const unsigned char *controller, uint64_t now) {
+    if (runtime_pad_aim_held() || !u1_zoom.current || controller - 0xa50 != u1_zoom.current) return 0;
+    if (!look_camera_ms || now - look_camera_ms <= 100) return 0;
+    return !u1_zoom.aim_held_ms || now - u1_zoom.aim_held_ms > 120;
+}
 static ABI void *u1_aim_input(unsigned char *out, unsigned char *controller, void *unused, float *dir) {
     (void)out;
     (void)unused;
     if (!u1_aim_enabled() || !controller || !dir) return NULL;
     if (!runtime_pad_aim_held()) {
         u1_press.held = 0;
+        const uint64_t now = now_ms();
+        if (u1_standalone_gun(controller, now)) {
+            if (!aim_usable(dir)) return NULL;
+            float dx = 0, dy = 0;
+            const float heading = dir_heading(dir), pitch = dir_pitch(dir);
+            const int took = take_mouse(&dx, &dy) && (dx != 0.0f || dy != 0.0f);
+            u1_aim.taken[0] += dx;
+            u1_aim.taken[1] += dy;
+            if (took) game_invert((const int *)(image + 0x95ca20), &dx, &dy);
+            mouse_trace("u1g", controller, 1, heading, pitch, dx, dy, took ? 'd' : '-');
+            if (!took) return NULL;
+            const float per_count = look_scale();
+            if (dx != 0.0f) rotate_look(dir, dx, per_count);
+            if (dy != 0.0f) pitch_dir(dir, dy, per_count, -70.0f, 70.0f);
+            if (look_debug()) {
+                static LookDebug d;
+                look_debug_line(&d, &u1_aim, 1, controller, dir, 0.0f, -70.0f, 70.0f, NULL, 0);
+            }
+            return NULL;
+        }
         return NULL;
     }
     {

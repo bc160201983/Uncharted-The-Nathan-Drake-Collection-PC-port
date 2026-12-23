@@ -395,12 +395,14 @@ std::string UpscalerLabel(const Gow3Settings::Values& s) {
     case Gow3Settings::UpscalerFsr4Lite: return "FSR 4.1.2 Lite";
     case Gow3Settings::UpscalerFsr4V07:
         return "FSR 4.0 INT8 (unofficial)";
-    case Gow3Settings::UpscalerTaa: label = "TAA"; break;
+        case Gow3Settings::UpscalerTaa: label = "TAA"; break;
+        case Gow3Settings::UpscalerTaau: label = "TAAU"; break;
     case Gow3Settings::UpscalerDlss: return DlssUpscalerLabel();
     case Gow3Settings::UpscalerXess: {
         // The downloaded libxess.dll actually loaded (xessGetVersion).
         return XessUpscalerLabel();
     }
+    case Gow3Settings::UpscalerDitto: return "DittoSR 0.7.1";
     default: break;
     }
     if (s.fsr1.load() && !Gow3Settings::IsTemporalUpscaler(upscaler)) {
@@ -412,19 +414,28 @@ std::string UpscalerLabel(const Gow3Settings::Values& s) {
     return label;
 }
 
-/// The temporal upscaler's active quality preset and render -> output size ("Quality 1280x720 ->
-/// 1920x1080"); empty for Off, TAA and FSR 1 (no temporal quality preset).
+/// The active render resolution and render -> output size ("Quality 1280x720 -> 1920x1080",
+/// or "Render 50% 1280x800 -> 2560x1600" for the Off/TAA slider).
 std::string UpscalerDetail(const Gow3Settings::Values& s) {
     const int upscaler = s.upscaler.load();
-    if (!Gow3Settings::IsTemporalUpscaler(upscaler)) {
+    const bool percent_mode =
+        (upscaler == Gow3Settings::UpscalerOff && !s.fsr1.load()) ||
+        upscaler == Gow3Settings::UpscalerTaa || upscaler == Gow3Settings::UpscalerTaau;
+    if (!percent_mode && !Gow3Settings::IsTemporalUpscaler(upscaler) &&
+        Gow3Settings::RenderPreset() == Gow3Settings::NativeAA) {
         return {};
     }
-    std::string detail = Gow3Settings::PresetName(Gow3Settings::RenderPreset());
     const int render_width = s.active_render_width.load();
     const int render_height = s.active_render_height.load();
     const int output_width = s.image_width.load();
     const int output_height = s.image_height.load();
+    std::string detail = percent_mode
+        ? "Render " + std::to_string(std::clamp(s.render_percent.load(), 20, 100)) + "%"
+        : Gow3Settings::PresetName(Gow3Settings::RenderPreset());
     if (render_width > 0 && render_height > 0 && output_width > 0 && output_height > 0) {
+        if (percent_mode && render_width == output_width && render_height == output_height) {
+            return {};
+        }
         char size[80];
         if (render_width != output_width || render_height != output_height) {
             std::snprintf(size, sizeof(size), "%dx%d -> %dx%d", render_width, render_height,
@@ -517,8 +528,8 @@ void DlssPresetRow() {
 
 void UpscalingPickerRow(const char* help) {
     auto& s = Gow3Settings::Get();
-    const char* labels[9];
-    int values[9];
+    const char* labels[10];
+    int values[10];
     int count = 0;
     const auto add = [&](const char* text, int upscaler, bool fsr1) {
         labels[count] = text;
@@ -526,6 +537,7 @@ void UpscalingPickerRow(const char* help) {
     };
     add("Off", Gow3Settings::UpscalerOff, false);
     add("FSR 1", Gow3Settings::UpscalerOff, true);
+    add("TAAU", Gow3Settings::UpscalerTaau, false);
     add("FSR 3.1.6", Gow3Settings::UpscalerFsr3, false);
     if (s.fsr4v07_supported)
         add("FSR 4.0 INT8 (unofficial)", Gow3Settings::UpscalerFsr4V07, false);
@@ -540,6 +552,7 @@ void UpscalingPickerRow(const char* help) {
         xess_label = XessUpscalerLabel();
         add(xess_label.c_str(), Gow3Settings::UpscalerXess, false);
     }
+    if (s.ditto_supported) add("DittoSR 0.7.1", Gow3Settings::UpscalerDitto, false);
     const int current_upscaler = s.upscaler.load();
     const int shown_upscaler =
         current_upscaler == Gow3Settings::UpscalerTaa ? Gow3Settings::UpscalerOff : current_upscaler;
@@ -571,11 +584,27 @@ void UpscalingPickerRow(const char* help) {
     ImGui::PopID();
 }
 
-// Directly below Upscaling: Native AA/DLAA and the live scene quality presets.
+// Live render-resolution slider for the non-provider paths (Off, TAA, TAAU). Temporal
+// upscalers keep their own Quality preset instead.
+void RenderResolutionSliderRow() {
+    auto& s = Gow3Settings::Get();
+    SliderRow("Render resolution", s.render_percent, 20, 100, "%d%%",
+              "Live scene render resolution for Off/TAA/TAAU, 20% to 100% of the output width and "
+              "height. The scene draws at this resolution and stretches to the output; HUD, "
+              "menus and final output stay native. TAA below 100% automatically uses TAAU's "
+              "temporal reconstruction; Off only stretches the reduced image. Material "
+              "textures are sampled at display texel density with the render-resolution "
+              "mip-map bias log2(render/output) for every reduced path; temporal upscalers "
+              "add the standard AMD/NVIDIA -1.0 detail bias. Changes apply live at the next "
+              "frame.");
+}
+
+// Temporal provider/FSR 1 quality presets. (Off, TAA and TAAU use the slider above instead.)
 void QualityPresetRow() {
     auto& s = Gow3Settings::Get();
     const int upscaler = s.upscaler.load();
-    const bool temporal = Gow3Settings::IsTemporalUpscaler(upscaler);
+    const bool temporal =
+        Gow3Settings::IsTemporalUpscaler(upscaler) && upscaler != Gow3Settings::UpscalerTaau;
     const bool fsr1 = s.fsr1.load();
     if (!temporal && !fsr1) {
         return;
@@ -606,9 +635,10 @@ void QualityPresetRow() {
     }
     Help(fsr1_only ? "FSR 1 quality preset: Quality 1/1.5, Balanced 1/1.7, Performance 1/2, "
                      "Ultra Performance 1/3 of the width and height. Applied on next launch."
-                   : "Applied live: Native AA draws the scene at the output resolution. "
-                     "Quality 1/1.5, Balanced 1/1.7, Performance 1/2, Ultra Performance 1/3 "
-                     "of the width and height; the upscaler restores the output size.");
+                   : "Applied live to scene render resolution: Native AA draws the scene at "
+                     "the output resolution. Quality 1/1.5, Balanced 1/1.7, Performance 1/2, "
+                     "Ultra Performance 1/3 of the width and height; the upscaler restores the "
+                     "output size.");
     ImGui::PopID();
 }
 
@@ -780,12 +810,19 @@ void ImageTab() {
             ImGui::PopStyleColor();
         }
         if (BeginRows("##upscaling")) {
-            UpscalingPickerRow("Off, FSR 1 or a temporal upscaler (FSR 3.1.6, FSR 4.1.2, "
+            UpscalingPickerRow("Off, FSR 1, TAAU or a temporal upscaler (FSR 3.1.6, FSR 4.1.2, "
                                "FSR 4.1.2 Lite, unofficial FSR 4.0 INT8, DLSS, XeSS). "
-                               "Temporal upscalers include TAA/anti-aliasing and "
-                               "draw the scene below the output size by the live Quality preset.");
+                               "Temporal upscalers include TAA/anti-aliasing and use their own "
+                               "Quality preset. Off, TAA and TAAU use the 20-100% Render "
+                               "resolution slider.");
             if (upscaler == Gow3Settings::UpscalerDlss) {
                 DlssPresetRow();
+            }
+            if ((upscaler == Gow3Settings::UpscalerOff ||
+                 upscaler == Gow3Settings::UpscalerTaa ||
+                 upscaler == Gow3Settings::UpscalerTaau) &&
+                !(upscaler == Gow3Settings::UpscalerOff && s.fsr1.load())) {
+                RenderResolutionSliderRow();
             }
             QualityPresetRow();
             AntiAliasingPickerRow();

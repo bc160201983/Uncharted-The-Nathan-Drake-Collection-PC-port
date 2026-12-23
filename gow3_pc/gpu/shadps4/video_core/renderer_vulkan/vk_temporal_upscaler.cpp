@@ -217,6 +217,17 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         fsr4_official_available, instance.IsFsr4Int8Supported() && FfxOfficial::Installed(false),
         fsr4_v07_gpu && fsr4_v07_assets, fsr4_reason_kept.c_str(), fsr4lite_reason_kept.c_str(),
         fsr4v07_reason_kept.c_str());
+    static std::string ditto_reason_kept;
+    std::string ditto_problem;
+    const std::vector<FfxOfficial::Version> ditto_versions =
+        FfxOfficial::QueryDittoVersions(instance, &ditto_problem);
+    const bool ditto_available =
+        !ditto_versions.empty() && FfxOfficial::HasMajor(ditto_versions, 3);
+    ditto_reason_kept = !ditto_problem.empty()
+                            ? ditto_problem
+                            : (ditto_available ? ""
+                                               : "DittoSR provider did not report FSR 3.1 compatibility");
+    Gow3Settings::ConfigureDittoSupport(ditto_available, ditto_reason_kept.c_str());
     fsr4 = std::make_unique<Fsr4Upscaler>(instance, scheduler);
     bool nvidia_rtx = false;
     if (instance.GetVendorID() == 0x10de) {
@@ -400,11 +411,15 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
         base_height = target_height;
         const bool active = Active();
         const auto& live = Gow3Settings::Get();
-        const int preset = live.upscaler == Gow3Settings::UpscalerTaa
-                               ? Gow3Settings::NativeAA
-                               : live.preset.load();
-        scene_targets.SetSize(SceneResolution::ForPreset(active ? preset : 0,
-                                                         {base_width, base_height}),
+        const int preset = live.preset.load();
+        const bool percent_scale =
+            live.upscaler == Gow3Settings::UpscalerTaa ||
+            live.upscaler == Gow3Settings::UpscalerTaau ||
+            (live.upscaler == Gow3Settings::UpscalerOff && !live.fsr1.load());
+        const auto initial_size = percent_scale
+            ? SceneResolution::ForPercent(live.render_percent.load(), {base_width, base_height})
+            : SceneResolution::ForPreset(preset, {base_width, base_height});
+        scene_targets.SetSize(initial_size,
                               {base_width, base_height});
         render_width = scene_targets.Size().width;
         render_height = scene_targets.Size().height;
@@ -437,8 +452,10 @@ bool TemporalUpscaler::Active() const {
            (Gow3Settings::Get().upscaler == Gow3Settings::UpscalerFsr3 ||
             Gow3Settings::IsFsr4(Gow3Settings::Get().upscaler) ||
             Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa ||
+            Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaau ||
             Gow3Settings::Get().upscaler == Gow3Settings::UpscalerDlss ||
-            Gow3Settings::Get().upscaler == Gow3Settings::UpscalerXess) &&
+            Gow3Settings::Get().upscaler == Gow3Settings::UpscalerXess ||
+            Gow3Settings::Get().upscaler == Gow3Settings::UpscalerDitto) &&
            !Gow3Toggle::Disabled(1u << 24);
 }
 
@@ -446,7 +463,8 @@ bool TemporalUpscaler::ReactiveOn() const {
     // FSR 4 takes no reactive mask: the opaque snapshot and the mask pass would be wasted.
     return Gow3Settings::Get().reactive && !Gow3Toggle::Disabled(1u << 27) && !UseFsr4() &&
            !UseDlss() && !UseXess() &&
-           Gow3Settings::Get().upscaler != Gow3Settings::UpscalerTaa;
+           Gow3Settings::Get().upscaler != Gow3Settings::UpscalerTaa &&
+           Gow3Settings::Get().upscaler != Gow3Settings::UpscalerTaau;
 }
 
 void TemporalUpscaler::OnSceneColor(VideoCore::ImageId color) {
@@ -568,9 +586,21 @@ bool TemporalUpscaler::OnFrameStart() {
     // velocity frames stay Native AA as in the reference port. Without GOW3_RENDER_RES the
     // scene proxies follow the live RenderPreset() at frame boundaries for every game.
     const float scale = float(target_height) / float(std::max(1u, render_height));
-    const int live_preset = settings.upscaler.load() == Gow3Settings::UpscalerTaa
-                                ? Gow3Settings::NativeAA
-                                : settings.preset.load();
+    if (settings.upscaler.load() == Gow3Settings::UpscalerTaa &&
+        settings.render_percent.load() < 100) {
+        // Plain TAA resolves at the render size; stretching that result is not an upscaler.
+        // Keep native-resolution history/output for reduced render scales via TAAU instead.
+        settings.upscaler = Gow3Settings::UpscalerTaau;
+        std::printf("TAA: reduced render scale uses TAAU temporal reconstruction\n");
+        std::fflush(stdout);
+    }
+    const int upscaler = settings.upscaler.load();
+    const bool percent_scale =
+        upscaler == Gow3Settings::UpscalerTaa ||
+        upscaler == Gow3Settings::UpscalerTaau ||
+        (upscaler == Gow3Settings::UpscalerOff && !settings.fsr1.load());
+    const int render_percent = std::clamp(settings.render_percent.load(), 20, 100);
+    const int live_preset = settings.preset.load();
     const int preset =
         composite_frames ? (live_composite
                                 ? live_preset
@@ -581,7 +611,6 @@ bool TemporalUpscaler::OnFrameStart() {
     if (applied_preset != preset || settings.upscaler == Gow3Settings::UpscalerOff) failed = false;
     const bool active = Active();
     const bool jitter_on = active && settings.jitter && !Gow3Toggle::Disabled(1u << 25);
-    const int upscaler = settings.upscaler.load();
     // Velocity mode keeps the native guest/display targets; the game's patched resolution
     // (1080p, 1440p, 16:10, ultrawide) reaches the live scene-proxy path through the images'
     // own sizes.
@@ -600,7 +629,8 @@ bool TemporalUpscaler::OnFrameStart() {
         fsr4_failed = false;
     }
     const bool changed = output_changed || applied_preset != preset || active != last_active ||
-                         jitter_on != last_jitter || applied_upscaler != upscaler;
+                         jitter_on != last_jitter || applied_upscaler != upscaler ||
+                         (percent_scale && applied_render_percent != render_percent);
     // The presented frame's FG inputs were captured before this frame boundary. A preset or
     // provider change below may resize/rebuild the scene proxies and upscale targets that the
     // snapshot's depth/motion views belong to, so retire it before anything is destroyed.
@@ -633,9 +663,11 @@ bool TemporalUpscaler::OnFrameStart() {
     if (!scaled_session || live_composite) {
         base_width = target_width;
         base_height = target_height;
+        const auto target_size = percent_scale
+            ? SceneResolution::ForPercent(render_percent, {base_width, base_height})
+            : SceneResolution::ForPreset(preset, {base_width, base_height});
         const bool size_changed =
-            scene_targets.SetSize(SceneResolution::ForPreset(active ? preset : 0,
-                                                             {base_width, base_height}),
+            scene_targets.SetSize(target_size,
                                   {base_width, base_height});
         if (size_changed) {
             InvalidateFrameGenInputs();
@@ -648,6 +680,7 @@ bool TemporalUpscaler::OnFrameStart() {
     if (changed || !dispatched_last_frame) reset = true;
     if (changed) jitter_index = 0;
     applied_preset = preset;
+    applied_render_percent = render_percent;
     applied_output = output;
     applied_upscaler = upscaler;
     last_active = active;
@@ -762,15 +795,19 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
     // DLSS, like FSR 4, has its own context: no portable FSR 3 context is made.
     const int selected_upscaler = Gow3Settings::Get().upscaler.load();
     const bool use_fsr4 = UseFsr4() || UseDlss() || UseXess();
-    const bool use_taa = Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa;
+    const bool use_taau = selected_upscaler == Gow3Settings::UpscalerTaau;
+    const bool use_taa =
+        selected_upscaler == Gow3Settings::UpscalerTaa || use_taau;
     const bool use_official_fsr4 =
         (selected_upscaler == Gow3Settings::UpscalerFsr4 && Gow3Settings::Get().fsr4_supported) ||
         (selected_upscaler == Gow3Settings::UpscalerFsr4Lite &&
          Gow3Settings::Get().fsr4lite_supported);
     const bool use_official_fsr3 =
         selected_upscaler == Gow3Settings::UpscalerFsr3 && fsr3_official;
-    const bool use_official = use_official_fsr3 || use_official_fsr4;
-    if (use_taa && (w != ow || h != oh)) {
+    const bool use_ditto =
+        selected_upscaler == Gow3Settings::UpscalerDitto && Gow3Settings::Get().ditto_supported;
+    const bool use_official = use_official_fsr3 || use_official_fsr4 || use_ditto;
+    if (use_taa && !use_taau && (w != ow || h != oh)) {
         std::printf("TAA: remove GOW3_RENDER_RES to use native-resolution TAA\n");
         return false;
     }
@@ -832,9 +869,11 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
         const FfxOfficial::Upscaler::Role role =
             selected_upscaler == Gow3Settings::UpscalerFsr3
                 ? FfxOfficial::Upscaler::Role::Fsr3
-                : selected_upscaler == Gow3Settings::UpscalerFsr4
-                      ? FfxOfficial::Upscaler::Role::Fsr4
-                      : FfxOfficial::Upscaler::Role::Fsr4Lite;
+                : selected_upscaler == Gow3Settings::UpscalerDitto
+                      ? FfxOfficial::Upscaler::Role::Ditto
+                      : selected_upscaler == Gow3Settings::UpscalerFsr4
+                            ? FfxOfficial::Upscaler::Role::Fsr4
+                            : FfxOfficial::Upscaler::Role::Fsr4Lite;
         official_upscaler =
             std::make_unique<FfxOfficial::Upscaler>(instance, scheduler, role);
     }
@@ -922,6 +961,7 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
     }
     taa_next = 0;
     taa_history_ready = false;
+    diagnostic_image_general = false;
     CreatePipelines();
     opaque_valid = false;
     reset = true;
@@ -930,7 +970,8 @@ bool TemporalUpscaler::EnsureResources(u32 w, u32 h, u32 ow, u32 oh, bool hdr) {
     resources_taa = use_taa;
     resources_upscaler = selected_upscaler;
     if (use_taa) {
-        std::printf("TAA: context %ux%u -> %ux%u, no FSR model\n", w, h, ow, oh);
+        std::printf("%s: context %ux%u -> %ux%u, no FSR model\n", use_taau ? "TAAU" : "TAA",
+                    w, h, ow, oh);
         return true;
     }
     if (use_fsr4) {
@@ -1061,8 +1102,8 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
     // old layout instead of Undefined.
     const vk::ImageLayout history_old_layout =
         taa_history_ready ? vk::ImageLayout::eGeneral : vk::ImageLayout::eUndefined;
-    std::array<vk::ImageMemoryBarrier2, 2> barriers{};
-    for (u32 i = 0; i < barriers.size(); ++i) {
+    std::array<vk::ImageMemoryBarrier2, 3> barriers{};
+    for (u32 i = 0; i < 2; ++i) {
         barriers[i] = {.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
             .srcAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite |
                              vk::AccessFlagBits2::eShaderStorageWrite,
@@ -1074,6 +1115,19 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
             .image = vk::Image(taa_history[i]),
             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
     }
+    // Diagnostic storage output is written only with GOW3_TAA_DIAGNOSTICS, but it is bound
+    // every dispatch: transition it from Undefined once so following diagnostics are valid.
+    barriers[2] = {.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+        .srcAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite |
+                         vk::AccessFlagBits2::eShaderStorageWrite,
+        .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderStorageWrite,
+        .oldLayout = diagnostic_image_general ? vk::ImageLayout::eGeneral
+                                              : vk::ImageLayout::eUndefined,
+        .newLayout = vk::ImageLayout::eGeneral,
+        .image = vk::Image(opaque_image),
+        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+    diagnostic_image_general = true;
     cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = u32(barriers.size()),
                              .pImageMemoryBarriers = barriers.data()});
     const std::array<vk::ImageView, 7> views{
@@ -1100,11 +1154,13 @@ void TemporalUpscaler::RecordTaa(vk::CommandBuffer cmdbuf, vk::ImageView color,
     // YCoCg clipping, variance clipping, 3x3 reconstruction. Measured in game on 2026-10-02
     // (static and panning camera, interleaved captures): none improved stability beyond run
     // noise; YCoCg clipping and the reconstruction made it worse. Default: all off.
+    // Kept off by default: in-game A/B tests found the reconstruction/YCoCg variants worsened
+    // stability; they remain available through GOW3_TOGGLE_FILE for diagnostics.
     params.pad |= (Gow3Toggle::Disabled(Gow3Toggle::TaaTonemapBlend) ? 1u << 8 : 0u) |
-                  (Gow3Toggle::Disabled(Gow3Toggle::TaaClip) ? 2u << 8 : 0u) |
-                  (Gow3Toggle::Disabled(Gow3Toggle::TaaVariance) ? 4u << 8 : 0u) |
-                  (Gow3Toggle::Disabled(Gow3Toggle::TaaFilter) ? 8u << 8 : 0u) |
-                  (Gow3Toggle::Disabled(Gow3Toggle::TaaKeepNearerHistory) ? 16u << 8 : 0u);
+                 (Gow3Toggle::Disabled(Gow3Toggle::TaaClip) ? 2u << 8 : 0u) |
+                 (Gow3Toggle::Disabled(Gow3Toggle::TaaVariance) ? 4u << 8 : 0u) |
+                 (Gow3Toggle::Disabled(Gow3Toggle::TaaFilter) ? 8u << 8 : 0u) |
+                 (Gow3Toggle::Disabled(Gow3Toggle::TaaKeepNearerHistory) ? 16u << 8 : 0u);
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *taa_pipeline);
     if (params.pad & 0xffu) {
         static u32 diagnostic_frames = 0;
@@ -1412,8 +1468,11 @@ bool TemporalUpscaler::RecordReactive(vk::ImageView color_view) {
 
 void TemporalUpscaler::Run() {
     if (auto* profiler = GpuProfiler::Get()) {
-        const char* label = Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa
-            ? "upscaler Run (TAA)" : "upscaler Run (FSR)";
+        const int selected = Gow3Settings::Get().upscaler.load();
+        const char* label = selected == Gow3Settings::UpscalerTaa
+            ? "upscaler Run (TAA)"
+            : selected == Gow3Settings::UpscalerTaau ? "upscaler Run (TAAU)"
+                                                     : "upscaler Run (FSR)";
         profiler->Mark(0xF5A0'0000ull ^ std::hash<std::string_view>{}(label),
                        [label] { return std::string{label}; });
     }
@@ -1428,7 +1487,16 @@ void TemporalUpscaler::Run() {
         !(color.usage_flags & vk::ImageUsageFlagBits::eStorage)) {
         return;
     }
-    if (!EnsureResources(w, h, ow, oh, true)) {
+    // TAA resolves at render size; the merge pass below bilinearly expands it to the native
+    // scene colour while preserving that image's alpha (post-processing reads it). TAAU keeps
+    // native-resolution history/output and temporally reconstructs the missing detail there.
+    const int selected = Gow3Settings::Get().upscaler.load();
+    const bool taa = selected == Gow3Settings::UpscalerTaa;
+    const bool taau = selected == Gow3Settings::UpscalerTaau;
+    const bool taa_resources = taa || taau;
+    const u32 result_w = taa ? w : ow;
+    const u32 result_h = taa ? h : oh;
+    if (!EnsureResources(w, h, result_w, result_h, true)) {
         failed = true;
         return;
     }
@@ -1626,7 +1694,9 @@ void TemporalUpscaler::Run() {
             DumpImages(instance, scheduler, cmdbuf, dump,
                        {{input_color, w, h, 8, "input", "rgba16f"},
                         {vk::Image(motion_image), w, h, 4, "motion", "rg16f"},
-                        {vk::Image(output_image), ow, oh, 8, "output", "rgba16f"}});
+                        {vk::Image(output_image), resources_taa ? out_width : ow,
+                         resources_taa ? out_height : oh,
+                         8, "output", "rgba16f"}});
             if (depth_format == vk::Format::eD32SfloatS8Uint ||
                 depth_format == vk::Format::eD32Sfloat) {
                 DumpImages(instance, scheduler, cmdbuf, dump,
@@ -1742,10 +1812,21 @@ std::array<u32, 2> TemporalUpscaler::SceneSize(u32 w, u32 h) const {
 }
 
 float TemporalUpscaler::SceneMipBias() const {
-    if (!Active() || Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa) return 0.0f;
-    const float render = float(Gow3Settings::Get().active_render_width.load());
+    const auto& s = Gow3Settings::Get();
+    // Render-resolution compensation on material textures is required for every reduced
+    // path, not only temporal upscalers: screen-space derivatives at a lower render size pick
+    // mip levels for the render grid, making textures visibly lose display-resolution detail
+    // with Off, plain TAA or FSR 1 too. The base bias is log2(render / output).
+    //
+    // Temporal upscalers additionally use the AMD FSR / NVIDIA DLSS guide's -1.0 bias
+    // offset because their temporal history reconstructs the extra material detail. Off,
+    // plain TAA, FSR 1 and the native (render == output) bias-less cases use only the base.
+    // Callers restrict this to draws that actually sample material textures.
+    const float render = float(s.active_render_width.load());
     const float output = float(target_width);
-    return render > 0.0f && render < output ? std::log2(render / output) : 0.0f;
+    if (!(render > 0.0f && output > 0.0f)) return 0.0f;
+    const float base = render < output ? std::log2(render / output) : 0.0f;
+    return Gow3Settings::IsTemporalUpscaler(s.upscaler.load()) ? base - 1.0f : base;
 }
 
 bool TemporalUpscaler::Scaled() const {
@@ -2048,8 +2129,11 @@ void TemporalUpscaler::RunUiOnly(VideoCore::ImageId color_id, VideoCore::ImageId
 
 void TemporalUpscaler::RunScaled() {
     if (auto* profiler = GpuProfiler::Get()) {
-        const char* label = Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa
-            ? "upscaler RunScaled (TAA)" : "upscaler RunScaled (FSR)";
+        const int selected = Gow3Settings::Get().upscaler.load();
+        const char* label = selected == Gow3Settings::UpscalerTaa
+            ? "upscaler RunScaled (TAA)"
+            : selected == Gow3Settings::UpscalerTaau ? "upscaler RunScaled (TAAU)"
+                                                     : "upscaler RunScaled (FSR)";
         profiler->Mark(0xF5A0'0000ull ^ std::hash<std::string_view>{}(label),
                        [label] { return std::string{label}; });
     }
@@ -2075,9 +2159,12 @@ void TemporalUpscaler::RunScaled() {
         return;
     }
     // TAA resolves at the render size (tw x th); FSR 1 (or a bilinear stretch) brings it to the
-    // output size after. The others upscale themselves.
-    const bool taa = Gow3Settings::Get().upscaler == Gow3Settings::UpscalerTaa;
-    const u32 tw = taa ? w : ow, th = taa ? h : oh;
+    // output size after. TAAU temporally reconstructs directly to native output history. The
+    // others upscale themselves.
+    const int selected_upscaler = Gow3Settings::Get().upscaler.load();
+    const bool taau = selected_upscaler == Gow3Settings::UpscalerTaau;
+    const bool taa = selected_upscaler == Gow3Settings::UpscalerTaa || taau;
+    const u32 tw = (taa && !taau) ? w : ow, th = (taa && !taau) ? h : oh;
     // gow3: HDR10 chain: each upscaler reads the Scene shadow (linear HDR, the game's own frame
     // with RenoDX highlights) drawn this frame by the pass the port upscales, and writes the
     // HDR scene to output_image, which DecodeToHdrUi then stretches to the output size. The
@@ -2325,8 +2412,14 @@ void TemporalUpscaler::RunScaled() {
             reset = false;
             dispatched_last_frame = true;
             if (const int dump = DumpFrame(); dump >= 0) {
+                // TAA with the HDR10 chain reads the scene shadow (linear HDR), not the
+                // tonemapped colour target; dump the image the upscaler actually consumed.
+                const bool dump_hdr = hdr_input && scene_shadow.image;
+                const vk::Image dump_input =
+                    dump_hdr ? vk::Image(scene_shadow.image) : color_image;
                 DumpImages(instance, scheduler, cmdbuf, dump,
-                           {{color_image, source_width, source_height, 4, "input", "rgba"},
+                           {{dump_input, source_width, source_height, dump_hdr ? 8u : 4u,
+                             "input", dump_hdr ? "rgba16f" : "rgba"},
                             {vk::Image(motion_image), w, h, 4, "motion", "rg16f"},
                             {xess_ldr ? vk::Image(ui_image) : vk::Image(output_image), tw, th,
                              xess_ldr ? 4u : 8u, "output", xess_ldr ? "rgba" : "rgba16f"}});
@@ -3133,11 +3226,11 @@ void TemporalUpscaler::UpscaleToUi(VideoCore::ImageId source) {
         EnsureUiResources(target_width, target_height, LdrFormat(ldr.info.pixel_format),
                           vk::Format::eD32SfloatS8Uint);
         const auto [w, h] = SceneSize(ldr.info.size.width, ldr.info.size.height);
-        const bool proxy = live_composite && camera_motion.Depth() && scene_targets.Reduced() &&
-                           scene_targets.EligibleScene(ldr) &&
+        const bool proxy = (!scaled_session || live_composite) && camera_motion.Depth() &&
+                           scene_targets.Reduced() && scene_targets.EligibleScene(ldr) &&
                            scene_targets.ProxyCurrent(ldr, 0, 1);
-        const u32 source_w = live_composite && !proxy ? ldr.info.size.width : w;
-        const u32 source_h = live_composite && !proxy ? ldr.info.size.height : h;
+        const u32 source_w = proxy ? w : ldr.info.size.width;
+        const u32 source_h = proxy ? h : ldr.info.size.height;
         // An sRGB source (the tonemapped frame) would be decoded by a blit into the UNORM
         // ui_image: FSR 1 reads it through a UNORM view instead.
         const bool srgb = LdrFormat(ldr.info.pixel_format) != ldr.info.pixel_format;
@@ -3235,8 +3328,8 @@ void TemporalUpscaler::UpscaleToUi(VideoCore::ImageId source) {
         ui_color = ldr_target;
         ui_depth = {};
         // HDR10 chain: the Scene shadow of this frame, stretched (bilinear) like the 8-bit one.
-        const u32 hdr_w = live_composite ? source_w : ldr.info.size.width;
-        const u32 hdr_h = live_composite ? source_h : ldr.info.size.height;
+        const u32 hdr_w = source_w;
+        const u32 hdr_h = source_h;
         if (HdrSceneInput(hdr_w, hdr_h)) {
             LogHdrUpscale(true, "the stretch");
             DecodeToHdrUi(cmd, *scene_shadow.view, hdr_w, hdr_h);

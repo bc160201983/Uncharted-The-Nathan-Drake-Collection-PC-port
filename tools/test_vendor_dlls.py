@@ -274,6 +274,30 @@ class StatusAndWarningTests(unittest.TestCase):
             results = self.manager.local_results()
         self.assertEqual(self.manager.warnings(results, "xess", False), [])
 
+    def test_xess_release_version_tolerates_lagging_dll_file_version(self):
+        data = b"MZ" + b"x" * 64
+        self.write("libxess.dll", data)
+        self.manager._save_state({"schema": 1, "components": {"intel_xess": {
+            "version": "3.0.2",
+            "files": {"libxess.dll": {"version": "2.0.2.68",
+                                      "sha256": sha256(data), "size": len(data)}}}}})
+        with mock.patch.object(dlls, "read_file_version", return_value=(2, 0, 2, 68)):
+            results = self.manager.local_results()
+        status = results["intel_xess"]["status"]
+        self.assertEqual(status["version_text"], "3.0.2")
+        self.assertFalse(status["needs_update"])
+        self.assertEqual(self.manager.warnings(results, "xess", False), [])
+        self.assertEqual(self.manager.installed_release_version("intel_xess", "libxess.dll"),
+                         (3, 0, 2))
+        # A manually replaced DLL no longer matches the recorded checksum, so its real file
+        # version is compared instead of trusting the stale release record.
+        self.write("libxess.dll", data + b"manually replaced")
+        with mock.patch.object(dlls, "read_file_version", return_value=(2, 0, 2, 68)):
+            results = self.manager.local_results()
+        warning = self.manager.warnings(results, "xess", False)[0]
+        self.assertEqual(warning["outdated"], ["libxess.dll"])
+        self.assertEqual(warning["button_text"], "UPDATE")
+
     def test_roles_and_component_selection(self):
         self.assertEqual(dlls.roles_for_selection("dlss", False), {"dlss"})
         self.assertEqual(dlls.roles_for_selection("dlss", True), {"dlss", "frame_gen"})

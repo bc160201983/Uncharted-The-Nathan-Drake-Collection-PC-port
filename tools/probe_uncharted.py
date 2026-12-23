@@ -461,6 +461,87 @@ def u3_light_ortho_guard_patch():
     ])
 
 
+U1_SHADOW_ORTHO_BASE = 0x5a7937
+U1_SHADOW_ORTHO_CAVE = 0x911600
+U1_SHADOW_ORTHO_STUB_SIZE = 0x100
+
+
+def u1_shadow_ortho_guard_patch():
+    """GitHub #456 (Drake's Fortune 1.02, port 0.9.2, RTX 3080): "zscale*n+zoffset" assertion in
+    CreateOrthographicProjection (rendercamera.h:601, int 0x41 at image 0x609c7c), called from
+    0x5a7943 in the per-frame sun-shadow cascade setup. Each active cascade supplies a near/far
+    pair (xmm0/xmm1), renders the eight corners of its camera slice through 0x4d59b0, then fits
+    an orthographic projection around the corners transformed by a 4x4 matrix. 0x6094a0 pads
+    the light-space minimum z by 30 m, so for finite data its half-depth (xmm11) is at least
+    15 m and the near/far depth checks cannot fail. A non-finite camera slice, matrix or bound
+    makes that half-depth inf/NaN, which is the observed assertion and fatal int 0x41.
+
+    The call at 0x5a793e now calls a stub that checks the two 4x4 matrices (the copies at
+    rbp-0x400 and rbp-0x3c0) and the camera projection fields that 0x4d59b0 reads. (0x4d59b0
+    already replaces a non-finite near/far with the camera's own fields, so those arguments are
+    left alone.) A non-finite matrix pair is replaced with identity matrices in the caller's
+    scratch copies and the builder still runs, so this cascade's camera is initialized even on
+    its first frame; merely skipping the call leaves it at zero and the shadow pass asserts
+    zoom > 0. If the camera's own projection is non-finite the call is skipped, keeping that
+    cascade's last good state for the frame. The stub lives in unused zero padding at the end
+    of the executable segment. UNCHARTED_U1_SHADOW_ORTHO_GUARD=0: off."""
+    # First 5 bytes are call 0x4d59b0; the call at +7 (0x5a793e) is replaced by call our stub.
+    pattern = "488bb5a8fbffff e85d1b0600 488d3d76ec8c00"
+    stub = bytes.fromhex(
+        "4c8d9500fcffff41bb20000000418b02"          # r10=rbp-0x400, 32 dwords
+        "250000807f3d0000807f740b4983c204"          # mask/cmp; next dword
+        "41ffcb75e8eb494c8d9500fcffff4c8d"          # loop; all finite -> camera check
+        "1d8b000000b802000000c4c1781023c4"          # bad: r10=rbp-0x400, identity ptr, 2
+        "c1781122c4c178106b10c4c178116a10"          # identity rows 0,1
+        "c4c178107320c4c178117220c4c17810"          # identity rows 2,3
+        "7b30c4c178117a304983c240ffc875ca"          # next matrix
+        "8b86b8000000250000807f3d0000807f"          # camera +0xb8 finite?
+        "743c8b86c8000000250000807f3d0000"          # camera +0xc8 finite?
+        "807f742a4c8d96d000000041bb100000"          # r10=camera+0xd0, 16 dwords
+        "00418b02250000807f3d0000807f740e"          # projection dword finite?
+        "4983c20441ffcb75e8e9e27dcfffc390"          # next dword; good jmp 0x6094a0; skip ret
+        "0000803f000000000000000000000000"          # identity rows
+        "000000000000803f0000000000000000"
+        "00000000000000000000803f00000000"
+        "0000000000000000000000000000803f")
+    assert len(stub) == U1_SHADOW_ORTHO_STUB_SIZE
+    assert struct.unpack_from("<i", stub, 0xba)[0] == 0x6094a0 - (U1_SHADOW_ORTHO_CAVE + 0xbe)
+    call = b"\xe8" + struct.pack("<i", U1_SHADOW_ORTHO_CAVE - (0x5a793e + 5))
+    return ("Uncharted 1 shadow cascades: skip a non-finite ortho camera update instead of asserting (#456)", [
+        (pattern, [(7, bytes.fromhex("e85d1b0600"), call),
+                   (U1_SHADOW_ORTHO_CAVE - U1_SHADOW_ORTHO_BASE, bytes(U1_SHADOW_ORTHO_STUB_SIZE), stub)]),
+    ])
+
+
+def u1_shadow_ortho_test_patch(guarded=True):
+    """Test knob for the #456 guard (UNCHARTED_TEST_U1_SHADOW_ORTHO_NAN=1, never in the launcher):
+    point the 0x5a793e call at a stub that fills the caller's whole 4x4 matrix copy at
+    rbp-0x400 with quiet NaNs, then continues to the guard (or, with the guard disabled,
+    straight to the original 0x6094a0). The unguarded code transforms the cascade corners to
+    NaN and hits the CreateOrthographicProjection assertion; the guarded code substitutes
+    identity matrices and still builds a finite projection."""
+    original_call = bytes.fromhex("e85d1b0600")
+    if guarded:
+        call_to_guard = b"\xe8" + struct.pack("<i", U1_SHADOW_ORTHO_CAVE - (0x5a793e + 5))
+        pattern = "488bb5a8fbffff " + call_to_guard.hex() + " 488d3d76ec8c00"
+        current_call = call_to_guard
+        target = U1_SHADOW_ORTHO_CAVE
+    else:
+        pattern = "488bb5a8fbffff e85d1b0600 488d3d76ec8c00"
+        current_call = original_call
+        target = 0x6094a0
+    injector = 0x911800
+    stub = bytes.fromhex("4c8d9500fcffff b80000c07f 41bb10000000"
+                         "418902 4983c204 41ffcb 75f4"
+                         "e9") + struct.pack("<i", target - (injector + 35))
+    assert len(stub) == 35 and len(current_call) == 5
+    new_call = b"\xe8" + struct.pack("<i", injector - (0x5a793e + 5))
+    return ("Uncharted 1 TEST: NaN shadow-camera matrix (UNCHARTED_TEST_U1_SHADOW_ORTHO_NAN)", [
+        (pattern, [(7, current_call, new_call),
+                   (injector - U1_SHADOW_ORTHO_BASE, bytes(len(stub)), stub)]),
+    ])
+
+
 # Test knob for the #284 guard (UNCHARTED_TEST_LIGHT_ORTHO_NAN=1, never in the launcher): the light
 # direction's normalisation (0xf3c964 vmulps xmm0, xmm0, xmm1) becomes vxorps xmm0, xmm0, xmm0, so
 # every active light camera gets a zero direction -> NaN light matrices -> the #284 assert. The
@@ -1991,6 +2072,11 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
             patches.append(u3_light_ortho_guard_patch())
         if os.environ.get("UNCHARTED_TEST_LIGHT_ORTHO_NAN") == "1":
             patches.extend([U3_TEST_LIGHT_ORTHO_NAN, U3_TEST_LIGHT_ORTHO_GATE])
+    if executable == "eboot.bin" and os.environ.get("UNCHARTED_U1_SHADOW_ORTHO_GUARD", "1") != "0":
+        patches.append(u1_shadow_ortho_guard_patch())
+    if executable == "eboot.bin" and os.environ.get("UNCHARTED_TEST_U1_SHADOW_ORTHO_NAN") == "1":
+        patches.append(u1_shadow_ortho_test_patch(
+            guarded=os.environ.get("UNCHARTED_U1_SHADOW_ORTHO_GUARD", "1") != "0"))
     if os.environ.get("UNCHARTED_CUE_PRETOUCH", "1") != "0":
         patches.extend(CUE_PRETOUCH_PATCHES.get(executable, []))
     if os.environ.get("UNCHARTED_RUN_GROUP_FIX", "1") != "0":

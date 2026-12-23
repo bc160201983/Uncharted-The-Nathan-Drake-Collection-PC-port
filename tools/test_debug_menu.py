@@ -40,7 +40,7 @@ class DebugMenuTests(unittest.TestCase):
         launcher = (ROOT / "launcher" / "uncharted_launcher.pyw").read_text(encoding="utf-8")
         self.assertIn('"debug_menu": False', launcher)
         self.assertIn('env["UNCHARTED_DEBUG_MENU"] = "1" if self.config.get("debug_menu", False) else "0"', launcher)
-        self.assertIn("Naughty Dog debug menu (experimental)", launcher)
+        self.assertIn("Naughty Dog debug menu", launcher)
         self.assertIn("L3 + Touchpad Left", launcher)
         self.assertIn("L3 + Touchpad Right", launcher)
 

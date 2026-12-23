@@ -305,6 +305,10 @@ struct UpscaleModule {
 };
 
 UpscaleModule g_upscaler;
+// DittoSR (MIT, https://github.com/Vancete/DittoSR) ships as a separate lightweight FFX
+// provider DLL. It has its own module state so the official AMD and DittoSR providers can
+// both be loaded and switched live without disturbing each other's contexts.
+UpscaleModule g_ditto;
 
 void ResetUpscaleModuleAfterUnload() {
     g_upscaler = UpscaleModule{};
@@ -416,9 +420,60 @@ bool EnsureUpscaleModule(bool force_lite, std::string* problem) {
 #endif
 }
 
+bool EnsureDittoModule(std::string* problem) {
+#ifdef _WIN32
+    if (g_ditto.module) {
+        return true;
+    }
+    const std::wstring path = DllPathW(L"dittosr_vk.dll", "GOW3_DITTOSR_VK");
+    if (!ExistsW(path)) {
+        if (problem) {
+            *problem = "dittosr_vk.dll is not installed";
+        }
+        return false;
+    }
+    HMODULE module = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!module) {
+        if (problem) {
+            *problem = "dittosr_vk.dll could not be loaded (error " +
+                       std::to_string(GetLastError()) + ")";
+        }
+        return false;
+    }
+    auto query = reinterpret_cast<PfnFfxQuery>(GetProcAddress(module, "ffxQuery"));
+    auto create = reinterpret_cast<PfnFfxCreateContext>(GetProcAddress(module, "ffxCreateContext"));
+    auto destroy = reinterpret_cast<PfnFfxDestroyContext>(GetProcAddress(module, "ffxDestroyContext"));
+    auto configure = reinterpret_cast<PfnFfxConfigure>(GetProcAddress(module, "ffxConfigure"));
+    auto dispatch = reinterpret_cast<PfnFfxDispatch>(GetProcAddress(module, "ffxDispatch"));
+    if (!query || !create || !destroy || !configure || !dispatch) {
+        FreeLibrary(module);
+        if (problem) {
+            *problem = "dittosr_vk.dll does not export the FFX API";
+        }
+        return false;
+    }
+    g_ditto.module = module;
+    g_ditto.query = query;
+    g_ditto.create = create;
+    g_ditto.destroy = destroy;
+    g_ditto.configure = configure;
+    g_ditto.dispatch = dispatch;
+    g_ditto.versions_queried = false;
+    g_ditto.versions.clear();
+    return true;
+#else
+    (void)problem;
+    return false;
+#endif
+}
+
 std::vector<Version> QueryVersions(UpscaleModule& state, bool force_lite, u64 create_type,
                                    const Instance& instance, std::string* problem) {
-    if (!EnsureUpscaleModule(force_lite, problem)) {
+    if (&state == &g_ditto) {
+        if (!EnsureDittoModule(problem)) {
+            return {};
+        }
+    } else if (!EnsureUpscaleModule(force_lite, problem)) {
         return {};
     }
     if (state.versions_queried) {
@@ -626,6 +681,11 @@ std::vector<Version> QueryUpscaleVersions(const Instance& instance, bool force_l
     return versions;
 }
 
+std::vector<Version> QueryDittoVersions(const Instance& instance, std::string* problem) {
+    return QueryVersions(g_ditto, false, FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, instance,
+                         problem);
+}
+
 bool HasMajor(const std::vector<Version>& versions, int major) {
     return std::any_of(versions.begin(), versions.end(), [major](const Version& version) {
         return ParseVersion(version.name)[0] == major;
@@ -638,6 +698,7 @@ struct Upscaler::Impl {
     const Instance& instance;
     Scheduler& scheduler;
     Role role;
+    UpscaleModule* module = &g_upscaler;
     ffxContext context = nullptr;
     bool fatal = false;
     std::string problem;
@@ -651,12 +712,24 @@ struct Upscaler::Impl {
         Destroy(false);
     }
 
+    UpscaleModule& Module() {
+        return module ? *module : g_upscaler;
+    }
+
     bool ForceLite() const {
         return role == Role::Fsr4Lite;
     }
 
     int WantedMajor() const {
-        return role == Role::Fsr3 ? 3 : 4;
+        return role == Role::Fsr4 || role == Role::Fsr4Lite ? 4 : 3;
+    }
+
+    bool IsDitto() const {
+        return role == Role::Ditto;
+    }
+
+    bool IsFsr3Like() const {
+        return role == Role::Fsr3 || role == Role::Ditto;
     }
 
     void Destroy(bool recording) {
@@ -668,13 +741,14 @@ struct Upscaler::Impl {
         } else {
             scheduler.Finish();
         }
-        if (g_upscaler.module && g_upscaler.destroy) {
+        UpscaleModule& mod = Module();
+        if (mod.module && mod.destroy) {
             g_force_lite = ForceLite();
-            g_upscaler.destroy(&context, nullptr);
+            mod.destroy(&context, nullptr);
         }
         context = nullptr;
-        if (g_upscaler.active_contexts > 0) {
-            --g_upscaler.active_contexts;
+        if (mod.active_contexts > 0) {
+            --mod.active_contexts;
         }
         have_key = false;
     }
@@ -710,17 +784,27 @@ struct Upscaler::Impl {
         if (fatal) {
             return false;
         }
-        if (!EnsureUpscaleModule(ForceLite(), &problem)) {
-            fatal = !Installed(false);
-            return false;
+        if (IsDitto()) {
+            module = &g_ditto;
+            if (!EnsureDittoModule(&problem)) {
+                fatal = false;
+                return false;
+            }
+        } else {
+            module = &g_upscaler;
+            if (!EnsureUpscaleModule(ForceLite(), &problem)) {
+                fatal = !Installed(false);
+                return false;
+            }
         }
         const std::vector<Version> versions = QueryVersions(
-            g_upscaler, ForceLite(), FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, instance,
-            &problem);
+            Module(), ForceLite(), FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, instance, &problem);
         Version selected{};
         if (!SelectVersion(versions, WantedMajor(), &selected)) {
-            Fail(std::string{role == Role::Fsr3 ? "FSR 3.1.6" : "FSR 4.1.2"} +
-                     " is not offered by AMD's official provider for this GPU",
+            Fail(std::string{IsDitto() ? "DittoSR provider" : IsFsr3Like() ? "FSR 3.1.6"
+                                                                           : "FSR 4.1.2"} +
+                     (IsDitto() ? " did not report a compatible FSR 3.1 version"
+                                : " is not offered by AMD's official provider for this GPU"),
                  true);
             return false;
         }
@@ -732,6 +816,18 @@ struct Upscaler::Impl {
         ffxCreateBackendVKDesc backend{};
         backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
         backend.deviceContext = device;
+
+        // DittoSR (an MIT-licensed third-party lightweight FFX upscaler provider) is built
+        // against the older FFX API (SDK 1/2.x): it expects the legacy Vulkan backend descriptor
+        // id 0x3 and flat device fields rather than SDK 2.4's backend sub-id / VkDeviceContext.
+        // Detect it by its provider name and supply that compatible descriptor; AMD's signed
+        // provider keeps using the current SDK 2.4 descriptor above.
+        const bool dittosr_provider = IsDitto() || selected.name.rfind("DittoSR", 0) == 0;
+        ffxCreateBackendVKDesc_DEPRECATED legacy_backend{};
+        legacy_backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED;
+        legacy_backend.vkDevice = device.vkDevice;
+        legacy_backend.vkPhysicalDevice = device.vkPhysicalDevice;
+        legacy_backend.vkDeviceProcAddr = device.vkDeviceProcAddr;
 
         ffxOverrideVersion override_version{};
         override_version.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
@@ -749,7 +845,7 @@ struct Upscaler::Impl {
         if (frame.hdr) {
             desc.flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
         }
-        if (role == Role::Fsr3) {
+        if (IsFsr3Like()) {
             if (frame.hdr) {
                 desc.flags |= FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
             }
@@ -763,21 +859,30 @@ struct Upscaler::Impl {
         }
         desc.header.pNext = &api_version.header;
         api_version.header.pNext = &override_version.header;
-        override_version.header.pNext = &backend.header;
-        backend.header.pNext = nullptr;
+        if (dittosr_provider) {
+            override_version.header.pNext = &legacy_backend.header;
+            legacy_backend.header.pNext = nullptr;
+        } else {
+            override_version.header.pNext = &backend.header;
+            backend.header.pNext = nullptr;
+        }
 
         g_force_lite = ForceLite();
-        const ffxReturnCode_t result = g_upscaler.create(&context, &desc.header, nullptr);
+        const ffxReturnCode_t result = Module().create(&context, &desc.header, nullptr);
         if (result != FFX_API_RETURN_OK || !context) {
             context = nullptr;
             Fail(ErrorCodeText("official upscale context creation", result), true);
             return false;
         }
-        ++g_upscaler.active_contexts;
+        ++Module().active_contexts;
         have_key = true;
         context_key = MakeKey(frame);
-        std::printf("Upscaler: official AMD FidelityFX SDK %s%s\n", selected.name.c_str(),
-                    ForceLite() ? " Lite" : "");
+        if (dittosr_provider) {
+            std::printf("Upscaler: DittoSR provider %s\n", selected.name.c_str());
+        } else {
+            std::printf("Upscaler: official AMD FidelityFX SDK %s%s\n", selected.name.c_str(),
+                        ForceLite() ? " Lite" : "");
+        }
         std::fflush(stdout);
         return true;
     }
@@ -850,12 +955,12 @@ struct Upscaler::Impl {
         dispatch.cameraFovAngleVertical = frame.vertical_fov;
         dispatch.viewSpaceToMetersFactor = 1.0f;
         dispatch.flags = 0;
-        if (role != Role::Fsr3 && !frame.hdr && frame.non_linear_srgb) {
+        if (!IsFsr3Like() && !frame.hdr && frame.non_linear_srgb) {
             dispatch.flags |= FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
         }
 
         g_force_lite = ForceLite();
-        const ffxReturnCode_t result = g_upscaler.dispatch(&context, &dispatch.header);
+        const ffxReturnCode_t result = Module().dispatch(&context, &dispatch.header);
         FromRead(frame.cmdbuf, frame.color.image, vk::ImageAspectFlagBits::eColor);
         FromRead(frame.cmdbuf, frame.depth.image, vk::ImageAspectFlagBits::eDepth);
         FromRead(frame.cmdbuf, frame.motion.image, vk::ImageAspectFlagBits::eColor);

@@ -125,7 +125,10 @@ class LauncherCrashReasonTests(unittest.TestCase):
         self.assertIn("crash-20261221-120000-42.dmp", reason)
         self.assertIn("Fault: read access", reason)
         self.assertIn("host #0 gow3-probe.exe+0x1234", reason)
-        self.assertIn("Please attach the crash report and crash dump", reason)
+        self.assertIn("Create a GitHub crash report to include it, boot.log", reason)
+        self.assertIn("The binary crash dump stays in the local crash folder", reason)
+        self.assertNotIn("Please attach", reason)
+        self.assertNotIn("drag the files", reason.lower())
 
     def test_probe_appended_lines_surface_graphics_failure(self):
         reason = self.reason_for(
@@ -164,7 +167,8 @@ class LauncherCrashReasonTests(unittest.TestCase):
             "  rax=0000000000000001\n"
             "  host #0 gow3-probe.exe+0x100\n")
         self.assertIn("Fault: write access", reason)
-        self.assertIn("Please attach boot.log", reason)
+        self.assertIn("Create a GitHub crash report to include boot.log", reason)
+        self.assertNotIn("Please attach", reason)
         self.assertIsNone(self.reason_for("Nothing to report\n"))
 
 
@@ -180,7 +184,7 @@ class AutomatedCrashReportTests(unittest.TestCase):
             dump_path.write_bytes(b"MDMP")
         return boot, report, dump_path
 
-    def test_build_report_contains_hardware_crash_and_attachment_list(self):
+    def test_build_report_embeds_full_logs_in_collapsible_sections(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             boot, report_path, dump_path = self.make_files(folder)
@@ -203,9 +207,20 @@ class AutomatedCrashReportTests(unittest.TestCase):
             self.assertIn("host #0 gow3-probe.exe+0x1234", report["body"])
             self.assertIn("hdr=0", report["body"])
             self.assertIn(crash_report.ISSUE_TEMPLATE_URL, report["body"])
+            self.assertNotIn("Files to attach", report["body"])
+            self.assertNotIn("Drag these files", report["body"])
+            self.assertIn("<details>", report["body"])
+            self.assertIn(f"<summary>{report_path.name} — full text</summary>", report["body"])
+            self.assertIn("<summary>boot.log — full text</summary>", report["body"])
+            self.assertIn("first line\nFault: read access to 0000000000000020", report["body"])
+            self.assertIn("The binary crash dump", report["body"])
             for name in ("boot.log", report_path.name, dump_path.name):
                 self.assertIn(name, report["body"])
             self.assertEqual(report["files"], [str(boot), str(report_path), str(dump_path)])
+            # These tiny logs fit in GitHub's prefilled-link limit, so the browser form itself
+            # receives the complete collapsible report (not just the clipboard copy).
+            self.assertTrue(report["inline_prefilled"])
+            self.assertEqual(report["url_body"], report["body"])
 
     def test_missing_dump_is_not_listed_as_attached(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -217,6 +232,8 @@ class AutomatedCrashReportTests(unittest.TestCase):
                 version="0.9.0", game="Uncharted 1")
             self.assertEqual(report["files"], [str(boot), str(report_path)])
             self.assertNotIn(dump_path.name, report["body"])
+            self.assertIn("<summary>boot.log — full text</summary>", report["body"])
+            self.assertNotIn("The binary crash dump", report["body"])
 
     def test_issue_url_prefills_title_and_body(self):
         url = crash_report.issue_url("[Crash] Uncharted 1 (port 0.9.0)", "## Hardware\nTest GPU\n")
@@ -262,6 +279,13 @@ class AutomatedCrashReportTests(unittest.TestCase):
             self.assertIn("END-OF-REPORT", report["body"])
             self.assertIn("setting=value", report["body"])
             self.assertIn("````text", report["body"])
+            self.assertIn("oldest line", report["body"])
+            self.assertNotIn("oldest line", body)
+            self.assertFalse(report["inline_prefilled"])
+            self.assertNotEqual(report["url_body"], report["body"])
+            self.assertIn("shortened excerpts", report["url_body"])
+            self.assertIn(f"<summary>crash-1.txt — latest lines</summary>", report["url_body"])
+            self.assertIn("<summary>boot.log — latest lines</summary>", report["url_body"])
 
     def test_issue_url_shortening_closes_an_open_code_fence(self):
         body = "## Crash details\n```text\n" + ("log line\n" * 3000)
@@ -356,8 +380,15 @@ class AutomatedCrashReportTests(unittest.TestCase):
             self.assertIn("boot.log", query["body"][0])
             self.assertIn("Crash report test body", fake.root.clipboard)
             self.assertIn("upscale", fake.root.clipboard)
-            self.assertNotEqual(fake.root.clipboard, query["body"][0])
+            self.assertIn("<details>", fake.root.clipboard)
+            self.assertIn("<summary>boot.log — full text</summary>", fake.root.clipboard)
+            self.assertNotIn("Files to attach", query["body"][0])
+            self.assertNotIn("Drag these files", query["body"][0])
+            self.assertTrue(fake.root.clipboard == query["body"][0])
             self.assertTrue(showinfo.called)
+            self.assertIn("complete report already filled in", showinfo.call_args.args[1])
+            self.assertIn("collapsible Logs sections", showinfo.call_args.args[1])
+            self.assertNotIn("drag", showinfo.call_args.args[1].lower())
             self.assertFalse(fake.opened_logs)
             self.assertTrue(list(folder.glob("crash-report-*.md")))
 
@@ -396,6 +427,77 @@ class AutomatedCrashReportTests(unittest.TestCase):
             self.assertIn("boot.log", text)
             self.assertIn("Crash details", fake.root.clipboard)
 
+    def test_launcher_large_logs_keep_full_report_on_clipboard_for_one_paste(self):
+        class Root:
+            clipboard = ""
+
+            def clipboard_clear(self):
+                self.clipboard = ""
+
+            def clipboard_append(self, text):
+                self.clipboard += text
+
+            def update_idletasks(self):
+                pass
+
+        class Fake:
+            def __init__(self, log):
+                self.root = Root()
+                self.log = log
+                self.shown = None
+
+            def latest_log(self):
+                return self.log
+
+            def current_game(self):
+                return {"name": "Uncharted: Drake's Fortune", "key": "u1"}
+
+            def game_dir(self):
+                return self.log.parent
+
+            def game_settings(self):
+                return {}
+
+            def open_logs(self):
+                pass
+
+            def copy_clipboard(self, text):
+                return launcher.Launcher.copy_clipboard(self, text)
+
+            def show_text_report(self, title, text):
+                self.shown = (title, text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, dump_path = self.make_files(folder, dump=False)
+            boot.write_text("OLDEST-UNIQUE-LINE\n" + "log line\n" * 5000 + "NEWEST-LINE\n",
+                            encoding="utf-8")
+            reason = ("The game crashed. A crash report was saved:\n" + str(report_path) +
+                      "\n\nFault: test")
+            fake = Fake(boot)
+            with mock.patch.object(launcher.messagebox, "showinfo") as showinfo, \
+                    mock.patch.object(launcher.webbrowser, "open", return_value=True) as browser, \
+                    mock.patch.object(launcher.updater, "installed_version", return_value=(0, 9, 2)):
+                launcher.Launcher.report_crash(fake, reason)
+            self.assertTrue(browser.called)
+            url = browser.call_args.args[0]
+            self.assertLessEqual(len(url), crash_report.MAX_URL_LENGTH)
+            prefilled = parse_qs(urlparse(url).query)["body"][0]
+            self.assertIn("shortened excerpts", prefilled)
+            self.assertIn("<summary>boot.log — latest lines</summary>", prefilled)
+            self.assertNotIn("OLDEST-UNIQUE-LINE", prefilled)
+            self.assertNotIn("Files to attach", prefilled)
+            self.assertIn("<summary>boot.log — full text</summary>", fake.root.clipboard)
+            self.assertIn("OLDEST-UNIQUE-LINE", fake.root.clipboard)
+            self.assertIn("NEWEST-LINE", fake.root.clipboard)
+            message = showinfo.call_args.args[1]
+            self.assertIn("shortened report", message)
+            self.assertIn("Ctrl+V", message)
+            self.assertIn("complete report is on your clipboard", message)
+            self.assertNotIn("drag", message.lower())
+            bundle = next(folder.glob("crash-report-*.md"))
+            self.assertIn("OLDEST-UNIQUE-LINE", bundle.read_text(encoding="utf-8"))
+
     def test_fallback_text_has_links_and_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -405,6 +507,13 @@ class AutomatedCrashReportTests(unittest.TestCase):
             for expected in ("Fault: test", crash_report.NEW_ISSUE_URL, crash_report.ISSUE_TEMPLATE_URL,
                              "boot.log", report_path.name, dump_path.name, "helper missing"):
                 self.assertIn(expected, text)
+            self.assertIn("<details>", text)
+            self.assertIn("<summary>boot.log — full text</summary>", text)
+            self.assertIn("<summary>crash-20261222-010000-42.txt — full text</summary>", text)
+            self.assertIn("Crash report test body", text)
+            self.assertIn("The binary crash dump", text)
+            self.assertNotIn("Files to attach", text)
+            self.assertNotIn("drag these", text.lower())
 
     def test_manual_fallback_copies_text_and_gives_links(self):
         class Root:
@@ -435,6 +544,8 @@ class AutomatedCrashReportTests(unittest.TestCase):
             self.assertIn(crash_report.ISSUE_TEMPLATE_URL, message)
             self.assertIn("helper missing", message)
             self.assertIn("Fault: test", fake.root.clipboard)
+            self.assertIn("<summary>boot.log — full text</summary>", fake.root.clipboard)
+            self.assertNotIn("Files to attach", fake.root.clipboard)
             self.assertIn("Fault: test", fake.shown[1])
 
     def test_clipboard_and_bundle_failure_still_shows_report_text(self):

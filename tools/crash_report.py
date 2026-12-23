@@ -6,14 +6,15 @@ matching .dmp into GOW3_CRASH_DIR before the process ends. The file helpers belo
 they find the files a run produced, bound the folder's size and append their paths to the run log
 so the launcher can surface them in its crash message.
 
-For GitHub bug reports, build_report() turns the crash, hardware data and log excerpts into a
-ready-to-paste issue body, and issue_url() builds GitHub's new-issue form link with the title and
-a compact body prefilled. Opening that link sends the prefilled text to GitHub in the URL (and it
-stays in browser history); the player still reviews and submits the issue. GitHub's web form
-cannot attach files from a URL, so the launcher also copies the full text to the clipboard, saves
-a local bundle and asks the player to drag the real boot.log, crash report and optional crash
-dump into the opened issue."""
+For GitHub bug reports, build_report() turns the crash, hardware data and the complete text of
+the crash report and boot.log into a ready-to-paste issue body. Both files are placed in
+collapsible <details> blocks, so the issue stays readable without asking the player to upload
+attachments. issue_url() builds GitHub's new-issue form link: it uses the complete body when the
+encoded URL fits GitHub's length limit, otherwise it uses a compact body with the newest lines
+in the same collapsible sections while the launcher keeps the complete report on the clipboard
+and in a saved local bundle."""
 from pathlib import Path
+import html
 import os
 import platform
 import re
@@ -203,6 +204,21 @@ def _read_excerpt(path, max_chars, max_lines=100):
     return text.rstrip()
 
 
+def _read_full(path):
+    """The complete UTF-8 text of a crash artifact (invalid bytes replaced, newlines normalised)."""
+    try:
+        text = Path(path).read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    return text.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+
+
+def _spoiler(summary, text):
+    """A collapsible GitHub Markdown section; the log stays a literal code block in its body."""
+    return ["<details>", f"<summary>{html.escape(summary, quote=False)}</summary>", ""] + \
+        _code_block(text) + ["", "</details>"]
+
+
 def _short_title(reason, game, version):
     who = (game or "Uncharted").strip()
     ver = f"port {version}" if version else "port version unknown"
@@ -223,7 +239,7 @@ def _code_block(text):
 
 
 def _compose_body(reason, hardware, files, version, game, game_version, region, settings,
-                  report_text, log_text):
+                  report_text, log_text, dump_name="", compact=False, report_name="", log_name=""):
     lines = [
         "## What were you doing when it crashed?",
         "<!-- Please describe what you were doing, and whether it happens every time. -->",
@@ -247,53 +263,75 @@ def _compose_body(reason, hardware, files, version, game, game_version, region, 
         lines.append(f"| {key} | {_table_value(hardware.get(key, 'unknown'))} |")
     if settings:
         lines += ["", "### Settings"] + _code_block(settings.strip())
-    lines += [
-        "",
-        "## Files to attach",
-        "GitHub's web form cannot attach files from a link. Drag these files into this issue "
-        "from the folder the launcher opened:",
-    ]
-    names = [Path(path).name for path in files]
-    if names:
-        lines += [f"- [ ] `{name}`" for name in names]
-    else:
-        lines.append("- [ ] boot.log from the game's log folder")
-        lines.append("- [ ] the crash report and crash dump (if the launcher showed paths for them)")
-    lines += ["", "Crash report template: " + ISSUE_TEMPLATE_URL]
+    lines += ["", "## Logs"]
+    if compact:
+        lines += ["_This link has shortened excerpts because GitHub limits prefilled issue links._",
+                  ""]
     if report_text:
-        lines += ["", "## Crash report excerpt"] + _code_block(report_text)
+        report_label = (report_name or "crash report") + (" — full text" if not compact
+                                                           else " — latest lines")
+        lines += _spoiler(report_label, report_text) + [""]
     if log_text:
-        lines += ["", "## boot.log excerpt (last lines)"] + _code_block(log_text)
+        log_label = (log_name or "boot.log") + (" — full text" if not compact
+                                                else " — latest lines")
+        lines += _spoiler(log_label, log_text) + [""]
+    if not report_text and not log_text:
+        lines += ["No crash report or boot.log text was available."]
+    if dump_name:
+        lines += ["", f"The binary crash dump `{dump_name}` stays in the local crash folder; "
+                      "it is not pasted into the issue."]
+    lines += ["", "Crash report template: " + ISSUE_TEMPLATE_URL]
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _url_fits(title, body, max_length=MAX_URL_LENGTH):
+    # Encoding only makes the body longer, so skip the multi-megabyte log encoding when the raw
+    # lengths already rule out a prefilled link (the usual case for full boot logs).
+    if len(NEW_ISSUE_URL) + len(title) + len(body) + 32 > max_length:
+        return False
+    return len(NEW_ISSUE_URL + "?" + urlencode({"title": title, "body": body})) <= max_length
 
 
 def build_report(reason, *, boot_log=None, report_path=None, dump_path=None, hardware=None,
                  version="", game="", game_version="", region="", settings="", created=None):
     """Build a GitHub-ready crash report.
 
-    Returns {"title", "body", "url_body", "files", "hardware", "created", "bundle_name"}.
-    `body` is the full report for the clipboard/bundle; `url_body` uses shorter excerpts so the
-    prefilled GitHub link keeps hardware, crash details, the attachment list and the newest log
-    lines without hitting URL length limits. `files` lists only files that exist on disk."""
+    Returns {"title", "body", "url_body", "inline_prefilled", "files", "hardware", "created",
+    "bundle_name"}. `body` is the full report for the clipboard/bundle, with the complete text
+    of the crash report and boot.log in collapsible sections. `url_body` is the same body when
+    GitHub's prefilled link can carry it; otherwise it is a compact body with collapsible
+    excerpts, so the link stays usable. `inline_prefilled` says which one was used. `files`
+    lists only files that exist on disk."""
     created = created or time.strftime("%Y-%m-%d %H:%M:%S")
     hardware = dict(hardware or hardware_info())
     files = []
     for path in (boot_log, report_path, dump_path):
         if path and Path(path).is_file():
             files.append(str(Path(path)))
-    report_text = _read_excerpt(report_path, MAX_REPORT_CHARS) if report_path else ""
-    log_text = _read_excerpt(boot_log, MAX_LOG_CHARS) if boot_log else ""
+    report_text = _read_full(report_path) if report_path else ""
+    log_text = _read_full(boot_log) if boot_log else ""
+    title = _short_title(reason, game, version)
+    report_name = Path(report_path).name if report_path else ""
+    log_name = Path(boot_log).name if boot_log else ""
+    dump_name = Path(dump_path).name if dump_path and Path(dump_path).is_file() else ""
     body = _compose_body(reason, hardware, files, version, game, game_version, region, settings,
-                         report_text, log_text)
-    url_report = _read_excerpt(report_path, 1000) if report_path else ""
-    url_log = _read_excerpt(boot_log, 1200, max_lines=30) if boot_log else ""
-    url_body = _compose_body(reason, hardware, files, version, game, game_version, region, "",
-                             url_report, url_log)
+                         report_text, log_text, dump_name=dump_name,
+                         report_name=report_name, log_name=log_name)
+    inline_prefilled = _url_fits(title, body)
+    if inline_prefilled:
+        url_body = body
+    else:
+        url_report = _read_excerpt(report_path, 1000) if report_path else ""
+        url_log = _read_excerpt(boot_log, 1200, max_lines=30) if boot_log else ""
+        url_body = _compose_body(reason, hardware, files, version, game, game_version, region, "",
+                                 url_report, url_log, dump_name=dump_name, compact=True,
+                                 report_name=report_name, log_name=log_name)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     return {
-        "title": _short_title(reason, game, version),
+        "title": title,
         "body": body,
         "url_body": url_body,
+        "inline_prefilled": inline_prefilled,
         "files": files,
         "hardware": hardware,
         "created": created,

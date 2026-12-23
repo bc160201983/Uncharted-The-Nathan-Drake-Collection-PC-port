@@ -23,11 +23,35 @@ labels: ""
 - RAM:
 - Graphics settings (upscaler, frame generation, HDR, frame limit):
 
-## Files to attach
+## Logs
 
-Please drag these files into the issue after it opens (GitHub's web form cannot attach them from a link):
+Please paste the complete text of these files into collapsible sections (click **Preview** to check them); do not attach the text logs as files:
 
-- [ ] `boot.log` from the game's log folder (`analysis\<game>\boot.log`)
-- [ ] the crash report `crash-*.txt` from `analysis\<game>\crashes\`
-- [ ] the crash dump `crash-*.dmp`, when one was written
-- [ ] `launcher-last-run.log` from `analysis\uncharted-user\`, when the launcher started the game
+<details>
+<summary>boot.log</summary>
+
+```text
+paste boot.log from analysis\<game>\boot.log here
+```
+
+</details>
+
+<details>
+<summary>crash report (crash-*.txt)</summary>
+
+```text
+paste the crash report from analysis\<game>\crashes\ here
+```
+
+</details>
+
+<details>
+<summary>launcher-last-run.log, when the launcher started the game</summary>
+
+```text
+paste launcher-last-run.log from analysis\uncharted-user\ here
+```
+
+</details>
+
+The binary crash dump (`crash-*.dmp`, when one was written) cannot be pasted as text; leave it in the crash folder if a maintainer asks for it.

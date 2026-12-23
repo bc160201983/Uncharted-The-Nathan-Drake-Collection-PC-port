@@ -357,6 +357,7 @@ private:
     CameraMotion& camera_motion;
     SceneTargets& scene_targets;
     int applied_preset = -1;
+    int applied_render_percent = 100;
     int applied_upscaler = -1;
     bool dispatched_last_frame = false;
     bool last_active = false, last_jitter = false;
@@ -606,6 +607,7 @@ private:
     std::array<vk::UniqueImageView, 2> taa_history_views;
     u32 taa_next = 0;
     bool taa_history_ready = false; ///< both history images have been transitioned to General
+    bool diagnostic_image_general = false; ///< diagnostic output transitioned from Undefined
     vk::UniqueSampler taa_sampler;
     vk::UniqueDescriptorSetLayout taa_desc_layout;
     vk::UniquePipelineLayout taa_pipeline_layout;

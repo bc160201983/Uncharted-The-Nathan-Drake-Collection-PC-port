@@ -9,6 +9,7 @@ The game is started through tools/probe_uncharted.py (preparation, code patches,
 switches), with the options below passed as environment variables.
 """
 import ctypes
+import html
 import json
 import os
 from pathlib import Path
@@ -82,13 +83,27 @@ def fallback_crash_text(reason, log=None, report_path=None, dump_path=None, erro
     lines = ["## Crash details", "```text", (reason or "The game stopped unexpectedly.").replace("```", "'''").strip(),
              "```", "", "## Hardware and software",
              "Please fill in Windows version, CPU, GPU/driver and RAM (the automatic collector was unavailable).",
-             "", "## Files to attach",
-             "GitHub cannot attach files from a link; drag these files into the issue after opening it:"]
-    files = [path for path in (log, report_path, dump_path) if path and Path(path).is_file()]
-    if files:
-        lines += [f"- [ ] `{Path(path).name}`" for path in files]
-    else:
-        lines += ["- [ ] boot.log from the game's log folder", "- [ ] the crash report and crash dump"]
+             "", "## Logs"]
+    embedded = 0
+    for path, label in ((log, "boot.log"), (report_path, "crash report")):
+        if not path or not Path(path).is_file():
+            continue
+        try:
+            text = Path(path).read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        text = text.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+        fence = "`" * max([3] + [len(match.group()) + 1
+                                  for match in re.finditer(r"`+", text)])
+        lines += ["<details>", f"<summary>{html.escape(Path(path).name, quote=False)} — full text</summary>",
+                  "", fence + "text", text, fence, "", "</details>", ""]
+        embedded += 1
+    if not embedded:
+        lines += ["No log text was available; include the crash report and boot.log from the log folder.",
+                  ""]
+    if dump_path and Path(dump_path).is_file():
+        lines += [f"The binary crash dump `{Path(dump_path).name}` stays in the local crash folder; "
+                  "it is not pasted into the issue.", ""]
     lines += ["", "Open a new GitHub issue: " + NEW_ISSUE_URL,
               "Crash report template: " + CRASH_TEMPLATE_URL]
     if error:
@@ -202,7 +217,8 @@ CREDITS = ("Credits: DLSS, DLAA and DLSS Frame Generation use NVIDIA DLSS techno
            "NVIDIA Corporation. AMD FidelityFX Super Resolution (FSR 1, FSR 3.1.6, FSR 4.1.2, FSR 4.1.2 Lite and FSR Frame Generation 3.1.6 / 4.0.2) "
            "and AMD Anti-Lag by AMD. Intel XeSS Super Resolution uses Intel XeSS technology; Intel, Intel Arc and XeSS are "
            "trademarks of Intel Corporation. Uncharted camera motion for anti-aliasing after SuperMedo's Uncharted port. "
-           "HDR tone mapping uses RenoDX by clshortfuse. Full credits and licenses are in the README and licenses folder.")
+           "DittoSR lightweight upscaling by Vancete (MIT). HDR tone mapping uses RenoDX by clshortfuse. "
+           "Full credits and licenses are in the README and licenses folder.")
 # The author's links in the launcher header: label, address, color, hover color.
 LINKS = (("Patreon", "https://www.patreon.com/c/bilalreloaded", "#f96854", "#ff7f6e"),
          ("YouTube", "https://www.youtube.com/@BilalReloaded/videos", "#d6302a", "#ef4038"),
@@ -338,7 +354,6 @@ FIXED_ON_ENV = {
     "GOW3_NAN_GUARD": "1",
     "GOW3_MOVREL_WINDOW": "1",
     "GOW3_AO_CENTER_TEXEL": "1",
-    "GOW3_JITTER_VIEWPORT_PAD": "1",
     "GOW3_COPY_FAMILY": "1",
     "UNCHARTED_WATER_RIPPLE_DT": "1",
 }
@@ -1068,7 +1083,7 @@ def game_sizes(settings, upscaling):
     heights in steps of 4 (the tile grid)."""
     output = aspect_resolution(settings["resolution"], settings.get("aspect", "16:9"))
     scale = UPSCALE_SCALES.get(settings.get("upscale", "off"))
-    if not scale or not display.upscaling_active(upscaling):
+    if not scale or (not display.upscaling_active(upscaling) and upscaling not in ("off", "taa")):
         return output, None
     width, height = (int(v) for v in output.split("x"))
     render = f"{max(16, round(width / scale / 16) * 16)}x{max(4, round(height / scale / 4) * 4)}"
@@ -1086,7 +1101,8 @@ def game_launch_sizes(settings, upscaling, hdr_on=False):
     chosen output size is passed even without scaling, so a later in-game switch to a temporal
     upscaler has the native base without a restart."""
     output = aspect_resolution(settings["resolution"], settings.get("aspect", "16:9"))
-    if upscaling in TEMPORAL_UPSCALERS:
+    if upscaling in TEMPORAL_UPSCALERS or (
+            upscaling in ("off", "taa") and settings.get("upscale", "off") in UPSCALE_SCALES):
         return output, output
     render, upscaled = game_sizes(settings, upscaling)
     if hdr_on:
@@ -1226,7 +1242,8 @@ def download_component_for_upscaler(choice):
 def upscaler_display_label(choice):
     """User-facing provider label for first-launch prompts and status messages."""
     return {"dlss": "NVIDIA DLSS", "xess": "Intel XeSS", "fsr4": "FSR 4.1.2",
-            "fsr4lite": "FSR 4.1.2 Lite", "fsr3": "FSR 3.1.6"}.get(
+            "fsr4lite": "FSR 4.1.2 Lite", "fsr3": "FSR 3.1.6", "taau": "TAAU",
+            "ditto": "DittoSR"}.get(
                 choice, dict(display.UPSCALING_LABELS).get(choice, choice))
 
 
@@ -1878,7 +1895,7 @@ class Dropdown(tk.Label):
 class UpscalingControl(tk.Frame):
     """Provider picker with a fixed version/preset line underneath.
 
-    The first line is the provider picker (Off, FSR, DLSS, XeSS). The second line keeps a
+    The first line is the provider picker (Off, FSR, DLSS, XeSS, DittoSR). The second line keeps a
     plain version label (DLSS/XeSS) or Download button on the left and a dropdown on the right
     for the FSR version (including FSR 1) or the DLSS preset. Unused slots stay in place and
     are greyed out, and the version slot is empty for FSR/Off."""
@@ -1999,6 +2016,12 @@ class UpscalingControl(tk.Frame):
                 self._set_download_button()
             else:
                 self._set_version_text(version)
+            self._set_secondary([("", "\u2014")], "", False)
+        elif family == "ditto":
+            self._set_version_text(labels.get("ditto", "DittoSR 0.7.1"))
+            self._set_secondary([("", "\u2014")], "", False)
+        elif family == "taau":
+            self._clear_version_slot()
             self._set_secondary([("", "\u2014")], "", False)
         else:
             self._clear_version_slot()
@@ -2400,12 +2423,10 @@ class Launcher:
         settings = self.game_settings()
         # The in-game Quality preset picker writes the runtime `preset`; bring the launcher's
         # picker and config back in sync so both agree on the next launch.
-        choice = display.unified_choice(self.ini)
-        if choice in TEMPORAL_UPSCALERS or choice == "fsr1":
-            upscale = display.upscale_from_preset(self.ini.get("preset", "0"))
-            if upscale and settings.get("upscale") != upscale:
-                settings["upscale"] = upscale
-                write_config(self.config)
+        upscale = display.upscale_from_preset(self.ini.get("preset", "0"))
+        if upscale and settings.get("upscale") != upscale:
+            settings["upscale"] = upscale
+            write_config(self.config)
         self.ini_seen = ini_mtime(self.config["game"])
         if controls_from_ini(self.ini, self.game_settings()):
             write_config(self.config)
@@ -3809,10 +3830,47 @@ class Launcher:
             def cheat(parent, key="cheat_" + name):
                 return Toggle(parent, self.s, self.config.get(key, False), lambda v, k=key: self.change_config(k, v))
             self.row(page, title, hint, cheat)
+
+        tk.Label(page, text="GAME HACKS", font=self.f_small, bg=BG, fg=GOLD, anchor="w").pack(
+            side="top", fill="x", pady=(self.px(10), self.px(4)))
+
+        def unlock(parent):
+            return Toggle(parent, self.s, self.config.get("unlock", False),
+                          lambda v: self.change_config("unlock", v))
+        self.row(page, "Unlock all chapters",
+                 "Every chapter in Chapter Select and the Brutal difficulty from the start, in all three "
+                 "games. Your saves and progress stay as they are. Needs update 1.02.", unlock)
+
+        def unlock_rewards(parent):
+            return Toggle(parent, self.s, self.config.get("unlock_rewards", False),
+                          lambda v: self.change_config("unlock_rewards", v))
+        self.row(page, "Unlock all rewards",
+                 "Every reward in Bonuses (skins, weapons, render modes, art galleries, gameplay tweaks) "
+                 "and every story cutscene, while this is on. Nothing is saved: turned off, the menus show "
+                 "your own progress again. Needs update 1.02.", unlock_rewards)
+
         return page
 
     def page_advanced(self):
         page = self.page()
+
+        def debug_menu(parent):
+            return Toggle(parent, self.s, self.config.get("debug_menu", False),
+                          lambda v: self.change_config("debug_menu", bool(v)))
+        self.row(page, "Naughty Dog debug menu",
+                 "Keeps the shipped debug mode enabled in all three games (needs update 1.02). Access: "
+                 "L3 + Touchpad Left for the Quick Menu, L3 + Touchpad Right for the Dev Menu. Without a "
+                 "touchpad: keyboard F7 = Quick Menu, F8 = Dev Menu (or hold Left Shift with Tab / "
+                 "Backspace); controller: hold L3 and press Back/View/Minus for the Quick Menu, or Start/Menu/Plus "
+                 "for the Dev Menu. Submenus "
+                 "may be incomplete or unstable without devkit debug memory; off by default.", debug_menu)
+
+        def torch_forward(parent):
+            return Toggle(parent, self.s, self.config.get("torch_forward", True),
+                          lambda v: self.change_config("torch_forward", v))
+        self.row(page, "Torch follows Nate (Uncharted 2)",
+                 "The torch lights where Nate points it. Off: as on the PS4, it lights where the camera "
+                 "looks. Needs update 1.02.", torch_forward)
 
         # Save profiles (#66): profile N plays as PS4 user N, with its saves in savedata\N.
         def save_profile(parent):
@@ -3919,32 +3977,6 @@ class Launcher:
                  "The prerecorded cutscenes are 16:9 videos. Off: they keep their shape with black bars on "
                  "ultrawide screens. On: they fill the whole screen, stretched.", movie_stretch)
 
-        def unlock(parent):
-            return Toggle(parent, self.s, self.config.get("unlock", False),
-                          lambda v: self.change_config("unlock", v))
-        self.row(page, "Unlock all chapters",
-                 "Every chapter in Chapter Select and the Brutal difficulty from the start, in all three "
-                 "games. Your saves and progress stay as they are. Needs update 1.02.", unlock)
-
-        def unlock_rewards(parent):
-            return Toggle(parent, self.s, self.config.get("unlock_rewards", False),
-                          lambda v: self.change_config("unlock_rewards", v))
-        self.row(page, "Unlock all rewards",
-                 "Every reward in Bonuses (skins, weapons, render modes, art galleries, gameplay tweaks) "
-                 "and every story cutscene, while this is on. Nothing is saved: turned off, the menus show "
-                 "your own progress again. Needs update 1.02.", unlock_rewards)
-
-        def debug_menu(parent):
-            return Toggle(parent, self.s, self.config.get("debug_menu", False),
-                          lambda v: self.change_config("debug_menu", bool(v)))
-        self.row(page, "Naughty Dog debug menu (experimental)",
-                 "Keeps the shipped debug mode enabled in all three games (needs update 1.02). Access: "
-                 "L3 + Touchpad Left for the Quick Menu, L3 + Touchpad Right for the Dev Menu. Without a "
-                 "touchpad: keyboard F7 = Quick Menu, F8 = Dev Menu (or hold Left Shift with Tab / "
-                 "Backspace); controller: hold L3 and press Back/View/Minus for the Quick Menu, or Start/Menu/Plus "
-                 "for the Dev Menu. Submenus "
-                 "may be incomplete or unstable without devkit debug memory; off by default.", debug_menu)
-
         def diagnostics(parent):
             return Toggle(parent, self.s, self.config.get("diagnostics", True),
                           lambda v: self.change_config("diagnostics", v))
@@ -3963,13 +3995,6 @@ class Launcher:
             "debugger; it can be huge, so it is off by default. Off keeps the text crash report "
             "only. Not live: applies on "
             "the next launch.")
-
-        def torch_forward(parent):
-            return Toggle(parent, self.s, self.config.get("torch_forward", True),
-                          lambda v: self.change_config("torch_forward", v))
-        self.row(page, "Torch follows Nate (Uncharted 2)",
-                 "The torch lights where Nate points it. Off: as on the PS4, it lights where the camera "
-                 "looks. Needs update 1.02.", torch_forward)
 
         def check_updates(parent):
             return Toggle(parent, self.s, self.config.get("check_updates", True),
@@ -4794,13 +4819,9 @@ class Launcher:
         settings = self.game_settings()
         upscaling = upscaling_choice(self.ini)
         self._sync_upscaling_picker(upscaling)
-        active = display.upscaling_active(upscaling)
-        if active:
-            if not self.upscale_row.winfo_manager():
-                self.upscale_row.pack(side="top", fill="x", pady=(0, self.px(10)),
-                                      after=self.widgets["upscaling"].master)
-        elif self.upscale_row.winfo_manager():
-            self.upscale_row.pack_forget()
+        if not self.upscale_row.winfo_manager():
+            self.upscale_row.pack(side="top", fill="x", pady=(0, self.px(10)),
+                                  after=self.widgets["upscaling"].master)
         quality = self.widgets["upscale"]
         presets = [option for option, _ in UPSCALE_PRESETS]
         quality.show(presets)
@@ -5261,8 +5282,9 @@ class Launcher:
         for line in reversed(tail):
             if line.startswith("Hang watchdog:") and " report " in line:
                 return ("The game froze. A report of where it stopped was saved:\n"
-                        + line.split(" report ", 1)[-1] + "\n\nPlease attach it with the log folder's "
-                        "boot.log to a GitHub issue.")
+                        + line.split(" report ", 1)[-1] +
+                        "\n\nCreate a GitHub crash report to include it and boot.log automatically; "
+                        "no files need to be attached.")
         # Crash-time report/minidump (gow3_pc/src/runtime_crash.c): the runtime prints
         # "Crash report: <file>" and "Crash dump: <file>"; tools/probe_uncharted.py appends
         # "Crash reporter: report <file>" / "Crash reporter: dump <file>" after the process ends.
@@ -5297,17 +5319,18 @@ class Launcher:
             if dump:
                 message += "\nCrash dump: " + dump
             message += fault
-            message += ("\n\nPlease attach the crash report" + (" and crash dump" if dump else "") +
-                        " (and boot.log from the log folder, with your graphics card, game version and "
-                        "settings) to a GitHub issue.")
+            message += ("\n\nCreate a GitHub crash report to include it, boot.log and your graphics card, "
+                        "game version and settings automatically; no text files need to be attached"
+                        + (". The binary crash dump stays in the local crash folder." if dump else "."))
             return message
         # A crash (exit code 3): the runtime's fault report names where it happened. Players
         # reported just "error code 3" (GitHub #24, #27); the report is what tells the cause.
         for i, line in enumerate(tail):
             if line.startswith("Fault:"):
                 where = next((l.strip() for l in tail[i + 1:i + 6] if l.lstrip().startswith(("host #0", "#0"))), "")
-                return (line.strip() + (f"\n{where}" if where else "") + "\n\nPlease attach boot.log from the "
-                        "log folder (and your graphics card, game version and settings) to a GitHub issue.")
+                return (line.strip() + (f"\n{where}" if where else "") +
+                        "\n\nCreate a GitHub crash report to include boot.log and your graphics card, game "
+                        "version and settings automatically; no files need to be attached.")
         for i, line in enumerate(tail):
             if line.startswith("STOP:") or "Unreachable code" in line or "Assertion" in line:
                 context = [l for l in tail[max(0, i - 2):i + 1] if l.strip()]
@@ -5422,9 +5445,9 @@ class Launcher:
                         if messagebox.askyesno(
                                 APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\n"
                                 "Create a GitHub crash report now?\n\n"
-                                "Yes opens the GitHub issue form with your hardware data, crash details and log "
-                                "excerpts already filled in. You only need to drag the files into the issue and "
-                                "press Submit.\n\n"
+                                "Yes opens the GitHub issue form with your hardware data, crash details and "
+                                "the full logs inside collapsible sections (very large logs stay on your "
+                                "clipboard for one paste). No files need to be attached.\n\n"
                                 "No lets you open the log folder instead."):
                             self.report_crash(reason)
                         elif messagebox.askyesno(APP_TITLE, "Open the log folder?"):
@@ -5435,9 +5458,9 @@ class Launcher:
                     if messagebox.askyesno(
                             APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\n"
                             "Create a GitHub crash report now?\n\n"
-                            "Yes opens the GitHub issue form with your hardware data, crash details and log "
-                            "excerpts already filled in. You only need to drag the files into the issue and "
-                            "press Submit.\n\n"
+                            "Yes opens the GitHub issue form with your hardware data, crash details and "
+                            "the full logs inside collapsible sections (very large logs stay on your "
+                            "clipboard for one paste). No files need to be attached.\n\n"
                             "No lets you open the log folder instead."):
                         self.report_crash(reason)
                     elif messagebox.askyesno(APP_TITLE, "Open the log folder?"):
@@ -5449,9 +5472,11 @@ class Launcher:
             self.root.after(200, self.root.destroy)
 
     def report_crash(self, reason):
-        """Offer the automated GitHub crash report: prefill the new-issue form, copy the full text
-        to the clipboard, save a bundle and open the crash folder for drag-and-drop attachments.
-        GitHub's web form cannot attach files from a URL, so this never pretends they were sent."""
+        """Offer the automated GitHub crash report: prefill the new-issue form, copy the report
+        with the full crash report and boot.log in collapsible sections to the clipboard, and
+        save the same text as a local bundle. The complete report fits in the prefilled link for
+        small logs; for large logs GitHub's URL limit makes the link compact, so the launcher
+        explains that the complete text is on the clipboard for one paste into the form."""
         try:
             import importlib.util
             spec = importlib.util.spec_from_file_location("crash_report", ROOT / "tools" / "crash_report.py")
@@ -5494,45 +5519,42 @@ class Launcher:
             opened = bool(webbrowser.open(url, new=2))
         except Exception:
             opened = False
-        files = report.get("files", [])
-        attachment_list = "\n".join(f"- {path}" for path in files) if files else \
-            "- boot.log from the opened log folder"
         bundle_line = f"\n\nA copy of the full report was saved to:\n{bundle}" if bundle else ""
-        clipboard_line = ("The complete report text is on your clipboard, ready to paste with Ctrl+V."
-                          if copied else
-                          "Copy the report from the saved file if the issue body is empty or shortened.")
-        folder_opened = False
-        try:
-            os.startfile(str(folder))
-            folder_opened = True
-        except (OSError, AttributeError):
-            pass
         text_window = False
         if not copied and bundle is None:
             self.show_text_report("Crash report - copy this into GitHub", report["body"])
             text_window = True
-        if copied:
-            clipboard_line = ("The complete report text is on your clipboard, ready to paste with Ctrl+V if "
-                              "you want the full excerpts.")
-        elif text_window:
-            clipboard_line = "The full report is open in the separate crash report window; copy it from there."
-        else:
-            clipboard_line = "The full report was saved to the file shown below."
-        where = "from the opened folder" if folder_opened else "from these paths"
         if opened:
-            messagebox.showinfo(
-                APP_TITLE, "The GitHub issue form was opened in your browser with the title and report "
-                "summary already filled in.\n\n" + clipboard_line +
-                f"\n\nGitHub does not let a link attach files, so drag these files {where} "
-                "into the issue before submitting:\n" + attachment_list + bundle_line +
-                "\n\nPlease check the prefilled text, add what you were doing, and press Submit.")
+            if report.get("inline_prefilled", False):
+                intro = ("The GitHub issue form was opened in your browser with the complete "
+                         "report already filled in, including the full crash report and boot.log "
+                         "inside collapsible Logs sections.")
+                action = "Please check the text, add what you were doing, and press Submit."
+            else:
+                intro = ("The GitHub issue form was opened in your browser with a shortened "
+                         "report. GitHub limits prefilled links to about 8 KB, which is too "
+                         "short for complete logs.")
+                if copied:
+                    action = ("The complete report is on your clipboard, with the full crash "
+                              "report and boot.log inside collapsible Logs sections. Click in "
+                              "the issue body, press Ctrl+V to replace the prefilled text, then "
+                              "add what you were doing and press Submit.")
+                elif text_window:
+                    action = ("The complete report is open in the separate crash report window; "
+                              "copy it from there into the issue body, then press Submit.")
+                else:
+                    action = ("Copy the complete report from the saved file below into the issue "
+                              "body, then press Submit.")
+            messagebox.showinfo(APP_TITLE, intro + "\n\n" + action + bundle_line)
         else:
+            clipboard_line = ("The complete report, including boot.log and the crash report, is "
+                              "on your clipboard, ready to paste with Ctrl+V." if copied else
+                              "The complete report is in the separate crash report window; copy it there."
+                              if text_window else "Copy the complete report from the saved file.")
             messagebox.showwarning(
                 APP_TITLE, "The browser could not be opened automatically.\n\n" + clipboard_line +
                 "\n\nOpen this page and paste the report:\n" + report_helper.NEW_ISSUE_URL +
-                f"\n\nThen drag these files {where} into the issue before submitting:\n" + attachment_list +
-                bundle_line +
-                ("\n\nYou can also attach the saved crash-report file itself." if bundle else ""))
+                bundle_line + "\n\nThen add what you were doing and press Submit.")
 
     def copy_clipboard(self, text):
         try:
@@ -5583,7 +5605,8 @@ class Launcher:
         messagebox.showwarning(
             APP_TITLE, f"The automated crash report could not be prepared:\n\n{error}\n\n{copy_note}\n\n"
             f"Open a new GitHub issue:\n{NEW_ISSUE_URL}\n\nCrash report template:\n{CRASH_TEMPLATE_URL}\n\n"
-            "Attach boot.log, the crash report and the crash dump from the log folder.")
+            "The ready-to-paste report includes the crash report and boot.log in collapsible sections; "
+            "no text files need to be attached.")
 
     def request_stop(self):
         """Ask the start script to end the game itself (it then removes its temporary view)."""

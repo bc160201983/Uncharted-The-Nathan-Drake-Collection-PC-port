@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Execute production camera motion SPIR-V: distant geometry, sky and stale object vectors.
 #include <array>
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -128,6 +129,68 @@ int main() {
         assert(std::abs(half(result[1]))<0.001f);
         std::printf("Camera motion: %s PASS (%.5f)\n",label,half(result[0]));
     };
+    // Velocity mode (GOW3_VELOCITY_PS): the camera rows are the game's velocity-pass constants.
+    const auto run_velocity = [&](const char* label, float depth,
+                                  const std::array<float, 12>& rows, const std::array<float, 4>& proj,
+                                  const std::array<float, 4>& prev_proj, float expected) {
+        auto* pixels = static_cast<float*>(ai.pMappedData);
+        for (u32 p = 0; p < N; ++p) {
+            pixels[p * 4] = depth;
+        }
+        const auto cmd = scheduler.CommandBuffer();
+        std::array<vk::ImageMemoryBarrier2, 3> transitions{};
+        for (u32 i = 0; i < 3; ++i) transitions[i] = {
+            .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+            .oldLayout = vk::ImageLayout::eUndefined, .newLayout = vk::ImageLayout::eGeneral,
+            .image = vk::Image(images[i]),
+            .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount = 3,
+                              .pImageMemoryBarriers = transitions.data()}, d);
+        const vk::BufferImageCopy upload{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                         .imageExtent = {W, H, 1}};
+        cmd.copyBufferToImage(staging, vk::Image(images[0]), vk::ImageLayout::eGeneral, upload, d);
+        barrier(cmd, vk::PipelineStageFlagBits2::eTransfer,
+                vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eComputeShader,
+                vk::AccessFlagBits2::eShaderRead);
+        std::array<vk::DescriptorImageInfo, 3> infos{};
+        std::array<vk::WriteDescriptorSet, 3> writes{};
+        for (u32 i = 0; i < 3; ++i) {
+            infos[i] = {.imageView = *views[i], .imageLayout = vk::ImageLayout::eGeneral};
+            writes[i] = {.dstBinding = i, .descriptorCount = 1,
+                         .descriptorType = bindings[i].descriptorType, .pImageInfo = &infos[i]};
+        }
+        Params params{};
+        std::copy(rows.begin(), rows.end(), params.reproject.begin());
+        params.proj = proj;
+        params.prev_proj = prev_proj;
+        params.size = {W, H};
+        params.mode = 2;
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline, d);
+        cmd.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *layout, 0, writes, d);
+        cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(params), &params, d);
+        cmd.dispatch((W + 7) / 8, (H + 7) / 8, 1, d);
+        barrier(cmd, vk::PipelineStageFlagBits2::eComputeShader,
+                vk::AccessFlagBits2::eShaderWrite, vk::PipelineStageFlagBits2::eTransfer,
+                vk::AccessFlagBits2::eTransferRead);
+        const vk::BufferImageCopy region{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                         .imageOffset = {4, 3, 0}, .imageExtent = {1, 1, 1}};
+        cmd.copyImageToBuffer(vk::Image(images[1]), vk::ImageLayout::eGeneral, staging, region, d);
+        barrier(cmd, vk::PipelineStageFlagBits2::eTransfer,
+                vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eHost,
+                vk::AccessFlagBits2::eHostRead);
+        scheduler.Finish();
+        const auto* result = static_cast<u16*>(ai.pMappedData);
+        const auto half = [](u16 v) {
+            const int e = (v >> 10) & 31;
+            return (v & 0x8000 ? -1.f : 1.f) *
+                   (e == 0 ? std::ldexp(float(v & 1023), -24)
+                           : std::ldexp(1.f + float(v & 1023) / 1024.f, e - 15));
+        };
+        assert(std::abs(half(result[0]) - expected) < 0.002f);
+        std::printf("Camera motion velocity: %s PASS (%.5f)\n", label, half(result[0]));
+    };
     constexpr float distant=0.999995f;
     run("distant geometry moves",distant,1000,0,0,0,4.5f*1000*(1-distant)/0.05f);
     run("sky rotates",1,0,0.1f,0,0,0.45f);
@@ -135,5 +198,18 @@ int main() {
     run("static camera cancels jitter",distant,0,0,0,0,0,true);
     run("matching object vector",distant,0,0,distant,1,2);
     run("stale distant object vector",distant,0,0,0.9999f,1,0);
+    // Sky has no parallax: the translation columns must drop out (w = 0).
+    run_velocity("sky ignores translation", 1.0f,
+                 {1, 0, 0, 0.5f, 0, 1, 0, 0.3f, 0, 0, 1, 0.7f},
+                 {2, 2, -1, -1}, {0.5f, 1, 0, 0}, 0.0f);
+    // D3D-style depth projection has a negative z offset; the sky direction is still in front
+    // of the previous camera (positive previous clip w), so rotation gives a non-zero vector.
+    run_velocity("D3D-sign sky rotates", 1.0f,
+                 {1, 0, 0.1f, 0.5f, 0, 1, 0, 0.3f, 0, 0, 1, 0.7f},
+                 {2, 2, -1, -1}, {0.5f, -1, 0, 0}, 0.45f);
+    // A previous clip w behind the eye is not a screen position: no bogus motion vector.
+    run_velocity("behind-eye clip has no motion", 0.75f,
+                 {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0},
+                 {2, 2, 0, 0}, {0, 1, 0, 0}, 0.0f);
     vmaDestroyBuffer(instance.GetAllocator(),staging,allocation);
 }

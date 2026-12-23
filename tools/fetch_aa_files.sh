@@ -19,7 +19,7 @@
 #     default 3.0.2; 2.0.1/2.1.0/2.1.1/3.0.0/3.0.1/3.0.2 known, SHA-256 verified) and installs its
 #     libxess.dll as gow3_pc/out/libxess-<version>.dll (selectable with GOW3_XESS_DLL).
 #     If no default gow3_pc/out/libxess.dll exists it is installed as the default too.
-# Usage: tools/fetch_aa_files.sh [dlss] [fsr4] [fsrvk] [xess] (default dlss fsr4).
+# Usage: tools/fetch_aa_files.sh [dlss] [fsr4] [fsrvk] [xess] [ditto] (default dlss fsr4).
 #        fsr4 (also fsrvk) includes AMD's official FidelityFX SDK signed Vulkan DLLs.
 #        XESS_VERSION=2.1.1 tools/fetch_aa_files.sh xess
 # Files already there are kept.
@@ -167,4 +167,29 @@ if [[ $want == *fsr4* || $want == *fsrvk* ]]; then
         }
     done
     echo "AMD FSR SDK: gow3_pc/out/amd_fidelityfx_{upscaler,framegeneration}_vk.dll ($sdk_version)"
+fi
+
+# DittoSR 0.7.1 (MIT, https://github.com/Vancete/DittoSR): a lightweight FFX API Vulkan
+# upscaler, bundled as dittosr_vk.dll beside the official AMD provider. It is optional; the
+# runtime simply leaves the DittoSR upscaler choice out when the DLL is absent.
+if [[ $want == *ditto* ]]; then
+    version=0.7.1
+    zip=downloads/DittoSR-$version.zip
+    fetch "https://github.com/Vancete/DittoSR/releases/download/v$version/DittoSR.zip" "$zip"
+    echo "bcae6a9dfb095b5c3a081d7eed49c80cc336a80bcab0cc16aa1fa32f28b3cee2  $zip" | \
+        sha256sum -c - > /dev/null || {
+        echo "DittoSR: $zip failed its pinned SHA-256 check (release $version)" >&2
+        exit 1
+    }
+    dir=downloads/ditto-$version
+    mkdir -p "$dir" gow3_pc/out
+    unzip -oq "$zip" 'DittoSR/build/amd_fidelityfx_vk.dll' 'DittoSR/LICENSE' \
+        'DittoSR/THIRD-PARTY-NOTICES.md' 'DittoSR/licenses/*' -d "$dir"
+    echo "9d422a80eac355e638ad35a0d8fd499b590d1bf05d6190ed8ffcfdfe415489a2  $dir/DittoSR/build/amd_fidelityfx_vk.dll" | \
+        sha256sum -c - > /dev/null || {
+        echo "DittoSR: extracted amd_fidelityfx_vk.dll failed its SHA-256 check" >&2
+        exit 1
+    }
+    cp "$dir/DittoSR/build/amd_fidelityfx_vk.dll" gow3_pc/out/dittosr_vk.dll
+    echo "DittoSR: gow3_pc/out/dittosr_vk.dll ($version)"
 fi

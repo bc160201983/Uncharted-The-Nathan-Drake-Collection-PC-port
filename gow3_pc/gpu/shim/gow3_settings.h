@@ -23,7 +23,7 @@ namespace Gow3Settings {
 /// fallback. Old `fsr411` configs migrate to `fsr4`.
 enum Upscaler : int { UpscalerOff = 0, UpscalerFsr3 = 1, UpscalerFsr4 = 2, UpscalerFsr4Lite = 3,
                       UpscalerFsr4V07 = 4, UpscalerTaa = 5, UpscalerDlss = 6, UpscalerXess = 7,
-                      UpscalerCount };
+                      UpscalerDitto = 8, UpscalerTaau = 9, UpscalerCount };
 /// Frame Generation provider setting (the `frame_gen` ini key): 0 off (default), 1 NVIDIA
 /// DLSS, 2 AMD FSR 3.1.6, 4 AMD FSR 4.0.2. Old `frame_gen=1` configs therefore mean enabled
 /// with DLSS; legacy `frame_gen=3`/XeSS Frame Generation configs remain safely Off.
@@ -49,7 +49,7 @@ inline bool IsFsr4(int upscaler) {
 /// Anti-aliasing sharpening applies to the temporal providers (not TAA/Off/FSR 1).
 inline bool UpscalerSharpens(int upscaler) {
     return upscaler == UpscalerFsr3 || IsFsr4(upscaler) || upscaler == UpscalerDlss ||
-           upscaler == UpscalerXess;
+           upscaler == UpscalerXess || upscaler == UpscalerDitto;
 }
 /// A runtime file name accepted for xess_dll: libxess.dll or libxess-<version>.dll.
 /// No paths, no other DLLs (libxess_fg.dll etc.) and at most 80 characters.
@@ -67,7 +67,7 @@ inline bool IsVersionedXessDllName(std::string_view name) {
 /// Temporal upscalers include their own TAA-equivalent history; TAA/FSR 1 cannot combine.
 inline bool IsTemporalUpscaler(int upscaler) {
     return upscaler == UpscalerFsr3 || IsFsr4(upscaler) || upscaler == UpscalerDlss ||
-           upscaler == UpscalerXess;
+           upscaler == UpscalerXess || upscaler == UpscalerDitto || upscaler == UpscalerTaau;
 }
 inline bool UpscalerIncludesTemporalAA(int upscaler) { return IsTemporalUpscaler(upscaler); }
 /// NVIDIA DLSS SDK 310.x is the DLSS 4.5 family (310.9.16 ships DLSS 4.5).
@@ -226,6 +226,8 @@ struct Values {
     std::atomic<bool> fsr4_invert_jitter{false};
     std::atomic<int> active_render_width{1920}, active_render_height{1080};
     std::atomic<int> output_res{OutputDefault}; ///< index into OutputWidths
+    /// 20..100% live scene render resolution for Off/TAA/TAAU (the non-provider paths).
+    std::atomic<int> render_percent{100};
     /// Live resolution and preset changes (run.sh): 0 off by default (startup patch, fastest
     /// on the Steam Deck and older GPUs), -1 auto (strong discrete GPUs), 1 on. On restart.
     std::atomic<int> live_resolution{0};
@@ -246,6 +248,10 @@ struct Values {
     std::atomic<const char*> xess_problem{nullptr};
     /// XeSS is unavailable because its runtime is missing/unusable; download it in the launcher.
     std::atomic<bool> xess_download_hint{false};
+    /// DittoSR (dittosr_vk.dll, MIT) is ready, or why not. It is an optional FSR-3.1-API
+    /// style provider bundled beside the runtime and independent of AMD's official DLL.
+    std::atomic<bool> ditto_supported{false};
+    std::atomic<const char*> ditto_problem{nullptr};
     /// XeSS runtime selected for the next launch: empty = Default (libxess.dll), or an installed
     /// libxess-<version>.dll beside gow3-probe.exe (official XeSS SDK 2.x/3.x DLLs).
     std::string xess_dll;
@@ -353,6 +359,7 @@ void ConfigureUpscalerSupport(bool fsr4, bool fsr4lite, bool fsr4v07,
 void ConfigureDlssSupport(bool available, const char* problem, bool dlss45 = false);
 /// After device creation: Intel XeSS Super Resolution availability; falls back to FSR 3.1.
 void ConfigureXessSupport(bool available, const char* problem);
+void ConfigureDittoSupport(bool available, const char* problem);
 /// After device creation: DLSS Frame Generation availability.
 void ConfigureFrameGenSupport(bool available, const char* problem, int max_frames);
 /// After device creation: native AMD FSR 3.1.6 Frame Generation availability.

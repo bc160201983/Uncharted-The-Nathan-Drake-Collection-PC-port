@@ -49,13 +49,22 @@ int main() {
     assert(too_long.size() > 80 && !IsXessDllName(too_long) && !IsVersionedXessDllName(too_long));
     s.upscaler = UpscalerTaa;
     s.preset = Performance;
-    assert(RenderPreset() == NativeAA && s.preset == Performance);
+    assert(RenderPreset() == Performance && s.preset == Performance);
     Save();
     s.upscaler = UpscalerOff;
     Load();
     assert(s.upscaler == UpscalerTaa && s.preset == Performance);
-    assert(RenderPreset() == NativeAA && !ResolutionNeedsRestart());
+    assert(RenderPreset() == Performance && !ResolutionNeedsRestart());
     s.upscaler = UpscalerFsr3;
+    assert(RenderPreset() == Performance);
+    s.render_percent = 65;
+    Save();
+    s.render_percent = 100;
+    Load();
+    assert(s.render_percent == 65);
+    assert(RenderPreset() == Performance);
+    s.render_percent = 100;
+    Save();
     assert(RenderPreset() == Performance);
     for (bool fsr4 : {false, true}) {
         for (bool fsr4lite : {false, true}) {
@@ -181,6 +190,28 @@ int main() {
         assert(s.xess_dll.empty());  // Frame Generation DLLs are not selectable as SR
     }
 
+    // DittoSR is an optional FFX-API provider bundled beside the runtime: a saved choice
+    // survives loading, falls back when its DLL is absent, and otherwise stays selected.
+    {
+        assert(std::strcmp(UpscalerName(UpscalerDitto), "ditto") == 0);
+        assert(IsTemporalUpscaler(UpscalerDitto));
+        assert(UpscalerSharpens(UpscalerDitto));
+        FILE* config = std::fopen(path, "w");
+        assert(config);
+        std::fprintf(config, "upscaler=ditto\npreset=1\n");
+        std::fclose(config);
+        Load();
+        assert(s.upscaler == UpscalerDitto);
+        ConfigureDittoSupport(false, "dittosr_vk.dll is not installed");
+        assert(s.upscaler == (s.fsr4lite_supported ? UpscalerFsr4Lite : UpscalerFsr3));
+        assert(!s.ditto_supported.load() && s.ditto_problem.load() &&
+               std::strcmp(s.ditto_problem.load(), "dittosr_vk.dll is not installed") == 0);
+        Load();
+        assert(s.upscaler == UpscalerDitto);
+        ConfigureDittoSupport(true, nullptr);
+        assert(s.upscaler == UpscalerDitto && s.ditto_supported && !s.ditto_problem.load());
+    }
+
     // Unified upscaling mutual exclusion: FSR 3.1.6/4.1.2/Lite/v07, DLSS and XeSS include temporal AA
     // and force TAA/FSR 1 off; TAA may only combine with Off or FSR 1.
     {
@@ -192,7 +223,7 @@ int main() {
         assert(s.upscaler == UpscalerDlss && !s.fsr1);
         for (int temporal : {int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr4Lite),
                              int(UpscalerFsr4V07),
-                             int(UpscalerDlss), int(UpscalerXess)}) {
+                             int(UpscalerDlss), int(UpscalerXess), int(UpscalerDitto)}) {
             ApplyUpscaling(true, temporal);
             assert(s.upscaler == temporal && !s.fsr1);
         }
@@ -291,14 +322,15 @@ int main() {
         s.frame_gen = FrameGenDlss;
         for (int temporal : {int(UpscalerOff), int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr4Lite),
                              int(UpscalerFsr4V07), int(UpscalerTaa), int(UpscalerDlss),
-                             int(UpscalerXess)}) {
+                             int(UpscalerXess), int(UpscalerDitto)}) {
             s.upscaler = temporal;
             assert(ActiveFrameGenProvider() == FrameGenDlss && FrameGenActive());
         }
         s.frame_gen = FrameGenFsr3;
         for (int temporal : {int(UpscalerOff), int(UpscalerFsr3), int(UpscalerFsr4), int(UpscalerFsr4Lite),
                              int(UpscalerFsr4V07),
-                             int(UpscalerTaa), int(UpscalerDlss), int(UpscalerXess)}) {
+                             int(UpscalerTaa), int(UpscalerDlss), int(UpscalerXess),
+                             int(UpscalerDitto)}) {
             s.upscaler = temporal;
             assert(ActiveFrameGenProvider() == FrameGenFsr3 && FrameGenActive());
         }

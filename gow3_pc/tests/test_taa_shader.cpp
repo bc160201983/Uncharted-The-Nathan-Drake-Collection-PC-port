@@ -177,8 +177,9 @@ int main(int argc, char** argv) {
         }
         assert(std::abs(half(result[0])-expected)<0.001f);
         const auto* next=reinterpret_cast<const float*>(static_cast<const char*>(ai.pMappedData)+16);
-        assert(half(result[3])==1.f &&
-               std::abs(next[3]-(thin_edge ? 0.99f : scene_depth+jitter_x*depth_slope))<1e-7f);
+        // History alpha is the canonical own surface depth, independent of jitter and of the
+        // dilated foreground neighbour used for motion lookup.
+        assert(half(result[3])==1.f && std::abs(next[3]-scene_depth)<1e-7f);
         assert(std::abs(next[0]-expected)<0.001f);
         std::printf("TAA shader: %s PASS (%.3f)\n",label,half(result[0]));
     };
@@ -196,8 +197,10 @@ int main(int argc, char** argv) {
     run("far depth retains full precision",0,0.75f,0.99998f,0,1,0.74f,false,0.99998f);
     run("far unrelated surface rejected",0,0.75f,0.9998f,2,1,0.25f,false,0.99998f);
     run("camera translation preserves history",0,0.75f,0.75f,0,1,0.74f,false,0.5f,0.1f);
-    run("bilinear edge keeps matching tap",0,0.75f,0.5f,0.5f,1,
-        0.25f+0.5f*(0.98f-0.13f*0.5f/8.f)*0.5f,false,0.5f,0,0,true);
+    // Partial depth-valid coverage under motion shifts the bilinear history sample; reject it
+    // and keep the current sample instead of blending it as nearly full history.
+    run("partial bilinear history under motion rejected",0,0.75f,0.5f,0.5f,1,
+        0.25f,false,0.5f,0,0,true);
     run("sky retains history",0,0.75f,1.f,0,1,0.74f,false,1.f);
     run("sky rejects geometry",0,0.75f,0.99998f,0,1,0.25f,false,1.f);
     run("sloping depth positive jitter",0,0.75f,0.99036f,0,1,0.746f,

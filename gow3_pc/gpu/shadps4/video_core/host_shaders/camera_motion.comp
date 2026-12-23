@@ -90,13 +90,23 @@ void main() {
         // Uncharted's camera velocity pass (CameraMotion::OnVelocityConstants): reproject holds
         // the view to previous clip x, y, w rows; proj the view from uv; prev_proj.xy the view
         // z from depth.
-        const float view_z = prev_proj.y / (depth - prev_proj.x);
+        // Clear depth is an infinite direction: reproject it with w = 0 so the camera's
+        // translation drops out (only rotation moves the sky). Finite surfaces keep w = 1.
+        const float view_z = sky ? abs(prev_proj.y) / max(1.0 - prev_proj.x, 1e-6)
+                                 : prev_proj.y / (depth - prev_proj.x);
         const vec4 view_pos = vec4(view_z * (proj.x * scene_uv.x + proj.z),
-                                   view_z * (proj.y * scene_uv.y + proj.w), view_z, 1.0);
+                                   view_z * (proj.y * scene_uv.y + proj.w), view_z,
+                                   sky ? 0.0 : 1.0);
         const vec3 clip = vec3(dot(reproject[0], view_pos), dot(reproject[1], view_pos),
                                dot(reproject[2], view_pos));
-        const vec2 previous_uv = vec2(0.5 * clip.x / clip.z + 0.5, 0.5 - 0.5 * clip.y / clip.z);
-        result = (previous_uv - scene_uv) * size;
+        // A previous clip w at or behind the eye has no screen position: leave zero motion
+        // instead of a huge finite vector (or Inf on the divide) that would poison history.
+        result = vec2(0.0);
+        if (clip.z > 1e-6) {
+            const vec2 previous_uv = vec2(0.5 * clip.x / clip.z + 0.5,
+                                          0.5 - 0.5 * clip.y / clip.z);
+            result = (previous_uv - scene_uv) * size;
+        }
         if (any(isnan(result)) || any(isinf(result))) {
             result = vec2(0.0);
         }

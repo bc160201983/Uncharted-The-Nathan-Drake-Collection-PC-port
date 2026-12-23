@@ -79,7 +79,7 @@ controller buttons).
 - **Display:** windowed, borderless or exclusive fullscreen; resolution 540p, 720p, 900p, 1080p,
   1440p, 1620p or 4K; aspect ratio 16:10, 16:9, 21:9, 32:9;
 - **Upscaling** picker with Off, FSR 1, FSR 3.1.6, FSR 4.1.2, FSR 4.1.2 Lite, the unofficial
-  FSR 4.0 INT8 (unofficial) fallback, NVIDIA DLSS or Intel XeSS and the quality preset directly below it
+  FSR 4.0 INT8 fallback, NVIDIA DLSS, Intel XeSS or DittoSR and the quality preset directly below it
   (FSR ships with the package; DLSS and XeSS runtimes are downloaded by the launcher). The
   picker shows installed runtime versions (e.g. DLSS 4.5 (310.9.16), XeSS 3.0.2) and hides
   providers the detected GPU cannot run. With DLSS selected, a DLSS preset selector offers
@@ -254,6 +254,9 @@ To run from the source tree: `Start-Uncharted.cmd` (launcher), or
   `licenses/fsr-vulkan/`. The unofficial FSR 4.0 INT8 (unofficial) fallback uses the v07 model assets as
   built by [Q2RTX](https://github.com/FireBurn/Q2RTX) from AMD's MIT-licensed FidelityFX source,
   with the notice in `licenses/fsr4/`. No FSR component is a launcher download.
+- **DittoSR:** lightweight FFX Vulkan upscaler by [Vancete](https://github.com/Vancete/DittoSR),
+  MIT licensed. Its license, third-party notices and included third-party licenses are in
+  `licenses/dittosr/`.
 - **Intel XeSS:** XeSS Super Resolution uses Intel XeSS technology; Intel, Intel Arc and XeSS
   are trademarks of Intel Corporation. The optional official `libxess.dll` is **not bundled**;
   the launcher can download and update it from Intel's official XeSS SDK releases. The

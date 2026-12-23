@@ -204,6 +204,20 @@ for dll in amd_fidelityfx_upscaler_vk.dll amd_fidelityfx_framegeneration_vk.dll;
     cp "gow3_pc/out/$dll" "$stage/gow3_pc/out/"
 done
 
+# DittoSR (optional MIT FFX Vulkan upscaler, fetched by tools/fetch_aa_files.sh ditto):
+# its DLL and license/notices travel beside the official runtime.
+if [[ -f gow3_pc/out/dittosr_vk.dll ]]; then
+    cp gow3_pc/out/dittosr_vk.dll "$stage/gow3_pc/out/"
+    ditto_licenses=downloads/ditto-0.7.1/DittoSR
+    [[ -f $ditto_licenses/LICENSE && -f $ditto_licenses/THIRD-PARTY-NOTICES.md ]] || {
+        echo "Missing DittoSR license files in $ditto_licenses; run tools/fetch_aa_files.sh ditto" >&2
+        exit 1
+    }
+    mkdir -p "$licenses/dittosr"
+    cp "$ditto_licenses/LICENSE" "$ditto_licenses/THIRD-PARTY-NOTICES.md" "$licenses/dittosr/"
+    cp -R "$ditto_licenses/licenses/." "$licenses/dittosr/"
+fi
+
 "$python_home/python.exe" tools/copy_python.py "$python_home" "$stage/python"
 # Python's own license is python\LICENSE.txt; Pillow's goes with the others.
 for file in "$python_home"/Lib/site-packages/pillow-*.dist-info/licenses/* \

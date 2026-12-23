@@ -105,7 +105,7 @@ class AvailabilityTests(unittest.TestCase):
 
     def test_missing_components_are_not_offered(self):
         options = dict(display.upscaling_options(self.root))
-        self.assertEqual(list(options), ["off", "fsr1", "fsr3", "xess"])
+        self.assertEqual(list(options), ["off", "fsr1", "taau", "fsr3", "xess"])
         self.assertNotIn("fsr4", options)
         self.assertNotIn("fsr4lite", options)
         self.assertNotIn("fsr4v07", options)
@@ -119,12 +119,30 @@ class AvailabilityTests(unittest.TestCase):
         self.touch("gow3_pc/fsr4_shaders/fsr4_model_v07_i8_native_1080_pre.spv")
         self.touch("gow3_pc/out/gow3_dlss.dll")
         self.touch("gow3_pc/out/libxess.dll")
+        self.touch("gow3_pc/out/dittosr_vk.dll")
         options = dict(display.upscaling_options(self.root))
         self.assertEqual(list(options),
-                         ["off", "fsr1", "fsr3", "fsr4v07", "fsr4", "fsr4lite", "dlss", "xess"])
+                         ["off", "fsr1", "taau", "fsr3", "fsr4v07", "fsr4", "fsr4lite", "dlss", "xess",
+                          "ditto"])
         self.assertEqual(options["fsr4"], "FSR 4.1.2")
         self.assertEqual(options["fsr4lite"], "FSR 4.1.2 Lite")
         self.assertEqual(options["fsr4v07"], "FSR 4.0 INT8 (unofficial)")
+        self.assertEqual(options["ditto"], "DittoSR 0.7.1")
+
+    def test_ditto_is_a_separate_temporal_provider(self):
+        self.assertNotIn("ditto", dict(display.upscaling_options(self.root)))
+        self.touch("gow3_pc/out/dittosr_vk.dll")
+        options = display.upscaling_options(self.root)
+        families = display.upscaling_family_options(options)
+        self.assertEqual([value for value, _ in families],
+                         ["off", "taau", "fsr", "xess", "ditto"])
+        self.assertEqual(display.upscaling_family("ditto"), "ditto")
+        self.assertEqual(display.upscaling_family("fsr4lite"), "fsr")
+        self.assertNotIn("ditto", display.FSR_VERSION_CHOICES)
+        self.assertEqual(display.unified_choice({"upscaler": "ditto", "fsr1": "1"}), "ditto")
+        self.assertEqual(display.choice_updates("ditto", taa=True),
+                         {"upscaler": "ditto", "fsr1": "0"})
+        self.assertTrue(display.upscaling_active("ditto"))
 
     def test_dlss_and_xess_labels_use_runtime_versions(self):
         self.touch("gow3_pc/out/gow3_dlss.dll")
@@ -200,7 +218,7 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual(display.upscaling_family("dlss"), "dlss")
         options = display.upscaling_options(self.root)
         families = display.upscaling_family_options(options)
-        self.assertEqual([value for value, _ in families], ["off", "fsr", "xess"])
+        self.assertEqual([value for value, _ in families], ["off", "taau", "fsr", "xess"])
         fsr_versions = [value for value, _ in options if value in display.FSR_VERSION_CHOICES]
         self.assertEqual(fsr_versions, ["fsr1", "fsr3"])
         self.assertEqual(display.preferred_fsr_choice(fsr_versions), "fsr3")

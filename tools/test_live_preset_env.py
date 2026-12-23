@@ -48,6 +48,14 @@ class LauncherLaunchSizeTests(unittest.TestCase):
         self.assertEqual(output, "2560x1600")
         self.assertNotEqual(render, output)
 
+    def test_off_and_taa_use_live_scaling_without_fixed_render_size(self):
+        settings = {"resolution": "2560x1600", "aspect": "16:10", "upscale": "quality"}
+        for upscaling in ("off", "taa"):
+            for hdr_on in (False, True):
+                with self.subTest(upscaling=upscaling, hdr_on=hdr_on):
+                    self.assertEqual(launcher.game_launch_sizes(settings, upscaling, hdr_on),
+                                     ("2560x1600", "2560x1600"))
+
 
 class ProbeLivePresetEnvTests(unittest.TestCase):
     def test_live_env_set_when_no_upscaler_was_active_at_launch(self):

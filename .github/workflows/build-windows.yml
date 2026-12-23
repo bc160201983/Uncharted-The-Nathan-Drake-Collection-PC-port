@@ -99,7 +99,8 @@ jobs:
           exit 1
 
       # Our own DLSS bridge (compiled here from gow3_pc/gpu/dlss_bridge), the unofficial FSR 4 v07
-      # model and AMD's official FidelityFX SDK 2.4.0 signed Vulkan providers (bundled FSR).
+      # model, AMD's official FidelityFX SDK 2.4.0 signed Vulkan providers (bundled FSR), and
+      # DittoSR (optional MIT FFX Vulkan upscaler).
       # NVIDIA's vendor DLLs are NOT bundled: the launcher's vendor DLL manager downloads them
       # into the player's own install. The DLSS SDK files fetched by fetch_aa_files.sh stay in
       # gow3_pc/out only for the bridge build; package_windows.sh copies gow3_dlss.dll, the AMD
@@ -108,7 +109,7 @@ jobs:
         continue-on-error: true
         run: |
           export MSYS2_ROOT=$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')
-          tools/fetch_aa_files.sh dlss fsr4
+          tools/fetch_aa_files.sh dlss fsr4 ditto
           rm -f gow3_pc/out/nvngx_dlss.dll gow3_pc/out/nvngx_dlssg.dll
 
       - name: Package

@@ -258,6 +258,8 @@ private:
     void EliminateFastClear();
 
     void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
+    void PrepareDrawJitter(const GraphicsPipeline* pipeline, bool indirect_geometry,
+                           bool scene_depth, Shader::PushData& push_data);
     void UpdateViewportScissorState() const;
     void UpdateDepthStencilState() const;
     /// gow3: the squaring pipeline of a scaled MIN/MAX blend when this draw can use it.
@@ -332,7 +334,7 @@ private:
                       bool on_helper = false);
     bool BindResources(const Pipeline* pipeline);
     void BindSamplers(const Shader::Info& stage, const PreparedStage* prepared,
-                      Shader::Backend::Bindings& binding, u32& write_index);
+                      Shader::Backend::Bindings& binding, u32& write_index, float extra_lod_bias);
     /// gow3: a stage's resolved textures remembered by its prepared T# hashes
     /// (TextureSetMemo): a hit only redoes the per-draw effects (binding flags, transitions).
     struct TextureSetEntry {
@@ -369,7 +371,8 @@ private:
     std::array<u64, 4> texture_set_why{}; ///< misses: other key, generation, image check, new
     /// Returns true when the stage's images were bound from the memo.
     bool BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
-                             u32 first_image_idx, bool& barrier, TextureSet*& slot);
+                             u32 first_image_idx, bool& barrier, TextureSet*& slot,
+                             bool& material_sampled);
     /// The prepared sharps of `stage` in the current prepared draw, if they fit it.
     const PreparedStage* FindPreparedStage(const Shader::Info& stage) const;
     /// Whether the helper may bind textures for this pipeline at all (fixed descriptor layout,
@@ -427,7 +430,7 @@ private:
     u64 motion_geometry{};    ///< vertex-stream identity of the current direct draw
     bool gbuffer_draw = false;
     std::unique_ptr<TemporalUpscaler> upscaler; // gow3: FSR (docs/upscaler.md)
-    std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
+    std::array<float, 2> draw_jitter{};         ///< jitter of the current draw, render pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
     // gow3: the HUD and menus at non-16:9 sizes (hud_layout.h): each UI draw is fitted into the
     // 16:9 area by its horizontal and vertical extent.

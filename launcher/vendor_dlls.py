@@ -326,6 +326,9 @@ def validate_manifest(data):
                     raise DllError(f"Component {component_id}: invalid archive member pattern for {name}")
         if "verify_file_version" in source and not isinstance(source["verify_file_version"], bool):
             raise DllError(f"Component {component_id}: verify_file_version must be true or false")
+        version_source = source.get("version_source", "file")
+        if version_source not in ("file", "release"):
+            raise DllError(f"Component {component_id}: version_source must be file or release")
         release = raw.get("release")
         if release is not None:
             _validate_release(component_id, release, source, files)
@@ -366,7 +369,8 @@ def pinned_candidate(component):
                            "sha256": checksum.lower() if checksum else None}
         return {"component": component["id"], "kind": "files", "version": version,
                 "tag": release.get("tag"), "origin": "pinned", "files": files,
-                "verify_file_version": bool(source.get("verify_file_version", False))}
+                "verify_file_version": bool(source.get("verify_file_version", False)),
+                "version_source": source.get("version_source", "file")}
     checksum = release.get("sha256")
     return {"component": component["id"],
             "kind": "zip" if source_type == "github_release_zip" else "manual",
@@ -374,7 +378,8 @@ def pinned_candidate(component):
             "url": release.get("url"), "size": release.get("size"),
             "sha256": checksum.lower() if checksum else None,
             "members": dict(source.get("members", {})),
-            "verify_file_version": bool(source.get("verify_file_version", False))}
+            "verify_file_version": bool(source.get("verify_file_version", False)),
+            "version_source": source.get("version_source", "file")}
 
 
 # -- GitHub releases ------------------------------------------------------------------------
@@ -423,7 +428,8 @@ def select_remote_candidate(component, releases):
                                "size": None, "sha256": None}
             candidate = {"component": component["id"], "kind": "files", "version": version,
                          "tag": tag, "origin": "remote", "files": files,
-                         "verify_file_version": bool(source.get("verify_file_version", False))}
+                         "verify_file_version": bool(source.get("verify_file_version", False)),
+                         "version_source": source.get("version_source", "file")}
         else:
             asset = None
             for item in release.get("assets") or []:
@@ -443,7 +449,8 @@ def select_remote_candidate(component, releases):
                          "tag": tag, "origin": "remote", "url": url,
                          "size": size if isinstance(size, int) and not isinstance(size, bool) else None,
                          "sha256": checksum, "members": dict(source.get("members", {})),
-                         "verify_file_version": bool(source.get("verify_file_version", False))}
+                         "verify_file_version": bool(source.get("verify_file_version", False)),
+                         "version_source": source.get("version_source", "file")}
         if best is None or compare_versions(version, best["version"]) > 0:
             best = candidate
     return best
@@ -926,6 +933,8 @@ class DllManager:
         candidate = _deserialize_candidate(cache.get(component["id"]))
         if candidate is None or candidate.get("component") != component["id"]:
             return None
+        # Cached candidates written before a manifest gained version_source keep working.
+        candidate["version_source"] = component["source"].get("version_source", "file")
         return candidate
 
     def _prefer(self, cached, pinned):
@@ -936,12 +945,39 @@ class DllManager:
     def pinned_candidate(self, component_id):
         return pinned_candidate(self.component(component_id))
 
+    def installed_release_version(self, component_id, name):
+        """Release/SDK version for an installed file whose source identifies the release
+        rather than the embedded DLL file version. Returns None unless the installed file
+        still matches the checksum recorded by the launcher."""
+        component = self.component(component_id)
+        if component["source"].get("version_source") != "release":
+            return None
+        state = self._load_state().get("components", {}).get(component_id) or {}
+        records = state.get("files") or {}
+        record = records.get(name) if isinstance(records, dict) else None
+        path = self.out_dir / name
+        if not isinstance(record, dict) or not record.get("sha256") or not path.is_file():
+            return None
+        try:
+            if sha256_file(path) != record["sha256"]:
+                return None
+        except OSError:
+            return None
+        return parse_version(state.get("version")) or parse_version(record.get("version"))
+
     def status(self, component, candidate, metadata=None):
         """Installed state and per-file versions/outdated flags for one component."""
         if metadata is None:
             metadata = self._load_state().get("components", {})
-        records = metadata.get(component["id"], {}).get("files", {}) if isinstance(metadata, dict) else {}
+        component_record = metadata.get(component["id"], {}) if isinstance(metadata, dict) else {}
+        records = component_record.get("files", {}) if isinstance(component_record, dict) else {}
         latest = candidate.get("version") if candidate else None
+        release_versioned = (
+            (candidate or {}).get("version_source") == "release"
+            or component["source"].get("version_source") == "release")
+        recorded_release = (
+            parse_version(component_record.get("version"))
+            if isinstance(component_record, dict) else None)
         files = {}
         missing = []
         outdated = []
@@ -952,7 +988,17 @@ class DllManager:
             actual = read_file_version(path) if exists else None
             record = records.get(name) if isinstance(records, dict) else None
             recorded = parse_version(record.get("version")) if isinstance(record, dict) and record.get("version") else None
-            current = actual if actual is not None else (recorded if exists else None)
+            if exists and release_versioned and isinstance(record, dict) and record.get("sha256"):
+                # Some SDK archives embed a lower DLL file version than the release that ships
+                # them (Intel XeSS SDK 3.0.2's libxess.dll reports 2.0.2.68), so identify the
+                # installed SDK release by the recorded file checksum instead of that DLL field.
+                try:
+                    same_file = sha256_file(path) == record["sha256"]
+                except OSError:
+                    same_file = False
+                current = (recorded_release or recorded) if same_file else actual
+            else:
+                current = actual if actual is not None else (recorded if exists else None)
             is_outdated = False
             is_unknown = False
             if exists and latest is not None:
@@ -1139,8 +1185,13 @@ class DllManager:
                 expected_size = spec.get("size")
             digest, actual = _verify_staged(staged_files[name], name, candidate,
                                             expected_sha, expected_size)
+            release_versioned = (
+                candidate.get("version_source") == "release"
+                or component["source"].get("version_source") == "release")
             records[name] = {"sha256": digest, "size": staged_files[name].stat().st_size,
-                             "version": version_text(actual) if actual else version_text(candidate["version"])}
+                             "version": version_text(candidate["version"])
+                                        if release_versioned
+                                        else (version_text(actual) if actual else version_text(candidate["version"]))}
         if progress:
             progress(0, 0)  # let the UI switch from "Downloading" to "Installing"
         atomic_install(self.out_dir, staged_files)
@@ -1305,3 +1356,11 @@ class DllManager:
                 "button_text": "UPDATE" if (outdated or has_any) else "DOWNLOAD",
             })
         return warnings
+
+
+def installed_release_version(root, component_id, name):
+    """Module-level helper for UI code reading a release-versioned installed runtime."""
+    try:
+        return DllManager(root).installed_release_version(component_id, name)
+    except (DllError, OSError):
+        return None

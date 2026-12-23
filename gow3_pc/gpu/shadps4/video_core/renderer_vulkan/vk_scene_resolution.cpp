@@ -10,6 +10,7 @@
 #include "video_core/host_shaders/depth_stencil_bits_frag.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
 #include "gow3_toggles.h"
+#include "gow3_settings.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -212,10 +213,23 @@ void SceneTargets::Copy(Entry& e, VideoCore::Image& original, bool to_native) {
             .dstOffsets = std::array{vk::Offset3D{}, to_native ? native : reduced},
         };
         // Nearest preserves depth/stencil and avoids assuming linear blit support for
-        // integer G-buffer formats. FSR reconstructs color at the HDR scene boundary.
-        scheduler.Record([src,dst,region](vk::CommandBuffer cmd) {
+        // integer G-buffer formats. Scene colour uses a linear resolve when supported:
+        // without temporal reconstruction (Off or TAA at reduced Render resolution) a nearest
+        // resolve turned every scene sample into a hard block, which looked like a pixelation
+        // filter over the native frame instead of a lower render resolution.
+        const auto format = original.backing->image.image_ci.format;
+        const bool float_or_8bit_color =
+            format == vk::Format::eR16G16B16A16Sfloat || format == vk::Format::eR8G8B8A8Unorm ||
+            format == vk::Format::eR8G8B8A8Srgb || format == vk::Format::eB8G8R8A8Unorm ||
+            format == vk::Format::eB8G8R8A8Srgb;
+        const bool linear = to_native && aspect == vk::ImageAspectFlagBits::eColor &&
+                            float_or_8bit_color &&
+                            bool(Features(format) &
+                                 vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
+        const auto filter = linear ? vk::Filter::eLinear : vk::Filter::eNearest;
+        scheduler.Record([src,dst,region,filter](vk::CommandBuffer cmd) {
             cmd.blitImage(src, vk::ImageLayout::eTransferSrcOptimal, dst,
-                          vk::ImageLayout::eTransferDstOptimal, region, vk::Filter::eNearest);
+                          vk::ImageLayout::eTransferDstOptimal, region, filter);
         });
     }
     if (to_native) e.state.Resolved(); else e.state.CopiedToProxy();

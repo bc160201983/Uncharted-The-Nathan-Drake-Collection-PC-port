@@ -131,11 +131,6 @@ bool CanBlitToSwapchain(const vk::PhysicalDevice physical_device, vk::Format for
     };
 }
 
-[[nodiscard]] vk::ImageBlit MakeImageBlitStretch(s32 frame_width, s32 frame_height,
-                                                 s32 swapchain_width, s32 swapchain_height) {
-    return MakeImageBlit(frame_width, frame_height, swapchain_width, swapchain_height, 0, 0);
-}
-
 static vk::Rect2D FitImage(s32 frame_width, s32 frame_height, s32 swapchain_width,
                            s32 swapchain_height) {
     float frame_aspect = static_cast<float>(frame_width) / frame_height;
@@ -162,6 +157,30 @@ static vk::Rect2D FitImage(s32 frame_width, s32 frame_height, s32 swapchain_widt
 
     return MakeImageBlit(frame_width, frame_height, dst_rect.extent.width, dst_rect.extent.height,
                          dst_rect.offset.x, dst_rect.offset.y);
+}
+
+[[nodiscard]] vk::ImageBlit MakeImageBlitCrop(const Gow3Thumbnail::Crop& crop, s32 dst_width,
+                                              s32 dst_height) {
+    const s32 src_left = s32(crop.x);
+    const s32 src_top = s32(crop.y);
+    return vk::ImageBlit{
+        .srcSubresource = MakeImageSubresourceLayers(),
+        .srcOffsets =
+            std::array{
+                vk::Offset3D{.x = src_left, .y = src_top, .z = 0},
+                vk::Offset3D{
+                    .x = src_left + s32(crop.width),
+                    .y = src_top + s32(crop.height),
+                    .z = 1,
+                },
+            },
+        .dstSubresource = MakeImageSubresourceLayers(),
+        .dstOffsets =
+            std::array{
+                vk::Offset3D{.x = 0, .y = 0, .z = 0},
+                vk::Offset3D{.x = dst_width, .y = dst_height, .z = 1},
+            },
+    };
 }
 
 // gow3: screenshot capture and ImGui overlays removed; the port presents directly.
@@ -2205,13 +2224,19 @@ void Presenter::PresentLoadingFrame() {
     present_scheduler.Finish();
 }
 
-// gow3 3 Nov 2026: the save list's pictures (gow3_thumbnail.h). The game frame (in
-// TransferSrcOptimal after its blit to the swapchain) is scaled into a small RGBA8 image, which is
-// copied to a mapped buffer; ReadThumbnail takes it once that frame's present has finished. The
-// overlay is drawn later, straight into the swapchain image, so it is never in the picture.
+// gow3 3 Nov 2026: the save list's pictures (gow3_thumbnail.h). The game frame's centred region
+// with the picture's aspect ratio (in TransferSrcOptimal after its blit to the swapchain) is
+// scaled into a small RGBA8 image, which is copied to a mapped buffer; ReadThumbnail takes it once
+// that frame's present has finished. Other aspect ratios lose rows or columns instead of being
+// stretched. The overlay is drawn later, straight into the swapchain image, so it is never in the
+// picture.
 void Presenter::CaptureThumbnail(vk::CommandBuffer cmdbuf, const Frame* frame) {
     using Gow3Thumbnail::Height;
     using Gow3Thumbnail::Width;
+    const Gow3Thumbnail::Crop crop = Gow3Thumbnail::CentreCrop(frame->width, frame->height);
+    if (crop.width == 0 || crop.height == 0) {
+        return;
+    }
     const vk::Device device = instance.GetDevice();
     const vk::Format frame_format = swapchain.GetSurfaceFormat().format;
     // An sRGB frame into an sRGB picture: the bytes stay as shown (a UNORM one would darken it).
@@ -2288,7 +2313,7 @@ void Presenter::CaptureThumbnail(vk::CommandBuffer cmdbuf, const Frame* frame) {
                            {}, {}, {}, to_dst);
     cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, thumbnail.image,
                      vk::ImageLayout::eTransferDstOptimal,
-                     MakeImageBlitStretch(frame->width, frame->height, Width, Height), vk::Filter::eLinear);
+                     MakeImageBlitCrop(crop, s32(Width), s32(Height)), vk::Filter::eLinear);
     const vk::ImageMemoryBarrier to_src{
         .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
         .dstAccessMask = vk::AccessFlagBits::eTransferRead,

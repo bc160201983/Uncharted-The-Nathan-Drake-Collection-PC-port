@@ -46,6 +46,9 @@ std::string InstallHint(bool framegen = false);
 /// module state; switching force_lite unloads/reloads the DLL when no context is live.
 std::vector<Version> QueryUpscaleVersions(const Instance& instance, bool force_lite,
                                           std::string* problem = nullptr);
+/// Query the separately bundled MIT-licensed DittoSR Vulkan provider (dittosr_vk.dll).
+std::vector<Version> QueryDittoVersions(const Instance& instance,
+                                        std::string* problem = nullptr);
 std::vector<Version> QueryFrameGenVersions(const Instance& instance,
                                            std::string* problem = nullptr);
 
@@ -61,6 +64,7 @@ public:
         Fsr3,
         Fsr4,
         Fsr4Lite,
+        Ditto,
     };
 
     struct Frame {

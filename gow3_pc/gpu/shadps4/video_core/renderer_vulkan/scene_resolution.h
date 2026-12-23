@@ -17,6 +17,11 @@ inline Size ForPreset(int preset, Size output = {}) {
     return {uint32_t(std::max(1l, std::lround(output.width / scale / 2)) * 2),
             uint32_t(std::max(1l, std::lround(output.height / scale / 2)) * 2)};
 }
+inline Size ForPercent(int percent, Size output = {}) {
+    const double scale = std::clamp(percent, 20, 100) / 100.0;
+    return {uint32_t(std::max(1l, std::lround(output.width * scale / 2.0)) * 2),
+            uint32_t(std::max(1l, std::lround(output.height * scale / 2.0)) * 2)};
+}
 constexpr uint32_t Pack(Size size) { return size.width | (size.height << 16); }
 constexpr Size Unpack(uint32_t packed) {
     return packed ? Size{packed & 65535u, packed >> 16} : Size{};

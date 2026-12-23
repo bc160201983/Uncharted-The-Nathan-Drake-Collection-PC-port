@@ -51,10 +51,12 @@ bool CreateBuffer(const Instance& instance, vk::DeviceSize size, bool host, vk::
 
 ObjectMotion::ObjectMotion(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_} {
-    // Pipeline selection limits the extra attachment and vertex stores to likely
-    // animated draws. A setting or environment override can still disable the path.
-    if (!Gow3Settings::Get().object_motion ||
-        Gow3Settings::Get().upscaler == Gow3Settings::UpscalerOff) {
+    // Pipeline selection limits the extra attachment and vertex stores to likely animated
+    // draws. Do not gate construction on the startup upscaler: a game launched with Off (or
+    // TAA) can switch to a temporal upscaler live, and disabling the buffers at construction
+    // left character/object motion vectors unavailable forever (camera-only motion made
+    // animated geometry smear/shimmer under every non-DLSS temporal path).
+    if (!Gow3Settings::Get().object_motion) {
         std::puts("Object motion: off (enable in menu or GOW3_OBJECT_MOTION=1)");
         return;
     }

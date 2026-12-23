@@ -1,10 +1,13 @@
 """Launcher XeSS option and runtime version picker (launcher/uncharted_launcher.pyw)."""
 import importlib.machinery
 import importlib.util
+import hashlib
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = REPO_ROOT / "launcher" / "uncharted_launcher.pyw"
@@ -68,6 +71,24 @@ class LauncherXessTest(unittest.TestCase):
         for choice in ("off", "taa", "fsr1"):
             self.assertEqual(self.display.aa_sharpen_effective(True, 0.3, choice, False),
                              (False, 0.0))
+
+    def test_xess_label_uses_recorded_sdk_3_0_2_release_version(self):
+        data = b"MZ" + b"x" * 32
+        path = self.out / "libxess.dll"
+        path.write_bytes(data)
+        state = self.root / "analysis" / "uncharted-user" / "vendor-dlls.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"schema": 1, "components": {"intel_xess": {
+            "version": "3.0.2",
+            "files": {"libxess.dll": {"version": "2.0.2.68",
+                                      "sha256": hashlib.sha256(data).hexdigest(),
+                                      "size": len(data)}}}}}), encoding="utf-8")
+        with mock.patch.object(self.display.dlls, "read_file_version",
+                               return_value=(2, 0, 2, 68)):
+            self.assertEqual(self.display.xess_runtime_version(self.root), "3.0.2")
+            self.assertEqual(self.display.xess_label(self.root), "XeSS 3.0.2")
+            path.write_bytes(data + b"manual replacement")
+            self.assertEqual(self.display.xess_runtime_version(self.root), "2.0.2.68")
 
 
 if __name__ == "__main__":

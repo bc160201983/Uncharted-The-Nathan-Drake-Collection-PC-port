@@ -287,13 +287,21 @@ float CameraMotion::Near() const noexcept {
 }
 
 std::array<std::array<float, 4>, 3> CameraMotion::TaaDepthParameters() const noexcept {
+    // No usable camera pair: identity depth (expected previous depth == current depth, same
+    // screen position). Zeroed projection parameters would make the TAA shader divide by zero
+    // and reject every non-sky pixel's history; no motion is already what camera_motion.comp
+    // writes for an invalid velocity camera, so history can still accumulate.
+    const std::array<std::array<float, 4>, 3> identity{
+        std::array<float, 4>{1.0f, 1.0f, 0.0f, 1.0f},
+        std::array<float, 4>{1.0f, 1.0f, 0.0f, 1.0f},
+        std::array<float, 4>{0.0f, 0.0f, 1.0f, 0.0f}};
     if (velocity_mode) {
         // gow3: the velocity pass's camera in taa.comp's terms: view z = w / (depth - z) and view
         // xy = ndc xy z / proj xy (the frustum is centred: c0 / 2 + c2 = 0), the previous view z
         // is the previous clip w row, and the projection's depth terms stay the same.
         const auto& camera = velocity_camera;
         if (!camera.valid || camera.uv_to_view[0] == 0.0f || camera.uv_to_view[1] == 0.0f) {
-            return {};
+            return identity;
         }
         const std::array<float, 4> proj{2.0f / camera.uv_to_view[0],
                                         -2.0f / camera.uv_to_view[1], camera.depth_to_z[0],
@@ -301,6 +309,9 @@ std::array<std::array<float, 4>, 3> CameraMotion::TaaDepthParameters() const noe
         return {proj, proj,
                 {camera.to_previous_clip[8], camera.to_previous_clip[9],
                  camera.to_previous_clip[10], camera.to_previous_clip[11]}};
+    }
+    if (!current.valid || !previous.valid) {
+        return identity;
     }
     const auto transform = Multiply(previous.view, current.inv_view);
     return {current.proj, previous.proj,

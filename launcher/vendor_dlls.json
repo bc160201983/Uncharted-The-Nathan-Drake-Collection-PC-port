@@ -98,6 +98,7 @@
         "repo": "intel/xess",
         "tag_pattern": "^v(?P<version>\\d+(?:\\.\\d+){1,3})$",
         "asset_pattern": "^XeSS_SDK_(?P<version>\\d+(?:\\.\\d+){1,3})\\.zip$",
+        "version_source": "release",
         "members": {
           "libxess.dll": "libxess.dll"
         }
