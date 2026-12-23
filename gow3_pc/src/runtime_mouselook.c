@@ -284,19 +284,167 @@ static void *steer_camera(const SteerFields *g, const Steer *s, unsigned char *c
     return copy;
 }
 static FrameTurn u3_frame, u2_frame;
-/* gow3 22 Dec 2026: U3's follow camera smooths its position (+0x7680, with velocity +0x7670)
- * towards the orbit point (+0x7650) with a critically damped spring. A fast mouse turn moves the
- * orbit point much farther in one frame than the spring allows, so after the mouse stops the
- * camera keeps sliding/swaying to catch up. The update itself has an immediate-snap path (gated
- * by camera byte +0x76a0) that sets its spring rate to 550; but that byte is also read by the
- * camera state predicate at 0x4e33c0, so it is not repurposed here. Instead this per-frame pulse
- * is consumed by a patch at 0x4e975e which takes only the update's own snap path. */
-static volatile unsigned char u3_mouse_snap;
-/* U2 (1.02) has the same position spring (update 0x42d940: target +0x9d50, velocity +0x9d60,
- * smoothed position +0x9d70, rate +0x9ef4) but no separate snap flag. While this pulse is set,
- * the guarded patch at 0x42e085 feeds the spring the same 550 rate the U3 game uses for its
- * immediate-position path, instead of the normal 35..250 orbit-smoothing rate. */
-static volatile unsigned char u2_mouse_snap;
+/* Uncharted 2 and 3 follow cameras (gow3 23 Dec 2026; adapted from Mevlock's verified
+ * BB_MOUSELOOK_U2_SPRING_FIX / BB_MOUSELOOK_U3_SPRING_FIX, commits d8fd3e97, c0e11b2c and
+ * d50877ec): the view turns with the mouse at once, but the camera position is a critically
+ * damped spring trailing the desired orbit position (U2: position +0x9d70, velocity +0x9d60,
+ * target +0x9d50 at update 0x42d940; U3: position +0x7680, velocity +0x7670, target +0x7650 at
+ * update 0x4e8e40). A fast flick therefore left the position spring behind, so the view drifted
+ * around the pivot for up to half a second after the direction stopped. Applying the mouse turn
+ * to the spring's state as well removes that lag without bypassing its damping: walking bob,
+ * wall pull and ordinary view smoothing keep working. */
+typedef ABI void *(*U2CurveFn)(float *out, void *camera, float position);
+typedef ABI void *(*U3TargetFn)(float *out, void *camera, const float *pivot, const float *dir,
+                               float position, float scale);
+typedef struct {
+    const unsigned char *camera;
+    float move[3];       /* the turn's part of the last move given (world units) */
+    float before, after; /* the direction's heading (radians) before and after that turn */
+    uint64_t at_us;      /* when */
+    int64_t frame;       /* the game's clock then (-1: unknown) */
+} SpringMove;
+static SpringMove u2_spring_last[4], u3_spring_last[4]; /* one per camera of a blend */
+static SpringMove *spring_slot(SpringMove *table, const unsigned char *camera, int create) {
+    SpringMove *oldest = &table[0];
+    for (unsigned i = 0; i < 4; ++i) {
+        if (table[i].camera == camera) return &table[i];
+        if (table[i].at_us < oldest->at_us) oldest = &table[i];
+    }
+    return create ? oldest : NULL;
+}
+/* The game's function in a vtable slot when it is the follow camera's own (expected: image
+ * offset), else 0. */
+static uintptr_t follow_fn(const unsigned char *camera, unsigned slot, uint64_t expected) {
+    const uintptr_t *vt = *(const uintptr_t *const *)camera;
+    const uintptr_t fn = vt ? vt[slot / 8] : 0;
+    return expected && fn == (uintptr_t)(image + expected) ? fn : 0;
+}
+/* U2's orbit target offset for a direction and vertical-curve position. */
+static int u2_target_offset(unsigned char *camera, const float *dir, float position, float *out) {
+    const uintptr_t fn = follow_fn(camera, 0x1c8, 0x428750);
+    const float scale = *(const float *)(camera + 0x9e58);
+    if (!fn || !isfinite(scale) || scale <= 0.0f || scale > 20.0f) return 0;
+    _Alignas(16) float o[4];
+    ((U2CurveFn)fn)(o, camera, position);
+    out[0] = dir[0] * o[0] * scale;
+    out[1] = o[1] * scale;
+    out[2] = dir[2] * o[0] * scale;
+    return isfinite(out[0]) && isfinite(out[1]) && isfinite(out[2]);
+}
+/* U3's target function (also accounts for the wall pull toward its pivot). */
+static int u3_target_offset(unsigned char *camera, const float *dir, float position, float *out) {
+    const uintptr_t fn = follow_fn(camera, 0x2a8, 0x4e4020);
+    const float scale = *(const float *)(camera + 0x7740);
+    if (!fn || !isfinite(scale) || scale <= 0.0f || scale > 20.0f) return 0;
+    _Alignas(16) float pivot[4] = {0.0f, 0.0f, 0.0f, 0.0f}, d[4] = {dir[0], dir[1], dir[2], 0.0f}, o[4];
+    ((U3TargetFn)fn)(o, camera, pivot, d, position, scale);
+    memcpy(out, o, 3 * sizeof(float));
+    return isfinite(out[0]) && isfinite(out[1]) && isfinite(out[2]);
+}
+typedef struct {
+    unsigned pos, vel, target, pivot;
+    int rotate, target_late;
+} SpringFields;
+static const SpringFields
+    u2_spring_fields = {0x9d70, 0x9d60, 0x9d50, 0x12a0, 0, 0},
+    u3_spring_fields = {0x7680, 0x7670, 0x7650, 0xfd0, 1, 1};
+static uint64_t now_us(void);
+static float wrap_angle(float a);
+static void rotate_xz(float *v, float angle) {
+    const float c = cosf(angle), s = sinf(angle);
+    const float x = v[0], z = v[2];
+    v[0] = x * c + z * s;
+    v[2] = z * c - x * s;
+}
+/* U3 pulls its target toward the pivot in front of a wall after its target function: measure that
+ * radial factor when the offsets line up with the game's; U2 uses 1. */
+static float spring_pull(const unsigned char *camera, const SpringFields *g, const float *a) {
+    const float *t = (const float *)(camera + g->target), *p = (const float *)(camera + g->pivot);
+    const float dx = t[0] - p[0], dz = t[2] - p[2];
+    const float la = sqrtf(a[0] * a[0] + a[2] * a[2]), ld = sqrtf(dx * dx + dz * dz);
+    if (!(la > 0.05f) || !isfinite(ld)) return 0.0f;
+    const float cross = fabsf(dx * a[2] - dz * a[0]) / la, dot = dx * a[0] + dz * a[2];
+    if (dot <= 0.0f || cross > 0.05f * la + 0.02f) return 0.0f;
+    const float k = ld / la;
+    return k < 1.2f ? k : 0.0f;
+}
+/* Before this camera's next mouse turn: if the game put the last turn back (a chase camera), undo
+ * the part of the position move that belonged to that turn. */
+static void spring_settle(SpringMove *table, unsigned char *camera, unsigned pos, const float *dir, int64_t frame) {
+    SpringMove *m = spring_slot(table, camera, 0);
+    if (!m) return;
+    m->camera = NULL;
+    const uint64_t age = now_us() - m->at_us;
+    if (age > 60000 || (frame >= 0 && m->frame >= 0 && frame == m->frame)) return;
+    const float turn = wrap_angle(m->after - m->before);
+    if (fabsf(turn) < 1e-5f) return;
+    float kept = wrap_angle(atan2f(dir[0], dir[2]) - m->before) / turn;
+    if (!isfinite(kept) || kept >= 0.98f) return; /* kept: the game's own swing is just the spring */
+    if (kept < 0.0f) kept = 0.0f;
+    float *p = (float *)(camera + pos);
+    for (unsigned i = 0; i < 3; ++i) p[i] -= m->move[i] * (1.0f - kept);
+}
+/* After the mouse turned dir from dir_before (and the curve position changed):
+ * - U3 rotates the smoothed position and velocity (and updates the target) about the pivot by
+ *   the turn; a radial wall-pull lag stays radial. Height/distance changes are not forced through
+ *   the spring (including the vertical arc caused 3-19% pitch overshoot in upstream tests).
+ * - U2 moves the smoothed position by the target's change in direction and height (the spring is
+ *   linear, no rotation about an exact pivot), damping unchanged. */
+static void spring_follow(SpringMove *table, unsigned char *camera, const SpringFields *g,
+                          int (*offset)(unsigned char *, const float *, float, float *),
+                          const float *dir_before, const float *dir, float position_before,
+                          float position, int64_t frame) {
+    float a[3], b[3];
+    if (!offset(camera, dir_before, position_before, a) || !offset(camera, dir, position, b)) return;
+    const float k = g->rotate ? spring_pull(camera, g, a) : 1.0f;
+    if (!(k > 0.0f)) return;
+    float *p = (float *)(camera + g->pos), *v = (float *)(camera + g->vel);
+    const float *c = (const float *)(camera + g->pivot);
+    for (unsigned i = 0; i < 3; ++i)
+        if (!isfinite(p[i]) || !isfinite(v[i]) || !isfinite(c[i])) return;
+    const float angle = wrap_angle(atan2f(dir[0], dir[2]) - atan2f(dir_before[0], dir_before[2]));
+    float r[3] = {p[0] - c[0], 0.0f, p[2] - c[2]}, ra[3] = {a[0], 0.0f, a[2]};
+    if (r[0] * r[0] + r[2] * r[2] > 400.0f) return;
+    rotate_xz(r, angle);
+    rotate_xz(ra, angle);
+    float next[3] = {c[0] + r[0] + (b[0] - ra[0]) * k, p[1] + (b[1] - a[1]) * k,
+                     c[2] + r[2] + (b[2] - ra[2]) * k};
+    if (!g->rotate)
+        for (unsigned i = 0; i < 3; ++i) next[i] = p[i] + b[i] - a[i];
+    float move[3];
+    for (unsigned i = 0; i < 3; ++i) move[i] = next[i] - p[i];
+    if (!isfinite(move[0]) || !isfinite(move[1]) || !isfinite(move[2]) ||
+        move[0] * move[0] + move[1] * move[1] + move[2] * move[2] > 400.0f)
+        return;
+    const float p0[3] = {p[0], p[1], p[2]};
+    memcpy(p, next, sizeof(next));
+    if (g->rotate) rotate_xz(v, angle);
+    if (g->target_late) {
+        float *t = (float *)(camera + g->target);
+        float rt[3] = {t[0] - c[0], 0.0f, t[2] - c[2]};
+        rotate_xz(rt, angle);
+        t[0] = c[0] + rt[0] + (b[0] - ra[0]) * k;
+        t[1] += (b[1] - a[1]) * k;
+        t[2] = c[2] + rt[2] + (b[2] - ra[2]) * k;
+    }
+    SpringMove *m = spring_slot(table, camera, 1);
+    m->camera = camera;
+    if (g->rotate) {
+        m->move[0] = c[0] + r[0] - p0[0];
+        m->move[1] = 0.0f;
+        m->move[2] = c[2] + r[2] - p0[2];
+    } else {
+        m->move[0] = ra[0] - a[0];
+        m->move[1] = 0.0f;
+        m->move[2] = ra[2] - a[2];
+    }
+    m->before = atan2f(dir_before[0], dir_before[2]);
+    m->after = atan2f(dir[0], dir[2]);
+    m->at_us = now_us();
+    m->frame = frame;
+}
+static int64_t u3_clock_ticks(void) { return *(const int *)(image + u3_steer_fields.clock); }
+static int64_t u2_clock_ticks(void) { return *(const int *)(image + u2_steer_fields.clock); }
 /* Uncharted 3 (1.02), camera input at 0x4e42f0(camera, look direction, stick input, ...):
  * yaw rotates the look direction (x, y, z, 0) about +Y by -stickX * ramp * scale * dt degrees;
  * pitch is a 0..1 position on the camera's vertical curve, stepped by the game's own function
@@ -309,7 +457,6 @@ static ABI void *u3_camera_input(unsigned char *camera, float *look, void *stick
     float dx = 0, dy = 0;
     char mode = '-';
     const int took = frame_take(&u3_frame, camera, &dx, &dy, &mode);
-    u3_mouse_snap = took && (dx != 0.0f || dy != 0.0f);
     if (mode != 's' && camera) {
         const float *f = (const float *)camera;
         steer_update(&u3_steer, took ? dx : 0.0f, look_scale(), *(const float *)(image + 0x17b4c2c),
@@ -322,9 +469,13 @@ static ABI void *u3_camera_input(unsigned char *camera, float *look, void *stick
     mouse_trace("u3f", camera, 1, dir_heading(look), camera ? *(const float *)(camera + 0x7874) : 0.0f, dx, dy, mode);
     void *const steered = steer_camera(&u3_steer_fields, &u3_steer, camera, stick);
     mouse_steering = steering_now(&u3_steer);
+    const int spring = camera && look == (float *)(camera + 0x78c0);
+    if (spring) spring_settle(u3_spring_last, camera, 0x7680, look, u3_clock_ticks());
     if (!took || (dx == 0.0f && dy == 0.0f) || !camera || !look) {
         return steered ? steered : scale_stick(stick);
     }
+    const float dir_before[3] = {look[0], look[1], look[2]};
+    const float position_before = *(const float *)(camera + 0x7874);
     game_invert(u3_invert_flags(camera), &dx, &dy);
     const float per_count = look_scale();
     if (dx != 0.0f) {
@@ -347,6 +498,10 @@ static ABI void *u3_camera_input(unsigned char *camera, float *look, void *stick
                 *pitch = next;
             }
         }
+    }
+    if (spring) {
+        spring_follow(u3_spring_last, camera, &u3_spring_fields, u3_target_offset, dir_before, look,
+                      position_before, position_before, u3_clock_ticks());
     }
     return steered ? steered : scale_stick(stick);
 }
@@ -371,7 +526,6 @@ static ABI void *u2_camera_input(unsigned char *camera, float *look, void *stick
     float dx = 0, dy = 0;
     char mode = '-';
     const int took = frame_take(&u2_frame, camera, &dx, &dy, &mode);
-    u2_mouse_snap = took && (dx != 0.0f || dy != 0.0f);
     const float *tune = camera ? *(const float *const *)(camera + 0x8d00) : NULL;
     if (mode != 's' && tune) {
         const float full_rate = tune[0x70 / 4] * *(const float *)(camera + 0x9fa8) * 0.017453292f;
@@ -384,9 +538,13 @@ static ABI void *u2_camera_input(unsigned char *camera, float *look, void *stick
     mouse_trace("u2f", camera, 1, dir_heading(look), camera ? *(const float *)(camera + 0x9e60) : 0.0f, dx, dy, mode);
     void *const steered = steer_camera(&u2_steer_fields, &u2_steer, camera, stick);
     mouse_steering = steering_now(&u2_steer);
+    const int spring = camera && look == (float *)(camera + 0x9ec0);
+    if (spring) spring_settle(u2_spring_last, camera, 0x9d70, look, u2_clock_ticks());
     if (!took || (dx == 0.0f && dy == 0.0f) || !camera || !look) {
         return steered ? steered : scale_stick(stick);
     }
+    const float dir_before[3] = {look[0], look[1], look[2]};
+    const float position_before = *(const float *)(camera + 0x9e60);
     game_invert((const int *)(image + 0x105de9c), &dx, &dy);
     const float per_count = look_scale();
     if (dx != 0.0f) {
@@ -404,6 +562,10 @@ static ABI void *u2_camera_input(unsigned char *camera, float *look, void *stick
                 *(float *)(camera + 0x9e60) = next;
             }
         }
+    }
+    if (spring) {
+        spring_follow(u2_spring_last, camera, &u2_spring_fields, u2_target_offset, dir_before, look,
+                      position_before, *(const float *)(camera + 0x9e60), u2_clock_ticks());
     }
     return steered ? steered : scale_stick(stick);
 }
@@ -449,6 +611,11 @@ static uint64_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+static uint64_t now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
 }
 static void u1_debug(const char *site, const unsigned char *params, float dx, float dy) {
     static uint64_t last[2];
@@ -947,65 +1114,6 @@ static int patch_store_al(unsigned char *p, uint64_t at, uint32_t field) {
     emit_jump_back(p + n, at + sizeof(store));
     return patch_jump(at, sizeof(store), p);
 }
-/* U3 follow-camera update 0x4e975e:
- *     cmp byte ptr [r15 + 0x76a0], 0
- *     je  0x4e977b
- * 0x4e9768 is the game's own immediate-position path (spring rate 550). Replace only this test
- * with one that first consumes our per-frame mouse-turn pulse. The game's own +0x76a0 flag is
- * left unchanged for its other reader (the camera state predicate at 0x4e33c0). */
-static void install_u3_mouse_snap(void) {
-    static const unsigned char expected[] = {0x41, 0x80, 0xbf, 0xa0, 0x76, 0x00, 0x00, 0x00, 0x74, 0x13};
-    if (memcmp(image + 0x4e975e, expected, sizeof(expected))) return;
-    unsigned char *stub = runtime_near_image_alloc(4096, 1);
-    if (!stub) return;
-    unsigned n = 0;
-    stub[n++] = 0x48; stub[n++] = 0xb8; /* mov rax, &u3_mouse_snap */
-    const uint64_t pulse = (uint64_t)(uintptr_t)&u3_mouse_snap;
-    memcpy(stub + n, &pulse, 8);
-    n += 8;
-    stub[n++] = 0x80; stub[n++] = 0x38; stub[n++] = 0x00; /* cmp byte [rax], 0 */
-    stub[n++] = 0x74; stub[n++] = 17; /* je check_game (over mov + jmp) */
-    stub[n++] = 0xc6; stub[n++] = 0x00; stub[n++] = 0x00; /* mov byte [rax], 0 */
-    n += emit_jump_back(stub + n, 0x4e9768);
-    static const unsigned char check_game[] = {0x41, 0x80, 0xbf, 0xa0, 0x76, 0x00, 0x00, 0x00};
-    memcpy(stub + n, check_game, sizeof(check_game));
-    n += sizeof(check_game); /* cmp byte [r15 + 0x76a0], 0 */
-    stub[n++] = 0x75; stub[n++] = 14; /* jne force (over normal jump) */
-    n += emit_jump_back(stub + n, 0x4e977b);
-    n += emit_jump_back(stub + n, 0x4e9768);
-    if (!patch_jump(0x4e975e, sizeof(expected), stub)) return;
-    printf("Mouse look: Uncharted 3 camera position snaps to mouse turns (0x4e975e patched)\n");
-}
-/* U2 follow update 0x42e085: vmovss xmm2, [r15 + 0x9ef4] loads the position spring's rate.
- * Replace only that load with a stub: on a mouse-turn pulse use 550, otherwise execute the
- * original load. The game's camera state fields and flags are left alone. */
-static void install_u2_mouse_snap(void) {
-    static const unsigned char expected[] = {0xc4, 0xc1, 0x7a, 0x10, 0x97, 0xf4, 0x9e, 0x00, 0x00};
-    if (memcmp(image + 0x42e085, expected, sizeof(expected))) return;
-    unsigned char *stub = runtime_near_image_alloc(4096, 1);
-    if (!stub) return;
-    unsigned n = 0;
-    stub[n++] = 0x50; /* push rax */
-    stub[n++] = 0x48; stub[n++] = 0xb8; /* mov rax, &u2_mouse_snap */
-    const uint64_t pulse = (uint64_t)(uintptr_t)&u2_mouse_snap;
-    memcpy(stub + n, &pulse, 8);
-    n += 8;
-    stub[n++] = 0x80; stub[n++] = 0x38; stub[n++] = 0x00; /* cmp byte [rax], 0 */
-    stub[n++] = 0x74; stub[n++] = 27; /* je normal (over clear + 550 + jump) */
-    stub[n++] = 0xc6; stub[n++] = 0x00; stub[n++] = 0x00; /* mov byte [rax], 0 */
-    stub[n++] = 0xb8; uint32_t rate = 0x44098000u; /* mov eax, 550.0f */
-    memcpy(stub + n, &rate, 4);
-    n += 4;
-    stub[n++] = 0xc5; stub[n++] = 0xf9; stub[n++] = 0x6e; stub[n++] = 0xd0; /* vmovd xmm2, eax */
-    stub[n++] = 0x58; /* pop rax */
-    n += emit_jump_back(stub + n, 0x42e08e);
-    stub[n++] = 0x58; /* normal: pop rax */
-    memcpy(stub + n, expected, sizeof(expected));
-    n += sizeof(expected);
-    n += emit_jump_back(stub + n, 0x42e08e);
-    if (!patch_jump(0x42e085, sizeof(expected), stub)) return;
-    printf("Mouse look: Uncharted 2 camera position snaps to mouse turns (0x42e085 patched)\n");
-}
 /* Uncharted 1: the two stick reads after the follow camera's stick step (u1_stick_x_read) and the step's
  * "steering" result handed on at 0xb0204 (movzx edx, al; mov rdi, r13) with mouse_steering ORed in. */
 static void install_u1_patches(unsigned char *stub) {
@@ -1046,8 +1154,6 @@ static void install_u1_patches(unsigned char *stub) {
 }
 void runtime_mouselook_install_patches(void) {
     if (!image) return;
-    install_u3_mouse_snap();
-    install_u2_mouse_snap();
     if (!steer_enabled()) return;
     static const unsigned char u1_step_result[] = {0x0f, 0xb6, 0xd0, 0x4c, 0x89, 0xef};
     static const unsigned char u2_store[] = {0x88, 0x83, 0x71, 0x02, 0x00, 0x00};
