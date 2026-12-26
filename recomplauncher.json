@@ -48,7 +48,8 @@
       "0",
       "--collection-menu",
       "--game={input:game}"
-    ]
+    ],
+    "opens": "game"
   },
   "saves": [
     "{data}/analysis/uncharted-user/savedata"
