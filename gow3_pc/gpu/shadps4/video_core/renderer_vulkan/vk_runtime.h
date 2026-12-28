@@ -46,6 +46,14 @@ public:
     }
 
     void TickFrame();
+    /// gow3: release idle staging buffers when the device is out of memory.
+    u64 TrimStagingForPressure() {
+        return staging_pool.TrimForPressure();
+    }
+    /// gow3: release long-idle staging buffers while device memory stays above its pressure mark.
+    u64 TrimIdleStagingForPressure() {
+        return staging_pool.TrimIdleForPressure();
+    }
     SceneTargets* scene_targets = nullptr;
 
     void CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* dst,

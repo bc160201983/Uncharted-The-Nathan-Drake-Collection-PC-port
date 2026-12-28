@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "launcher"))
 import crash_report  # noqa: E402
+import crash_upload  # noqa: E402
 
 
 def _load(name, path):
@@ -364,7 +365,9 @@ class AutomatedCrashReportTests(unittest.TestCase):
             reason = ("The game crashed. A crash report was saved:\n" + str(report_path) +
                       "\nCrash dump: " + str(dump_path) + "\n\nFault: read access\n  host #0 gow3-probe.exe+0x1")
             fake = Fake(boot)
-            with mock.patch.object(launcher.messagebox, "showinfo") as showinfo, \
+            with mock.patch.dict(os.environ, {"GOW3_CRASH_UPLOAD": "0"}), \
+            mock.patch.object(crash_upload, "upload_text", side_effect=AssertionError("disabled upload must not be called")), \
+                    mock.patch.object(launcher.messagebox, "showinfo") as showinfo, \
                     mock.patch.object(launcher.webbrowser, "open", return_value=True) as browser, \
                     mock.patch.object(launcher.updater, "installed_version", return_value=(0, 9, 0)), \
                     mock.patch.object(launcher.os, "startfile", create=True):
@@ -416,7 +419,9 @@ class AutomatedCrashReportTests(unittest.TestCase):
             boot, report_path, _dump = self.make_files(folder, dump=False)
             reason = "The game crashed. A crash report was saved:\n" + str(report_path) + "\n\nFault: test"
             fake = Fake(boot)
-            with mock.patch.object(launcher.messagebox, "showwarning") as warning, \
+            with mock.patch.dict(os.environ, {"GOW3_CRASH_UPLOAD": "0"}), \
+            mock.patch.object(crash_upload, "upload_text", side_effect=AssertionError("disabled upload must not be called")), \
+                    mock.patch.object(launcher.messagebox, "showwarning") as warning, \
                     mock.patch.object(launcher.webbrowser, "open", return_value=False), \
                     mock.patch.object(launcher.os, "startfile", create=True):
                 launcher.Launcher.report_crash(fake, reason)
@@ -475,7 +480,9 @@ class AutomatedCrashReportTests(unittest.TestCase):
             reason = ("The game crashed. A crash report was saved:\n" + str(report_path) +
                       "\n\nFault: test")
             fake = Fake(boot)
-            with mock.patch.object(launcher.messagebox, "showinfo") as showinfo, \
+            with mock.patch.dict(os.environ, {"GOW3_CRASH_UPLOAD": "0"}), \
+            mock.patch.object(crash_upload, "upload_text", side_effect=AssertionError("disabled upload must not be called")), \
+                    mock.patch.object(launcher.messagebox, "showinfo") as showinfo, \
                     mock.patch.object(launcher.webbrowser, "open", return_value=True) as browser, \
                     mock.patch.object(launcher.updater, "installed_version", return_value=(0, 9, 2)):
                 launcher.Launcher.report_crash(fake, reason)
@@ -497,6 +504,132 @@ class AutomatedCrashReportTests(unittest.TestCase):
             self.assertNotIn("drag", message.lower())
             bundle = next(folder.glob("crash-report-*.md"))
             self.assertIn("OLDEST-UNIQUE-LINE", bundle.read_text(encoding="utf-8"))
+
+    def test_uploaded_report_links_permanent_paste_and_keeps_url_compact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, _dump = self.make_files(folder, dump=False)
+            boot.write_text("OLDEST-UNIQUE-LINE\n" + "log line\n" * 5000 +
+                            "NEWEST-UNIQUE-LINE\n", encoding="utf-8")
+            report_path.write_text("REPORT-FULL-MARKER\n" + "report line\n" * 1500,
+                                   encoding="utf-8")
+            link = "https://privatebin.mupim.ar/?abc123#key"
+            uploaded = {}
+
+            def uploader(text):
+                uploaded["text"] = text
+                return {"url": link, "server": "https://privatebin.mupim.ar/", "delete_url": None}
+
+            report = crash_report.build_report(
+                "The game crashed.\nFault: read access", boot_log=boot,
+                report_path=report_path, dump_path=_dump,
+                hardware={"OS": "Windows 11", "CPU": "Test CPU 8-core",
+                          "GPU": "Test GPU 16 GB", "RAM": "32.0 GiB"},
+                version="0.9.3", game="Uncharted 2: Among Thieves", game_version="01.02",
+                settings="hdr=1\nupscaler=dlss", upload_logs=True, uploader=uploader)
+            # The uploaded paste has the same complete title + body content as the local bundle.
+            self.assertTrue(uploaded["text"].startswith(f"# {report['title']}\n\n"))
+            for expected in ("Fault: read access", "OLDEST-UNIQUE-LINE", "NEWEST-UNIQUE-LINE",
+                             "REPORT-FULL-MARKER", "hdr=1", "Test GPU 16 GB",
+                             crash_report.ISSUE_TEMPLATE_URL):
+                self.assertIn(expected, uploaded["text"])
+            self.assertEqual(uploaded["text"], f"# {report['title']}\n\n" +
+                             crash_report._compose_body(
+                                 "The game crashed.\nFault: read access",
+                                 report["hardware"], report["files"], "0.9.3",
+                                 "Uncharted 2: Among Thieves", "01.02", "", "hdr=1\nupscaler=dlss",
+                                 "REPORT-FULL-MARKER\n" + "report line\n" * 1500,
+                                 "OLDEST-UNIQUE-LINE\n" + "log line\n" * 5000 +
+                                 "NEWEST-UNIQUE-LINE", dump_name="",
+                                 report_name=report_path.name, log_name=boot.name))
+            self.assertEqual(report["log_url"], link)
+            self.assertEqual(report["upload_error"], "")
+            phrase = ("Complete crash report and boot.log (client-side encrypted, stored "
+                      f"permanently): {link}")
+            self.assertIn(phrase, report["body"])
+            self.assertIn(phrase, report["url_body"])
+            self.assertIn("OLDEST-UNIQUE-LINE", report["body"])
+            self.assertIn("REPORT-FULL-MARKER", report["body"])
+            self.assertTrue(report["inline_prefilled"])
+            self.assertNotIn("OLDEST-UNIQUE-LINE", report["url_body"])
+            self.assertNotIn("REPORT-FULL-MARKER", report["url_body"])
+            self.assertLess(len(report["url_body"]), len(report["body"]))
+            url = crash_report.issue_url(report["title"], report["url_body"])
+            self.assertLessEqual(len(url), crash_report.MAX_URL_LENGTH)
+            prefilled = parse_qs(urlparse(url).query)["body"][0]
+            self.assertIn(phrase, prefilled)
+            self.assertIn("Crash details", prefilled)
+            self.assertIn("Test GPU 16 GB", prefilled)
+            self.assertNotIn("OLDEST-UNIQUE-LINE", prefilled)
+
+    def test_upload_logs_uses_crash_upload_module_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, _dump = self.make_files(folder, dump=False)
+            calls = []
+            module = mock.Mock()
+            link = "https://privatebin.mupim.ar/?xyz#key"
+
+            def fake_upload(text):
+                calls.append(text)
+                return {"url": link, "server": "https://privatebin.mupim.ar/"}
+
+            module.upload_text = fake_upload
+            with mock.patch.dict(sys.modules, {"crash_upload": module}):
+                report = crash_report.build_report(
+                    "The game crashed.", boot_log=boot, report_path=report_path,
+                    hardware={"OS": "Windows", "CPU": "CPU", "GPU": "GPU", "RAM": "RAM"},
+                    version="0.9.3", game="Uncharted 1", upload_logs=True)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("Crash report test body", calls[0])
+            self.assertIn("first line", calls[0])
+            self.assertEqual(report["log_url"], link)
+            self.assertTrue(report["inline_prefilled"])
+            self.assertIn(link, report["body"])
+            self.assertIn(link, report["url_body"])
+
+    def test_upload_failure_keeps_exact_offline_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, _dump = self.make_files(folder, dump=False)
+            boot.write_text("OLDEST-UNIQUE-LINE\n" + "log line\n" * 5000 +
+                            "NEWEST-UNIQUE-LINE\n", encoding="utf-8")
+            report_path.write_text("REPORT-FULL-MARKER\n" + "report line\n" * 1500,
+                                   encoding="utf-8")
+            kwargs = dict(
+                boot_log=boot, report_path=report_path, dump_path=_dump,
+                hardware={"OS": "Windows 11", "CPU": "CPU", "GPU": "GPU", "RAM": "RAM"},
+                version="0.9.3", game="Uncharted 3", settings="hdr=1")
+            offline = crash_report.build_report("The game crashed.\nFault: test", **kwargs)
+
+            def failing(text):
+                raise RuntimeError("network unavailable while sending " + text)
+
+            failed = crash_report.build_report("The game crashed.\nFault: test",
+                                               upload_logs=True, uploader=failing, **kwargs)
+            self.assertEqual(failed["log_url"], "")
+            self.assertIn("network unavailable", failed["upload_error"])
+            self.assertNotIn("REPORT-FULL-MARKER", failed["upload_error"])
+            self.assertNotIn("OLDEST-UNIQUE-LINE", failed["upload_error"])
+            self.assertEqual(failed["body"], offline["body"])
+            self.assertEqual(failed["url_body"], offline["url_body"])
+            self.assertEqual(failed["inline_prefilled"], offline["inline_prefilled"])
+            self.assertNotIn("Complete crash report and boot.log", failed["body"])
+
+    def test_offline_report_does_not_import_or_call_upload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, _dump = self.make_files(folder, dump=False)
+            module = mock.Mock()
+            module.upload_text.side_effect = AssertionError("upload must not be called")
+            with mock.patch.dict(sys.modules, {"crash_upload": module}):
+                report = crash_report.build_report(
+                    "The game crashed.", boot_log=boot, report_path=report_path,
+                    hardware={"OS": "Windows", "CPU": "CPU", "GPU": "GPU", "RAM": "RAM"},
+                    version="0.9.3", game="Uncharted 1")
+            self.assertEqual(report["log_url"], "")
+            self.assertEqual(report["upload_error"], "")
+            module.upload_text.assert_not_called()
 
     def test_fallback_text_has_links_and_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -571,7 +704,9 @@ class AutomatedCrashReportTests(unittest.TestCase):
             boot, report_path, _dump = self.make_files(folder, dump=False)
             reason = "The game crashed. A crash report was saved:\n" + str(report_path) + "\n\nFault: test"
             fake = Fake(boot)
-            with mock.patch.object(launcher.messagebox, "showwarning") as warning, \
+            with mock.patch.dict(os.environ, {"GOW3_CRASH_UPLOAD": "0"}), \
+            mock.patch.object(crash_upload, "upload_text", side_effect=AssertionError("disabled upload must not be called")), \
+                    mock.patch.object(launcher.messagebox, "showwarning") as warning, \
                     mock.patch.object(launcher.webbrowser, "open", return_value=False), \
                     mock.patch.object(launcher.os, "startfile", create=True), \
                     mock.patch.object(Path, "write_text", side_effect=OSError("read-only")):
@@ -582,6 +717,116 @@ class AutomatedCrashReportTests(unittest.TestCase):
             self.assertNotIn("saved crash-report file", text)
             self.assertNotIn("The complete report text is on your clipboard", text)
             self.assertIn("separate crash report window", text)
+
+    def _launcher_fake(self, log):
+        class Root:
+            clipboard = ""
+            def clipboard_clear(self): self.clipboard = ""
+            def clipboard_append(self, text): self.clipboard += text
+            def update_idletasks(self): pass
+
+        class Fake:
+            def __init__(self, log):
+                self.root = Root()
+                self.log = log
+            def latest_log(self): return self.log
+            def current_game(self): return {"name": "Uncharted 2", "key": "u2"}
+            def game_dir(self): return self.log.parent
+            def game_settings(self): return {}
+            def open_logs(self): pass
+            def copy_clipboard(self, text):
+                return launcher.Launcher.copy_clipboard(self, text)
+
+        return Fake(log)
+
+    def test_launcher_report_flow_links_permanent_encrypted_upload(self):
+        link = "https://privatebin.mupim.ar/?abc123#secretkey"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, _dump = self.make_files(folder, dump=False)
+            boot.write_text("LOG-MARKER\n" * 2000, encoding="utf-8")
+            reason = "The game crashed. A crash report was saved:\n" + str(report_path) + "\n\nFault: test"
+            fake = self._launcher_fake(boot)
+            with mock.patch.dict(os.environ, {"GOW3_CRASH_UPLOAD": "1"}), \
+                    mock.patch.object(crash_upload, "upload_text",
+                                      return_value={"url": link, "server": "https://privatebin.mupim.ar/"}) as upload, \
+                    mock.patch.object(launcher.messagebox, "showinfo") as showinfo, \
+                    mock.patch.object(launcher.webbrowser, "open", return_value=True) as browser, \
+                    mock.patch.object(launcher.os, "startfile", create=True):
+                launcher.Launcher.report_crash(fake, reason)
+            self.assertTrue(upload.called)
+            self.assertIn("Crash details", upload.call_args.args[0])
+            self.assertIn("LOG-MARKER", upload.call_args.args[0])
+            url = browser.call_args.args[0]
+            query = parse_qs(urlparse(url).query)
+            self.assertLessEqual(len(url), crash_report.MAX_URL_LENGTH)
+            self.assertIn(link, query["body"][0])
+            self.assertIn("client-side encrypted", query["body"][0])
+            self.assertIn(link, fake.root.clipboard)
+            message = showinfo.call_args.args[1]
+            self.assertIn("permanent, client-side encrypted", message)
+            self.assertIn("Keep the encrypted paste link", message)
+            bundle = next(folder.glob("crash-report-*.md"))
+            self.assertIn(link, bundle.read_text(encoding="utf-8"))
+
+    def test_launcher_report_flow_shows_upload_failure_note_and_falls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, _dump = self.make_files(folder, dump=False)
+            reason = "The game crashed. A crash report was saved:\n" + str(report_path) + "\n\nFault: test"
+            fake = self._launcher_fake(boot)
+            failure = crash_upload.UploadError("all PrivateBin servers failed")
+            with mock.patch.dict(os.environ, {"GOW3_CRASH_UPLOAD": "1"}), \
+                    mock.patch.object(crash_upload, "upload_text", side_effect=failure), \
+                    mock.patch.object(launcher.messagebox, "showinfo") as showinfo, \
+                    mock.patch.object(launcher.webbrowser, "open", return_value=True) as browser, \
+                    mock.patch.object(launcher.updater, "installed_version", return_value=(0, 9, 3)), \
+                    mock.patch.object(launcher.os, "startfile", create=True):
+                launcher.Launcher.report_crash(fake, reason)
+            message = showinfo.call_args.args[1]
+            self.assertIn("Log upload failed", message)
+            self.assertIn("all PrivateBin servers failed", message)
+            self.assertIn("complete report already filled in", message)
+            query = parse_qs(urlparse(browser.call_args.args[0]).query)
+            self.assertIn("boot.log", query["body"][0])
+
+    def test_upload_disabled_by_env_skips_upload_without_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, dump_path = self.make_files(folder)
+            with mock.patch.dict(os.environ, {"GOW3_CRASH_UPLOAD": "0"}), \
+                    mock.patch.object(crash_upload, "upload_text",
+                                      side_effect=AssertionError("must not upload")):
+                report = crash_report.build_report(
+                    "The game crashed.\nFault: read access", boot_log=boot,
+                    report_path=report_path, dump_path=dump_path,
+                    hardware={"OS": "Windows 11", "CPU": "Test CPU", "GPU": "Test GPU",
+                              "RAM": "16 GiB"},
+                    version="0.9.3", game="Uncharted 2", upload_logs=True)
+            self.assertEqual(report["log_url"], "")
+            self.assertEqual(report["upload_error"], "")
+            self.assertIn("Crash report test body", report["body"])
+
+    def test_uploaded_url_body_keeps_link_even_for_very_long_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            boot, report_path, _dump = self.make_files(folder, dump=False)
+            boot.write_text("LOG\n" * 5000, encoding="utf-8")
+            report_path.write_text("REPORT\n" * 3000, encoding="utf-8")
+            link = "https://privatebin.example/?" + "a" * 4800 + "#key"
+            report = crash_report.build_report(
+                "The game crashed.\nFault: read access", boot_log=boot,
+                report_path=report_path,
+                hardware={"OS": "Windows 11", "CPU": "Test CPU", "GPU": "Test GPU",
+                          "RAM": "16 GiB"},
+                version="0.9.3", game="Uncharted 2",
+                uploader=lambda text: {"url": link})
+            self.assertEqual(report["log_url"], link)
+            self.assertIn(link, report["url_body"])
+            self.assertTrue(report["inline_prefilled"])
+            url = crash_report.issue_url(report["title"], report["url_body"])
+            self.assertLessEqual(len(url), crash_report.MAX_URL_LENGTH)
+            self.assertIn("privatebin.example", url)
 
     def test_crash_report_paths_from_launcher_reason(self):
         report, dump = launcher.crash_report_paths(

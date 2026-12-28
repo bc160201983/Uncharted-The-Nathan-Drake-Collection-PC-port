@@ -238,7 +238,13 @@ s32 PS4_SYSV_ABI sceVideodec2Flush(OrbisVideodec2Decoder decoder,
         return ORBIS_VIDEODEC2_ERROR_STRUCT_SIZE;
     }
 
-    return decoder->Flush(*frame_buffer, *output_info);
+    const s32 result = decoder->Flush(*frame_buffer, *output_info);
+    if (result == ORBIS_OK && output_info->is_valid) {
+        Gow3Movie::NoteDecodedFrame(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+    return result;
 }
 
 s32 PS4_SYSV_ABI sceVideodec2Reset(OrbisVideodec2Decoder decoder) {

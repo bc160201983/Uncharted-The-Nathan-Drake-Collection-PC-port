@@ -601,6 +601,10 @@ public:
     /// (VK_EXT_memory_budget: what this process can use now, other processes included).
     [[nodiscard]] u64 GetDeviceMemoryBudgetNow() const;
 
+    /// gow3: both readings from one driver query so the usage and budget thresholds come from
+    /// the same snapshot.
+    void GetDeviceMemoryUsageAndBudget(u64& usage, u64& budget) const;
+
     /// gow3 1 Nov 2026 (2 GB cards): GOW3_VRAM_REPORT=<file>: what the VMA allocator holds in
     /// video memory (blocks vs allocations, per memory type) printed, and its full allocation
     /// list (vmaBuildStatsString) written to <file>. A test aid.

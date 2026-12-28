@@ -58,9 +58,10 @@ if (GOW3_PGO STREQUAL "generate" AND GOW3_PGO_CLANG)
     # writes under GOW3_PGO_DIR. gow3gpu.cpp writes and resets counters every 30 s so a run
     # ending through _exit still leaves a usable profile without double-counting snapshots.
     file(MAKE_DIRECTORY "${GOW3_PGO_DIR}")
+    file(TO_CMAKE_PATH "${GOW3_PGO_DIR}" gow3_pgo_dir_native)
     add_compile_options(-fprofile-generate=${GOW3_PGO_DIR} -fprofile-update=atomic)
     add_link_options(-fprofile-generate=${GOW3_PGO_DIR})
-    add_compile_definitions(GOW3_PGO_GENERATE GOW3_PGO_CLANG)
+    add_compile_definitions(GOW3_PGO_GENERATE GOW3_PGO_CLANG "GOW3_PGO_DIR_PATH=\"${gow3_pgo_dir_native}\"")
 elseif (GOW3_PGO STREQUAL "use" AND GOW3_PGO_CLANG)
     if (NOT EXISTS "${GOW3_PGO_PROFILE}")
         message(FATAL_ERROR "GOW3_PGO=use needs a merged Clang IR profile at ${GOW3_PGO_PROFILE}")

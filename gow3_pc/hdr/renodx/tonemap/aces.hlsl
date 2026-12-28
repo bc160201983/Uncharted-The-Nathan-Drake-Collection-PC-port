@@ -542,8 +542,35 @@ float3 RRTAndODT(float3 color, float min_y, float max_y, float3x3 odt_matrix = r
 // Reference Gamma Compression
 // Reference Rendering Transform
 // Output Display Transform
+// Hue-preserving soft shoulder for out-of-range highlights. ODT's per-channel SSTS clips each
+// channel above the maximum input luminance to the peak, turning a bright saturated skybox
+// into flat white and shifting its hue. Scaling all channels together keeps the channel ratios
+// and rolls the brightest channel smoothly into the ODT range.
+float SanitizeHighlightChannel(float v) {
+  if (isfinite(v)) {
+    return v;
+  }
+  return v > 0.0f ? 65504.0f : 0.0f;  // NaN and -inf -> 0, +inf -> finite HDR ceiling
+}
+
+float3 HighlightRollOff(float3 color, float max_y) {
+  const float max_input = LookUpAcesMax(log10(max(max_y, 1e-4f)));
+  color = float3(SanitizeHighlightChannel(color.r), SanitizeHighlightChannel(color.g),
+                 SanitizeHighlightChannel(color.b));
+  const float peak = max(color.r, max(color.g, color.b));
+  const float knee = max_input * 0.5f;
+  [branch]
+  if (peak > knee && peak > 0.0f && max_input > knee) {
+    const float range = max_input - knee;
+    const float rolled = knee + range * (1.0f - exp(-(peak - knee) / range));
+    color *= rolled / peak;
+  }
+  return color;
+}
+
 float3 RGCAndRRTAndODT(float3 color, float min_y, float max_y, float3x3 odt_matrix = renodx::color::AP1_TO_BT709_MAT) {
   color = mul(renodx::color::BT709_TO_AP1_MAT, color);  // BT709 to AP1
+  color = HighlightRollOff(color, max_y);
   color = GamutCompress(color);                         // Compresses to AP1
   color = mul(renodx::color::AP1_TO_AP0_MAT, color);    // Convert to AP0
   color = RRT(color);                                   // RRT AP0 => AP1

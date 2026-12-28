@@ -25,6 +25,16 @@ VK_DEFINE_HANDLE(VmaAllocator)
 
 namespace VideoCore {
 
+/// gow3: called when an image allocation fails with out-of-memory, so the renderer can evict
+/// cached images and trim staging before the allocation is retried. Returns true if something
+/// was (or may have been) freed.
+using GpuMemoryReclaimCallback = bool (*)();
+void SetGpuMemoryReclaimCallback(GpuMemoryReclaimCallback callback);
+bool ReclaimGpuMemoryForAllocation();
+/// gow3: true while the renderer's reclaim callback is running on this thread (nested
+/// allocations must fail without terminating the process).
+bool GpuMemoryReclaimInProgress();
+
 enum ImageFlagBits : u32 {
     Empty = 0,
     MaybeCpuDirty = 1 << 0, ///< The page this image is in was touched before the image address
@@ -50,7 +60,9 @@ struct UniqueImage {
     UniqueImage(UniqueImage&& other)
         : allocator{std::exchange(other.allocator, VK_NULL_HANDLE)},
           allocation{std::exchange(other.allocation, VK_NULL_HANDLE)},
-          image{std::exchange(other.image, VK_NULL_HANDLE)}, image_ci{std::move(other.image_ci)} {}
+          image{std::exchange(other.image, VK_NULL_HANDLE)}, image_ci{std::move(other.image_ci)},
+          size_bytes{std::exchange(other.size_bytes, 0)},
+          last_result{std::exchange(other.last_result, VK_SUCCESS)} {}
     UniqueImage& operator=(UniqueImage&& other) {
         if (this == &other) return *this;
         Destroy();
@@ -59,10 +71,15 @@ struct UniqueImage {
         allocator = std::exchange(other.allocator, VK_NULL_HANDLE);
         allocation = std::exchange(other.allocation, VK_NULL_HANDLE);
         image_ci = std::move(other.image_ci);
+        size_bytes = std::exchange(other.size_bytes, 0);
+        last_result = std::exchange(other.last_result, VK_SUCCESS);
         return *this;
     }
 
-    void Create(const vk::ImageCreateInfo& image_ci);
+    /// Makes one allocation attempt and returns false on failure (last_result holds the actual
+    /// result). fail_fast (direct callers outside the texture cache) records a clean graphics
+    /// failure report and exits; the texture cache passes false and retries after reclaiming.
+    bool Create(const vk::ImageCreateInfo& image_ci, bool fail_fast = true);
 
     void Destroy();
 
@@ -81,6 +98,7 @@ public:
     vk::Image image{};
     vk::ImageCreateInfo image_ci{};
     vk::DeviceSize size_bytes{};
+    VkResult last_result = VK_SUCCESS;
 };
 
 struct Image {
@@ -101,12 +119,26 @@ struct Image {
         return image_addr < overlap_end && overlap_cpu_addr < image_end;
     }
 
+    bool IsValid() const {
+        return info.pixel_format == vk::Format::eUndefined ||
+               (backing != nullptr && static_cast<bool>(backing->image.image));
+    }
+
     vk::Image GetImage() const {
         return backing->image.image;
     }
 
     vk::DeviceSize GetHostImageSize() const {
         return backing->image.size_bytes;
+    }
+
+    /// Actual Vulkan allocation bytes across every backing of this image.
+    u64 AllocatedBytes() const {
+        u64 bytes = 0;
+        for (const auto& b : backing_images) {
+            bytes += b.image.size_bytes;
+        }
+        return bytes;
     }
 
     bool IsTracked() {
@@ -158,8 +190,12 @@ public:
     VAddr guest_begin = 0; ///< info.guest_address
     VAddr guest_end = 0;   ///< info.guest_address + info.guest_size
     BackingImage* backing{};
+    VkResult allocation_error = VK_SUCCESS;
     /// gow3: gc tick of the last LRU touch; skips the LRU list (a cache miss) when current.
     mutable u64 lru_touched_tick = ~0ULL;
+    /// gow3: scheduler tick when this image was last used/bound; emergency reclaim only frees
+    /// images whose tick the GPU has finished.
+    mutable u64 last_used_tick = 0;
     u64 tick_accessed_last{};
     ImageId depth_id{};
     u64 depth_uid{};

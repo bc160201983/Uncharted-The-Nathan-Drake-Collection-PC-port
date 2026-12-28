@@ -26,6 +26,10 @@ struct VmaAllocationInfo;
 
 namespace VideoCore {
 
+/// gow3: stops cleanly after an allocation still failed after reclaiming memory (no assertion
+/// abort; records the graphics-failure crash report first).
+[[noreturn]] void GpuBufferAllocationStop(const char* what);
+
 /// Hints and requirements for the backing memory type of a commit
 enum class MemoryType : u8 {
     DeviceLocal,  ///< Requests device local buffer.
@@ -68,7 +72,8 @@ struct UniqueBuffer {
         return *this;
     }
 
-    void Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
+    /// Returns false when the buffer could not be allocated after reclaiming memory.
+    bool Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                 VmaAllocationInfo* out_alloc_info);
 
     void Destroy();
@@ -89,6 +94,10 @@ struct Buffer {
 
     Buffer& operator=(Buffer&&) = default;
     Buffer(Buffer&&) = default;
+
+    [[nodiscard]] bool IsValid() const noexcept {
+        return buffer.buffer != VK_NULL_HANDLE;
+    }
 
     [[nodiscard]] bool IsInBounds(VAddr addr, u64 size) const noexcept {
         return addr >= cpu_addr && addr + size <= cpu_addr + SizeBytes();

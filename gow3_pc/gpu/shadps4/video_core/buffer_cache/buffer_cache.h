@@ -314,7 +314,14 @@ public:
     /// gow3 20 Oct 2026 (GitHub #95): gives back the arena memory of 1 MiB windows the game has
     /// not used for a while, once the arenas hold more than their limit; called per submission
     /// (does its work every 2 s).
-    void ReclaimArenaMemory();
+    /// Releases unused arena windows; returns the bytes unbound. `force` ignores the age and
+    /// limit rules for out-of-memory recovery (still keeping GPU-written/readback/lazy windows).
+    u64 ReclaimArenaMemory(bool force = false);
+
+    /// gow3: after a forced arena reclaim's sparse unbinds have been submitted and the GPU has
+    /// finished, frees released device memory chunks (and the residency pool's spare chunks)
+    /// back to the driver. Returns the bytes released.
+    u64 FreeReleasedArenaMemory();
 
 private:
     struct ArenaBinds {
@@ -788,6 +795,7 @@ private:
     u16 reclaim_epoch = 1;
     std::chrono::steady_clock::time_point next_reclaim_epoch{};
     std::array<u64, ReclaimEpochRing> epoch_start_tick{};
+    std::array<bool, ReclaimEpochRing> epoch_valid{};
     struct FreeRun {
         vk::DeviceMemory memory;
         u64 offset; ///< bytes into `memory`
@@ -797,6 +805,11 @@ private:
     std::vector<FreeRun> free_runs, quarantined_runs;
     u64 resident_in_use_blocks = 0;
     bool has_pending_unbinds = false;
+    /// gow3: true while EnsureResident hands out chunks from the residency pool; emergency
+    /// free must not touch free_runs until the update finishes.
+    std::atomic<bool> residency_update_active{false};
+    /// gow3: allocation sizes of direct (non-pool) sparse arena chunks, keyed by handle value.
+    std::unordered_map<u64, u64> arena_fresh_sizes;
     void TouchArenaWindows(u64 first_block, u64 last_block) {
         const u16 epoch = reclaim_epoch;
         const u64 last = std::min<u64>(((last_block << block_shift) >> ReclaimWindowBits),

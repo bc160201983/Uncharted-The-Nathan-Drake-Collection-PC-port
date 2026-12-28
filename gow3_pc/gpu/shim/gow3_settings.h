@@ -80,6 +80,10 @@ enum DebugView : int { DebugNone = 0, DebugReactive = 1, DebugMotion = 2, DebugV
 /// options exposed here (RenoDRT = 3, ACES = 2, Vanilla = 0).
 enum HdrToneMapper : int { HdrToneMapperRenoDrt = 0, HdrToneMapperAces = 1, HdrToneMapperVanilla = 2,
                            HdrToneMapperCount };
+/// Scene exposure slider range (percent; 100 = authored brightness). Shared by the config
+/// clamp, the environment override and the in-game Image tab.
+inline constexpr int HdrGameBrightnessMin = 25;
+inline constexpr int HdrGameBrightnessMax = 400;
 
 /// Live output resolutions: the upscaler's output and the UI host targets.
 inline constexpr int OutputWidths[] = {1280, 1920, 2560, 3840};

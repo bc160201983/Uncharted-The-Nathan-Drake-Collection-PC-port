@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -104,6 +105,37 @@ void DescribeGpuMemory(u64 memory, u64 offset) {
 namespace VideoCore {
 
 using namespace Vulkan;
+
+namespace {
+GpuMemoryReclaimCallback g_reclaim_callback = nullptr;
+std::recursive_mutex g_reclaim_mutex;
+thread_local bool g_in_reclaim = false;
+} // namespace
+
+void SetGpuMemoryReclaimCallback(GpuMemoryReclaimCallback callback) {
+    // Serializes against an in-flight ReclaimGpuMemoryForAllocation call from another thread, so
+    // a destroyed TextureCache cannot be called through the callback.
+    std::scoped_lock lock{g_reclaim_mutex};
+    g_reclaim_callback = callback;
+}
+
+bool GpuMemoryReclaimInProgress() {
+    return g_in_reclaim;
+}
+
+bool ReclaimGpuMemoryForAllocation() {
+    if (g_in_reclaim) {
+        return false;
+    }
+    std::scoped_lock lock{g_reclaim_mutex};
+    if (g_in_reclaim || !g_reclaim_callback) {
+        return false;
+    }
+    g_in_reclaim = true;
+    const bool reclaimed = g_reclaim_callback();
+    g_in_reclaim = false;
+    return reclaimed;
+}
 
 Common::IncrementalIdProvider<u64> Image::global_image_uid{};
 
@@ -373,9 +405,12 @@ private:
 };
 } // namespace
 
-void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
+bool UniqueImage::Create(const vk::ImageCreateInfo& image_ci, bool fail_fast) {
     this->image_ci = image_ci;
-    ASSERT(!image);
+    last_result = VK_SUCCESS;
+    if (image) {
+        Destroy();
+    }
     const VmaAllocationCreateInfo alloc_ci = {
         .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
         .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
@@ -386,8 +421,6 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     };
 
     const VkImageCreateInfo image_ci_unsafe = static_cast<VkImageCreateInfo>(image_ci);
-    VkImage unsafe_image{};
-    VmaAllocationInfo alloc_info{};
     const auto started = std::chrono::steady_clock::now();
     // gow3 18 Oct 2026: NVIDIA prefers (does not require) dedicated memory for render targets
     // and VMA honours that with a driver allocation per image: 4-21 ms per 960x540 target on the
@@ -398,67 +431,106 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         const char* env = std::getenv("GOW3_DEDICATED_IMAGES");
         return env && env[0] == '1';
     }();
-    VkResult result = VK_ERROR_FEATURE_NOT_PRESENT;
-    if (!dedicated_images) {
-        const auto& dispatch = VULKAN_HPP_DEFAULT_DISPATCHER;
-        const VkDevice vk_device = static_cast<VkDevice>(device);
-        const VkResult created =
-            dispatch.vkCreateImage(vk_device, &image_ci_unsafe, nullptr, &unsafe_image);
-        ASSERT_MSG(created == VK_SUCCESS, "Failed creating image with error {}",
-                   vk::to_string(vk::Result{created}));
-        VkMemoryDedicatedRequirements dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
-        VkMemoryRequirements2 requirements{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dedicated};
-        const VkImageMemoryRequirementsInfo2 requirements_info{
-            VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, nullptr, unsafe_image};
-        dispatch.vkGetImageMemoryRequirements2(vk_device, &requirements_info, &requirements);
-        // Device-local memory types without host access (the ones VMA's AUTO_PREFER_DEVICE picks
-        // for optimally tiled images).
-        static const u32 device_only_types = [this] {
-            const VkPhysicalDeviceMemoryProperties* props{};
-            vmaGetMemoryProperties(allocator, &props);
-            u32 mask = 0;
-            for (u32 type = 0; type < props->memoryTypeCount; ++type) {
-                const auto flags = props->memoryTypes[type].propertyFlags;
-                if ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
-                    !(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
-                    mask |= 1u << type;
+    const auto try_create = [&](VkImage& out_image, VmaAllocation& out_allocation,
+                                VmaAllocationInfo& out_info) -> VkResult {
+        out_image = VK_NULL_HANDLE;
+        out_allocation = {};
+        out_info = {};
+        VkResult result = VK_ERROR_FEATURE_NOT_PRESENT;
+        if (!dedicated_images) {
+            const auto& dispatch = VULKAN_HPP_DEFAULT_DISPATCHER;
+            const VkDevice vk_device = static_cast<VkDevice>(device);
+            const VkResult created =
+                dispatch.vkCreateImage(vk_device, &image_ci_unsafe, nullptr, &out_image);
+            if (created != VK_SUCCESS) {
+                return created;
+            }
+            VkMemoryDedicatedRequirements dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+            VkMemoryRequirements2 requirements{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dedicated};
+            const VkImageMemoryRequirementsInfo2 requirements_info{
+                VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, nullptr, out_image};
+            dispatch.vkGetImageMemoryRequirements2(vk_device, &requirements_info, &requirements);
+            // Device-local memory types without host access (the ones VMA's AUTO_PREFER_DEVICE
+            // picks for optimally tiled images).
+            static const u32 device_only_types = [this] {
+                const VkPhysicalDeviceMemoryProperties* props{};
+                vmaGetMemoryProperties(allocator, &props);
+                u32 mask = 0;
+                for (u32 type = 0; type < props->memoryTypeCount; ++type) {
+                    const auto flags = props->memoryTypes[type].propertyFlags;
+                    if ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+                        !(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+                        mask |= 1u << type;
+                    }
+                }
+                return mask;
+            }();
+            const u32 types = requirements.memoryRequirements.memoryTypeBits & device_only_types;
+            if (dedicated.prefersDedicatedAllocation && !dedicated.requiresDedicatedAllocation &&
+                types != 0) {
+                const VmaAllocationCreateInfo block_ci = {
+                    .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
+                    .usage = VMA_MEMORY_USAGE_UNKNOWN,
+                    .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                    .memoryTypeBits = types,
+                };
+                result = vmaAllocateMemory(allocator, &requirements.memoryRequirements, &block_ci,
+                                           &out_allocation, &out_info);
+                if (result == VK_SUCCESS) {
+                    result = vmaBindImageMemory(allocator, out_allocation, out_image);
+                    if (result != VK_SUCCESS) {
+                        vmaFreeMemory(allocator, out_allocation);
+                        out_allocation = {};
+                    }
                 }
             }
-            return mask;
-        }();
-        const u32 types = requirements.memoryRequirements.memoryTypeBits & device_only_types;
-        if (dedicated.prefersDedicatedAllocation && !dedicated.requiresDedicatedAllocation &&
-            types != 0) {
-            const VmaAllocationCreateInfo block_ci = {
-                .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
-                .usage = VMA_MEMORY_USAGE_UNKNOWN,
-                .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                .memoryTypeBits = types,
-            };
-            result = vmaAllocateMemory(allocator, &requirements.memoryRequirements, &block_ci,
-                                       &allocation, &alloc_info);
-            if (result == VK_SUCCESS) {
-                result = vmaBindImageMemory(allocator, allocation, unsafe_image);
-                if (result != VK_SUCCESS) {
-                    vmaFreeMemory(allocator, allocation);
-                    allocation = {};
-                }
+            if (result != VK_SUCCESS) {  // dedicated not just preferred, or no block within budget
+                dispatch.vkDestroyImage(vk_device, out_image, nullptr);
+                out_image = VK_NULL_HANDLE;
             }
         }
-        if (result != VK_SUCCESS) {  // dedicated not just preferred, or no block within budget
-            dispatch.vkDestroyImage(vk_device, unsafe_image, nullptr);
-            unsafe_image = VK_NULL_HANDLE;
+        if (result != VK_SUCCESS) {
+            result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &out_image,
+                                    &out_allocation, &out_info);
         }
-    }
-    if (result != VK_SUCCESS) {
-        result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
-                                &allocation, &alloc_info);
-    }
+        if (result != VK_SUCCESS) {
+            out_image = VK_NULL_HANDLE;
+            out_allocation = {};
+        }
+        return result;
+    };
+    VkImage unsafe_image{};
+    VmaAllocationInfo alloc_info{};
+    const VkResult result = try_create(unsafe_image, allocation, alloc_info);
+    last_result = result;
     const double ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
             .count();
-    ASSERT_MSG(result == VK_SUCCESS, "Failed allocating image with error {}",
-               vk::to_string(vk::Result{result}));
+    if (result != VK_SUCCESS) {
+        std::printf("GPU: failed allocating image %ux%ux%u mips %u layers %u %s: %s\n",
+                    image_ci.extent.width, image_ci.extent.height, image_ci.extent.depth,
+                    image_ci.mipLevels, image_ci.arrayLayers,
+                    vk::to_string(image_ci.format).c_str(),
+                    vk::to_string(vk::Result{result}).c_str());
+        std::fflush(stdout);
+        allocation = {};
+        image = vk::Image{};
+        size_bytes = 0;
+        if (fail_fast) {
+            char reason[192];
+            std::snprintf(reason, sizeof(reason),
+                          "Vulkan image allocation failed: %s (%ux%ux%u mips %u layers %u %s)",
+                          vk::to_string(vk::Result{result}).c_str(), image_ci.extent.width,
+                          image_ci.extent.height, image_ci.extent.depth, image_ci.mipLevels,
+                          image_ci.arrayLayers, vk::to_string(image_ci.format).c_str());
+            std::fflush(stdout);
+            std::fflush(stderr);
+            Vulkan::ReportGraphicsFailure(reason);
+            std::fflush(nullptr);
+            std::_Exit(23);
+        }
+        return false;
+    }
     image = vk::Image{unsafe_image};
     size_bytes = alloc_info.size;
     char what[96];
@@ -482,6 +554,7 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         RecordGpuAllocation(u64(unsafe_image), alloc_info, what);
     }
     SpareBlockKeeper::Note(allocator, alloc_info.memoryType);
+    return true;
 }
 
 Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
@@ -570,7 +643,15 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
     backing = &backing_images.emplace_back();
     backing->num_samples = info.num_samples;
     backing->image = UniqueImage{instance.GetDevice(), instance.GetAllocator()};
-    backing->image.Create(image_ci);
+    if (!backing->image.Create(image_ci, false)) {
+        // Leave this Image invalid (no backing, allocation_error set) so the texture cache can
+        // reclaim memory safely and retry outside slot insertion.
+        allocation_error = backing->image.last_result;
+        backing_images.pop_back();
+        backing = nullptr;
+        mip_hashes.clear();
+        return;
+    }
     NoteGpuAllocation(u64(VkImage(backing->image.image)), info.guest_address, info.guest_size);
 
     Vulkan::SetObjectName(instance.GetDevice(), GetImage(),

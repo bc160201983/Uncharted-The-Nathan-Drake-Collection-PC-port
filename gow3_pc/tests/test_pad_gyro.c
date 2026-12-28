@@ -113,7 +113,39 @@ static void defaults(Gow3Controls *c) {
     c->gyro_smoothing = 0.0f;
 }
 
+/* GitHub #469: holding a face button pulses for mash QTEs, then after QTE_HOLD_LATCH_US the
+ * button stays continuously down so a long-press Interact completes. */
+static void test_qte_hold_long_press(void) {
+    static const uint32_t face[4]={BTN_CROSS,BTN_CIRCLE,BTN_SQUARE,BTN_TRIANGLE};
+    uint64_t since[4]={0};
+    uint32_t last=0;
+    const uint64_t t0=2000000;
+    /* Mash QTEs keep the 60 ms down / 60 ms up pulses before the latch threshold. */
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0,since,&last,1)==BTN_TRIANGLE);
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+60000,since,&last,1)==0);
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+120000,since,&last,1)==BTN_TRIANGLE);
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+500000,since,&last,1)==BTN_TRIANGLE);
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+540000,since,&last,1)==0);
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+660000,since,&last,1)==0);
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+720000,since,&last,1)==BTN_TRIANGLE);
+    /* Held past the latch threshold: no more synthetic releases; the button stays down even at
+     * an odd 60 ms phase that used to be an up phase. */
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+QTE_HOLD_LATCH_US+20000,since,&last,1)==BTN_TRIANGLE);
+    for (uint64_t ms=QTE_HOLD_LATCH_US; ms<1600000; ms+=60000)
+        assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+ms,since,&last,1)==BTN_TRIANGLE);
+    assert(qte_hold_buttons(BTN_TRIANGLE|BTN_L1,face,t0+2000000,since,&last,1)==(BTN_TRIANGLE|BTN_L1));
+    /* Release then press again starts a fresh mash pulse window. */
+    assert(qte_hold_buttons(0,face,t0+2100000,since,&last,1)==0);
+    assert(since[3]==0);
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+2200000,since,&last,1)==BTN_TRIANGLE);
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+2260000,since,&last,1)==0);
+    /* Turning the option off restores continuous physical state immediately. */
+    assert(qte_hold_buttons(BTN_TRIANGLE,face,t0+2320000,since,&last,0)==BTN_TRIANGLE);
+    assert(last==0 && since[3]==0);
+}
+
 int main(void) {
+    test_qte_hold_long_press();
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x1d50/0x6189");
     assert(SDL_Init(SDL_INIT_GAMEPAD));
     defaults(&test_controls);

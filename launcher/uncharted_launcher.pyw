@@ -357,7 +357,7 @@ FIXED_ON_ENV = {
     "GOW3_COPY_FAMILY": "1",
     "UNCHARTED_WATER_RIPPLE_DT": "1",
 }
-LAUNCHER_DEFAULTS = {"game": "u1", "diagnostics": True, "game_dir": "", "check_updates": True, "language": "1",
+LAUNCHER_DEFAULTS = {"game": "u1", "diagnostics": False, "game_dir": "", "check_updates": True, "language": "1",
                      "unlock": False, "parallel_warmup": "off", "qte_hold": False, "debug_menu": False,
                      "unlock_languages": True,
                      **{key: default for key, (_, default) in HARDENING_TOGGLES.items()}}
@@ -1640,9 +1640,14 @@ def read_config():
             if path.is_file():
                 write_ini(game, {**preset_values(preset),
                                  "preset": display.upscale_preset_value(PRESETS[preset]["upscale"])})
+    # Version 12 (0.9.3): the performance log was on for every player and wrote statistics every
+    # 5 s, which hitched HDDs and external drives (#467, #458). Turn it off once for existing
+    # installs; the launcher toggle turns it back on.
+    if config.get("version", 1) < 12:
+        config["diagnostics"] = False
     for name in GAME_SETTING_DEFAULTS:
         config.pop(name, None)
-    config["version"] = 11
+    config["version"] = 12
     # Under Wine the game folder is also kept as a Linux path: another prefix can show the same
     # folder under another drive letter (Launcher.game_dir).
     folder = config.get("game_dir")
@@ -2947,6 +2952,10 @@ class Launcher:
                         "for displays up to 120 Hz. A lower Frame rate limit is kept unchanged; "
                         "the cap only replaces an uncapped or higher limit. Turn off for fixed-refresh "
                         "monitors.")
+        self.ini_toggle(page, "vrr_override", "Force VRR optimization",
+                        "Turn on if a G-Sync / FreeSync / VRR display was not detected (for example a "
+                        "monitor whose EDID does not advertise VRR, or Windows' own Variable refresh "
+                        "rate setting is off). Lets VRR optimization be enabled anyway.")
         self.refresh_vrr_row()
         # One latency row: NVIDIA Reflex on NVIDIA cards, AMD Anti-Lag on AMD cards.
         def latency(parent):
@@ -3034,10 +3043,12 @@ class Launcher:
                         [("400", "400"), ("1000", "1000"), ("1500", "1500"), ("2000", "2000"),
                          ("4000", "4000")], recommended="1000")
         self.ini_choice(page, "hdr_game_brightness", "Game brightness",
-                        "Scene brightness relative to paper white (100% = authored). Changes the 3D "
-                        "scene only; HUD and menus stay at UI brightness. Also in the in-game Image tab.",
-                        [("50", "50%"), ("75", "75%"), ("100", "100%"), ("125", "125%"),
-                         ("150", "150%"), ("200", "200%")], recommended="100")
+                        "Scene brightness relative to paper white (100% = authored, 25-400%). Changes "
+                        "the 3D scene only; HUD and menus stay at UI brightness. Also in the in-game "
+                        "Image tab.",
+                        [("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%"),
+                         ("150", "150%"), ("200", "200%"), ("300", "300%"), ("400", "400%")],
+                        recommended="100")
         self.ini_choice(page, "hdr_game_nits", "Paper white",
                         "Diffuse/reference white in nits: the game's 100% white and the reference for "
                         "UI scaling. 203 = ITU-R BT.2408 HDR reference white (RenoDX ToneMapGameNits). "
@@ -3410,9 +3421,10 @@ class Launcher:
             return
         limit = self.ini.get("fps_limit", "60")
         hz = monitor_refresh_hz()
-        if not display.vrr_display_supported():
+        if not display.vrr_available(self.ini):
             self.fps_note.config(text="VRR optimization is unavailable: no VRR-capable display was "
-                                      "detected in the monitor EDID.")
+                                      "detected in the monitor EDID. Turn on Force VRR optimization to "
+                                      "use it anyway.")
         elif self.ini.get("vrr", "0") == "1":
             effective, capped = display.vrr_effective_limit(limit, hz, True)
             if capped:
@@ -3433,14 +3445,18 @@ class Launcher:
         else:
             self.fps_note.config(text="")
 
-    def refresh_vrr_row(self):
+    def refresh_vrr_row(self, persist=False):
         """VRR locks VSync on in the UI too: show VSync on and disabled while VRR is enabled,
-        restoring the stored value when VRR is turned off."""
-        supported = display.vrr_display_supported()
+        restoring the stored value when VRR is turned off. Disk writes only happen for a user
+        change (persist=True), never during initial UI construction."""
+        supported = display.vrr_available(self.ini)
         vrr_widget = self.widgets.get("vrr")
         if isinstance(vrr_widget, Toggle):
             if not supported:
-                self.ini["vrr"] = "0"
+                if self.ini.get("vrr", "0") == "1":
+                    self.ini["vrr"] = "0"
+                    if persist:
+                        self.save_ini({"vrr": "0"})
                 vrr_widget.value = False
             vrr_widget.set_enabled(supported)
         widget = self.widgets.get("vsync")
@@ -3978,10 +3994,10 @@ class Launcher:
                  "ultrawide screens. On: they fill the whole screen, stretched.", movie_stretch)
 
         def diagnostics(parent):
-            return Toggle(parent, self.s, self.config.get("diagnostics", True),
+            return Toggle(parent, self.s, self.config.get("diagnostics", False),
                           lambda v: self.change_config("diagnostics", v))
-        self.row(page, "Performance log", "Writes frame rate statistics to the log every 5 seconds. Helps when "
-                                          "you report a problem.", diagnostics)
+        self.row(page, "Performance log", "Writes frame rate statistics to the log every 5 seconds. Off by "
+                                          "default; turn on when you report a problem.", diagnostics)
         self.config_toggle(
             page, "crash_reports", "Crash reports",
             "If the game, its graphics driver or the GPU library crashes, write a local crash report "
@@ -4679,8 +4695,8 @@ class Launcher:
     def change(self, key, value):
         if key == "frame_gen_multiplier" and display.frame_gen_choice(self.ini) == "2":
             value = "2"  # AMD FSR 3 Frame Generation is 2x only.
-        if key == "vrr" and value == "1" and not display.vrr_display_supported():
-            value = "0"  # no VRR-capable display detected: never enable the optimization
+        if key == "vrr" and value == "1" and not display.vrr_available(self.ini):
+            value = "0"  # no VRR display and no forced override: never enable the optimization
         self.ini[key] = value
         self.save_ini({key: value})
         if key in ("frame_gen", "frame_gen_multiplier"):
@@ -4691,8 +4707,8 @@ class Launcher:
             self.redraw_presets()
         if key == "fps_limit":
             self.update_fps_note()
-        if key in ("vsync", "vrr"):
-            self.refresh_vrr_row()
+        if key in ("vsync", "vrr", "vrr_override"):
+            self.refresh_vrr_row(persist=True)
             self.update_fps_note()
         if key in ("upscaler", "fsr1"):
             self.refresh_render_size()
@@ -5053,7 +5069,7 @@ class Launcher:
             if net["mode"] == "host":
                 env["UNCHARTED_NET_GAME"] = net["game"]
                 env["UNCHARTED_NET_TITLE"] = net["title"]
-        env["UNCHARTED_DIAGNOSTICS"] = "1" if self.config.get("diagnostics", True) else "0"
+        env["UNCHARTED_DIAGNOSTICS"] = "1" if self.config.get("diagnostics", False) else "0"
         env["UNCHARTED_TORCH_FORWARD"] = "1" if self.config.get("torch_forward", True) else "0"
         env["UNCHARTED_JOB_SLEEP"] = {"off": "0", "on": "1"}.get(str(self.config.get("job_sleep", "auto")), "auto")
         # renderer_vulkan/vk_instance.cpp: 1 on, auto (cards of 4.5 GiB or less), anything else off
@@ -5446,8 +5462,9 @@ class Launcher:
                                 APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\n"
                                 "Create a GitHub crash report now?\n\n"
                                 "Yes opens the GitHub issue form with your hardware data, crash details and "
-                                "the full logs inside collapsible sections (very large logs stay on your "
-                                "clipboard for one paste). No files need to be attached.\n\n"
+                                "a link to the complete logs when they can be uploaded as a permanent "
+                                "client-side encrypted paste (otherwise the report is filled in locally, with "
+                                "a short excerpt for large logs). No files need to be attached.\n\n"
                                 "No lets you open the log folder instead."):
                             self.report_crash(reason)
                         elif messagebox.askyesno(APP_TITLE, "Open the log folder?"):
@@ -5459,8 +5476,9 @@ class Launcher:
                             APP_TITLE, f"The game stopped with an error:\n\n{reason}\n\n"
                             "Create a GitHub crash report now?\n\n"
                             "Yes opens the GitHub issue form with your hardware data, crash details and "
-                            "the full logs inside collapsible sections (very large logs stay on your "
-                            "clipboard for one paste). No files need to be attached.\n\n"
+                            "a link to the complete logs when they can be uploaded as a permanent "
+                            "client-side encrypted paste (otherwise the report is filled in locally, with "
+                            "a short excerpt for large logs). No files need to be attached.\n\n"
                             "No lets you open the log folder instead."):
                         self.report_crash(reason)
                     elif messagebox.askyesno(APP_TITLE, "Open the log folder?"):
@@ -5472,11 +5490,12 @@ class Launcher:
             self.root.after(200, self.root.destroy)
 
     def report_crash(self, reason):
-        """Offer the automated GitHub crash report: prefill the new-issue form, copy the report
-        with the full crash report and boot.log in collapsible sections to the clipboard, and
-        save the same text as a local bundle. The complete report fits in the prefilled link for
-        small logs; for large logs GitHub's URL limit makes the link compact, so the launcher
-        explains that the complete text is on the clipboard for one paste into the form."""
+        """Offer the automated GitHub crash report: upload the complete crash report and boot.log
+        as a permanent client-side encrypted PrivateBin paste (tools/crash_upload.py), prefill the
+        new-issue form with the link, copy the report with the full text and link to the
+        clipboard, and save the same text as a local bundle. If the upload is unavailable or
+        fails, keep the offline flow: the full report fits in the prefilled link for small logs,
+        otherwise the link is compact and the complete text is on the clipboard."""
         try:
             import importlib.util
             spec = importlib.util.spec_from_file_location("crash_report", ROOT / "tools" / "crash_report.py")
@@ -5503,7 +5522,8 @@ class Launcher:
                 settings = ""
             report = report_helper.build_report(
                 reason, boot_log=log, report_path=report_path, dump_path=dump_path,
-                version=version, game=game_name, game_version=game_version, settings=settings)
+                version=version, game=game_name, game_version=game_version, settings=settings,
+                upload_logs=True)
             folder = (Path(report_path).parent if report_path else
                       log.parent if log else ANALYSIS_DIR)
             try:
@@ -5524,8 +5544,19 @@ class Launcher:
         if not copied and bundle is None:
             self.show_text_report("Crash report - copy this into GitHub", report["body"])
             text_window = True
+        upload_note = ""
+        if report.get("upload_error"):
+            upload_note = ("\n\nLog upload failed: " + report["upload_error"] +
+                           "\nThe report was filled in without the upload, as before.")
         if opened:
-            if report.get("inline_prefilled", False):
+            if report.get("log_url"):
+                intro = ("The GitHub issue form was opened in your browser with the crash "
+                         "summary, hardware details and a link to the complete crash report and "
+                         "boot.log. The logs were uploaded as a permanent, client-side encrypted "
+                         "paste; the link contains the decryption key.")
+                action = ("Please check the text, add what you were doing, and press Submit. "
+                          "Keep the encrypted paste link in the issue.")
+            elif report.get("inline_prefilled", False):
                 intro = ("The GitHub issue form was opened in your browser with the complete "
                          "report already filled in, including the full crash report and boot.log "
                          "inside collapsible Logs sections.")
@@ -5545,7 +5576,7 @@ class Launcher:
                 else:
                     action = ("Copy the complete report from the saved file below into the issue "
                               "body, then press Submit.")
-            messagebox.showinfo(APP_TITLE, intro + "\n\n" + action + bundle_line)
+            messagebox.showinfo(APP_TITLE, intro + "\n\n" + action + upload_note + bundle_line)
         else:
             clipboard_line = ("The complete report, including boot.log and the crash report, is "
                               "on your clipboard, ready to paste with Ctrl+V." if copied else
@@ -5554,7 +5585,7 @@ class Launcher:
             messagebox.showwarning(
                 APP_TITLE, "The browser could not be opened automatically.\n\n" + clipboard_line +
                 "\n\nOpen this page and paste the report:\n" + report_helper.NEW_ISSUE_URL +
-                bundle_line + "\n\nThen add what you were doing and press Submit.")
+                upload_note + bundle_line + "\n\nThen add what you were doing and press Submit.")
 
     def copy_clipboard(self, text):
         try:

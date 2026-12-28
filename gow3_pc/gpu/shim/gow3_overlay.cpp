@@ -764,9 +764,10 @@ void ImageTab() {
         SliderRow("Paper white", s.hdr_game_nits, 48, 500, "%d nits",
                   "Diffuse/reference white in nits: the game's 100% white and the reference for "
                   "UI scaling. 203 = ITU-R BT.2408 HDR reference white (RenoDX ToneMapGameNits).");
-        SliderRow("Game brightness", s.hdr_game_brightness, 50, 200, "%d%%",
-                  "Scene exposure relative to paper white (100% = authored brightness). Changes "
-                  "the 3D scene only; the HUD and menus stay at UI brightness.");
+        SliderRow("Game brightness", s.hdr_game_brightness, Gow3Settings::HdrGameBrightnessMin,
+                  Gow3Settings::HdrGameBrightnessMax, "%d%%",
+                  "Scene exposure relative to paper white (100% = authored brightness, 25-400%). "
+                  "Changes the 3D scene only; the HUD and menus stay at UI brightness.");
         SliderRow("UI brightness", s.hdr_ui_nits, 48, 500, "%d nits",
                   "Reference white for the HUD, menus and this overlay (RenoDX UI Brightness).");
         const char* mapper_labels[] = {"RenoDX (RenoDRT)", "ACES", "Vanilla"};

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -50,6 +51,15 @@ public:
     /// Releases idle memory.
     void TickFrame();
 
+    /// gow3: drops idle staging immediately when the device is out of memory (keeps one ring
+    /// block per type, frees every unheld large buffer). Returns the bytes released.
+    u64 TrimForPressure();
+
+    /// gow3: gentle trim used periodically while device memory is above its pressure mark:
+    /// frees large buffers idle for a while and excess ring blocks, keeping the hot ones.
+    /// Returns the bytes released.
+    u64 TrimIdleForPressure();
+
 private:
     struct Block {
         std::unique_ptr<VideoCore::StreamBuffer> buffer;
@@ -83,6 +93,8 @@ private:
     Scheduler& scheduler;
 
     std::array<Ring, NUM_TYPES> rings;
+    /// gow3: set by pressure trim from any thread; the command thread trims rings in TickFrame.
+    std::atomic<bool> trim_rings_pending{false};
     u64 keep_blocks = 0; ///< gow3: ring blocks never trimmed
     // gow3 (crossfork-port): large deferred buffers are requested/freed/released from GPU, copy
     // and pending-readback threads.

@@ -25,7 +25,9 @@ labels: ""
 
 ## Logs
 
-Please paste the complete text of these files into collapsible sections (click **Preview** to check them); do not attach the text logs as files:
+If the launcher's **Create GitHub crash report** button filled this report, the complete crash report and boot.log may be linked above as a permanent, client-side encrypted PrivateBin paste (if the upload succeeded); otherwise they are in the collapsible sections below. The decryption key is only in the link's `#` fragment and is never sent to the server; keep that link.
+
+If you are reporting manually, please paste the complete text of these files into collapsible sections (click **Preview** to check them); do not attach the text logs as files:
 
 <details>
 <summary>boot.log</summary>

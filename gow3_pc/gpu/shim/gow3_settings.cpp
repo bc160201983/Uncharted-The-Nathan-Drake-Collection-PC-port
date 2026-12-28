@@ -223,7 +223,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "hdr_game_nits" || key == "hdr_paper_white_nits") {
         v.hdr_game_nits = std::clamp(i, 48, 500);
     } else if (key == "hdr_game_brightness") {
-        v.hdr_game_brightness = std::clamp(i, 50, 200);
+        v.hdr_game_brightness =
+            std::clamp(i, HdrGameBrightnessMin, HdrGameBrightnessMax);
     } else if (key == "hdr_ui_nits") {
         v.hdr_ui_nits = std::clamp(i, 48, 500);
     } else if (key == "hdr_tone_mapper") {

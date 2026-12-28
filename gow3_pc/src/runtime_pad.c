@@ -32,6 +32,7 @@
 #include <pthread.h>
 #include <time.h>
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_hidapi.h>
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -723,42 +724,91 @@ static int sample_mouse(PadData *d) {
  * The sensor is only enabled while the setting is on (battery), read in the existing pad lock
  * and resets on disconnect. */
 static SDL_Gamepad *gyro_pad;
+static SDL_hid_device *gyro_hid; /* GameSir PS-mode vendor interface (no SDL sensor) */
+static uint64_t gyro_hid_next_try;
 static int gyro_sensor; /* 0 off, 1 enabled, -1 could not be enabled */
 static int gyro_has; /* the current gamepad reports SDL_SENSOR_GYRO */
 static int gyro_logged;
 static GyroFilter gyro_filter;
 
+static void gyro_hid_close(void) {
+    if (gyro_hid) { SDL_hid_close(gyro_hid); gyro_hid=NULL; }
+}
 static void gyro_forget_pad(void) {
-    gyro_pad=NULL; gyro_sensor=0; gyro_has=0; gyro_logged=0;
+    gyro_hid_close();
+    gyro_pad=NULL; gyro_sensor=0; gyro_has=0; gyro_logged=0; gyro_hid_next_try=0;
     gyro_filter_reset(&gyro_filter);
+}
+/* GameSir PlayStation-mode pads (G7 Pro 8K (PS), USB 3537:0575) stream a DualShock
+ * 4-style report 0x12 on a vendor HID interface (usage page 0xFFF0), which SDL 3.4's
+ * HIDAPI ignores: it has no GameSir driver (that is only in 3.5) and its default HIDAPI
+ * enumeration keeps only generic-desktop controllers, so its PS4 driver never claims
+ * the pad and SDL_GamepadHasSensor() is false. Read the gyro fields directly from that
+ * report instead. */
+static int gyro_hid_open(void) {
+    if (gyro_hid) return 1;
+    SDL_SetHint(SDL_HINT_HIDAPI_ENUMERATE_ONLY_CONTROLLERS,"0");
+    SDL_hid_device_info *devs=SDL_hid_enumerate(0x3537,0x0575);
+    SDL_ResetHint(SDL_HINT_HIDAPI_ENUMERATE_ONLY_CONTROLLERS);
+    const SDL_hid_device_info *pick=NULL;
+    for (SDL_hid_device_info *d=devs; d; d=d->next)
+        if (d->usage_page==0xFFF0) { pick=d; break; }
+    if (pick && pick->path) {
+        gyro_hid=SDL_hid_open_path(pick->path);
+        if (gyro_hid) SDL_hid_set_nonblocking(gyro_hid,1);
+    }
+    if (devs) SDL_hid_free_enumeration(devs);
+    return gyro_hid!=NULL;
 }
 static void gyro_sensor_sync(SDL_Gamepad *g) {
     if (g!=gyro_pad) {
-        gyro_pad=g; gyro_sensor=0; gyro_logged=0;
+        gyro_hid_close();
+        gyro_pad=g; gyro_sensor=0; gyro_logged=0; gyro_hid_next_try=0;
         gyro_has=g && SDL_GamepadHasSensor(g,SDL_SENSOR_GYRO);
         gyro_filter_reset(&gyro_filter);
     }
-    const int want=controls.gyro && g && gyro_has;
-    if (want && gyro_sensor==0) {
-        if (SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,true)) {
-            gyro_sensor=1;
-            gyro_filter_reset(&gyro_filter);
-            printf("Runtime: gyro aiming on: %s, sensor %.0f Hz\n",SDL_GetGamepadName(g),
-                   SDL_GetGamepadSensorDataRate(g,SDL_SENSOR_GYRO));
-            fflush(stdout);
-        } else {
-            gyro_sensor=-1;
-            if (!gyro_logged) {
-                gyro_logged=1;
-                printf("Runtime: gyro aiming: cannot enable the gyro sensor: %s\n",SDL_GetError());
+    if (!controls.gyro || !g) {
+        if (gyro_sensor==1 && g) SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,false);
+        if (gyro_sensor!=0) { gyro_sensor=0; gyro_filter_reset(&gyro_filter); }
+        gyro_hid_close();
+        return;
+    }
+    if (gyro_has) {
+        gyro_hid_close();
+        if (gyro_sensor==0) {
+            if (SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,true)) {
+                gyro_sensor=1;
+                gyro_filter_reset(&gyro_filter);
+                printf("Runtime: gyro aiming on: %s, sensor %.0f Hz\n",SDL_GetGamepadName(g),
+                       SDL_GetGamepadSensorDataRate(g,SDL_SENSOR_GYRO));
                 fflush(stdout);
+            } else {
+                gyro_sensor=-1;
+                if (!gyro_logged) {
+                    gyro_logged=1;
+                    printf("Runtime: gyro aiming: cannot enable the gyro sensor: %s\n",SDL_GetError());
+                    fflush(stdout);
+                }
             }
         }
-    } else if (!want && gyro_sensor!=0) {
-        if (gyro_sensor==1 && g) SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,false);
+        return;
+    }
+    if (gyro_sensor!=0) {
+        if (gyro_sensor==1) SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,false);
         gyro_sensor=0;
         gyro_filter_reset(&gyro_filter);
-    } else if (controls.gyro && g && !gyro_has && !gyro_logged) {
+    }
+    const int gamesir=SDL_GetGamepadVendor(g)==0x3537 && SDL_GetGamepadProduct(g)==0x0575;
+    const uint64_t now=now_us();
+    if (gamesir && !gyro_hid && now>=gyro_hid_next_try) {
+        gyro_hid_next_try=now+2000000ull;
+        if (gyro_hid_open()) {
+            gyro_filter_reset(&gyro_filter);
+            printf("Runtime: gyro aiming on: %s, controller HID report\n",SDL_GetGamepadName(g));
+            fflush(stdout);
+        }
+    }
+    if (!gyro_hid && !gyro_logged) {
         gyro_logged=1;
         printf("Runtime: gyro aiming: %s has no gyro sensor; gyro has no effect\n",SDL_GetGamepadName(g));
         fflush(stdout);
@@ -777,16 +827,34 @@ static void gyro_add_stick(PadData *d, float add_x, float add_y) {
 /* aiming is runtime_pad_aim_held() (the Aim action's button from Controls, L2/LT by default);
  * only then is the stick moved. When not aiming (including while the settings menu is open)
  * this still calibrates and tracks the bias. */
-static void gyro_tick(PadData *d, int aiming) {
-    if (!controls.gyro || gyro_sensor!=1 || !gyro_pad) return;
-    float raw[3];
-    if (!SDL_GetGamepadSensorData(gyro_pad,SDL_SENSOR_GYRO,raw,3)) return;
+static void gyro_apply_rates(PadData *d, float pitch_rate, float yaw_rate, int aiming) {
     const GyroConfig cfg={.sens=controls.gyro_sens,.vertical=controls.gyro_vertical,
                           .deadzone=controls.gyro_deadzone,.smoothing=controls.gyro_smoothing,
                           .invert=controls.gyro_invert};
     float sx=0.0f, sy=0.0f;
-    gyro_filter_sample(&gyro_filter,&cfg,raw[0],raw[1],d->timestamp,aiming,&sx,&sy);
+    gyro_filter_sample(&gyro_filter,&cfg,pitch_rate,yaw_rate,d->timestamp,aiming,&sx,&sy);
     if (aiming) gyro_add_stick(d,sx,sy);
+}
+static void gyro_tick(PadData *d, int aiming) {
+    if (!controls.gyro) return;
+    if (gyro_sensor==1 && gyro_pad) {
+        float raw[3];
+        if (!SDL_GetGamepadSensorData(gyro_pad,SDL_SENSOR_GYRO,raw,3)) return;
+        gyro_apply_rates(d,raw[0],raw[1],aiming);
+    } else if (gyro_hid) {
+        unsigned char buf[64];
+        float pitch=0.0f, yaw=0.0f;
+        int have=0;
+        for (int i=0;i<64;++i) {
+            const int n=SDL_hid_read_timeout(gyro_hid,buf,sizeof(buf),0);
+            if (n<=0) break;
+            float p, y;
+            if (gyro_gamesir_report(buf,n,&p,&y) || gamesir_gyro_parse(buf,n,&p,&y)) {
+                pitch=p; yaw=y; have=1;
+            }
+        }
+        if (have) gyro_apply_rates(d,pitch,yaw,aiming);
+    }
 }
 /* Accessibility (#329): GOW3_QTE_HOLD=1 (launcher Controls -> Accessibility) pulses held face
  * buttons through runtime_accessibility.h. Off by default because prompts that ask to HOLD a

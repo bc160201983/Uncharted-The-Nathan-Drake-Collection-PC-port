@@ -257,6 +257,15 @@ CameraMotion::CameraMotion(const Instance& instance_, Scheduler& scheduler_,
     for (auto& frame : frames) {
         frame = std::make_unique<VideoCore::Buffer>(instance, 0, 3840ull * 2160 * 4,
                                                     VideoCore::MemoryType::DeviceLocal);
+        if (!frame->IsValid()) {
+            // The debug overlay is optional: disable it instead of keeping an invalid buffer.
+            for (auto& f : frames) {
+                f.reset();
+            }
+            debug_overlay = false;
+            std::printf("GPU: camera motion debug overlay disabled (buffer allocation failed)\n");
+            return;
+        }
     }
     std::printf("GPU: camera motion debug overlay on\n");
 }

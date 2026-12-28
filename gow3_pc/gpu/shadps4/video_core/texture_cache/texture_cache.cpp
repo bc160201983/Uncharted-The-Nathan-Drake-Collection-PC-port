@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <xxhash.h>
+#include <bit>
+#include <cstdlib>
+#include <thread>
 #include "video_core/amdgpu/liverpool.h"
 
 #include "gow3_toggles.h"
@@ -31,6 +34,10 @@ namespace VideoCore {
 
 // gow3 2 Nov 2026 (GOW3_HTILE_KEEP_CLEARS): set while UnmapMemory (guest threads) frees images.
 static thread_local bool unmapping_images = false;
+
+// gow3: the live texture cache whose allocations ask for memory reclaim on OOM. The callback
+// wrapper in image.cpp serializes registration/removal against in-flight callbacks.
+static std::atomic<TextureCache*> g_active_texture_cache{nullptr};
 
 static constexpr u64 PageShift = 12;
 static constexpr u64 NumFramesBeforeRemoval = 32;
@@ -88,6 +95,11 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
       tile_manager{instance, scheduler, runtime, buffer_cache.GetStreamBuffer()},
       readback_linear_images{EmulatorSettings.IsReadbackLinearImagesEnabled()} {
 
+    g_active_texture_cache.store(this, std::memory_order_release);
+    SetGpuMemoryReclaimCallback([] {
+        TextureCache* cache = g_active_texture_cache.load(std::memory_order_acquire);
+        return cache && cache->ReclaimForAllocation();
+    });
     std::printf("GPU: deferred image readback %s (64 copies, 64 MiB pending limit)%s\n",
                 deferred_readbacks ? "enabled" : "disabled",
                 stale_readbacks ? "; CPU reads use the previous frame's copy" : "");
@@ -101,30 +113,45 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     pressure_gc_samplers = max_samplers * 7 / 8;
     critical_gc_samplers = max_samplers * 15 / 16;
 
-    // Set up garbage collection parameters.
+    // Set up garbage collection parameters. These are thresholds for the texture cache's own
+    // memory (cache_used_memory); GarbageCollectImages derives them from the device-wide budget
+    // while leaving room for the non-image allocations (buffers, arenas, staging).
     if (!instance.CanReportMemoryUsage()) {
         trigger_gc_memory = 0;
         pressure_gc_memory = DEFAULT_PRESSURE_GC_MEMORY;
         critical_gc_memory = DEFAULT_CRITICAL_GC_MEMORY;
+        global_trigger_gc_memory = trigger_gc_memory;
+        global_pressure_gc_memory = pressure_gc_memory;
+        global_critical_gc_memory = critical_gc_memory;
         return;
     }
 
     const s64 device_local_memory = static_cast<s64>(instance.GetTotalMemoryBudget());
+    gc_budget = static_cast<u64>(std::max<s64>(device_local_memory, 0));
     const s64 min_spacing_expected = device_local_memory - 1_GB;
     const s64 min_spacing_critical = device_local_memory - 512_MB;
     const s64 mem_threshold = std::min<s64>(device_local_memory, TARGET_GC_THRESHOLD);
     const s64 min_vacancy_expected = (6 * mem_threshold) / 10;
     const s64 min_vacancy_critical = (2 * mem_threshold) / 10;
-    pressure_gc_memory = static_cast<u64>(
+    global_pressure_gc_memory = static_cast<u64>(
         std::max<u64>(std::min(device_local_memory - min_vacancy_expected, min_spacing_expected),
                       DEFAULT_PRESSURE_GC_MEMORY));
-    critical_gc_memory = static_cast<u64>(
+    global_critical_gc_memory = static_cast<u64>(
         std::max<u64>(std::min(device_local_memory - min_vacancy_critical, min_spacing_critical),
                       DEFAULT_CRITICAL_GC_MEMORY));
-    trigger_gc_memory = static_cast<u64>((device_local_memory - mem_threshold) / 2);
+    global_trigger_gc_memory = static_cast<u64>((device_local_memory - mem_threshold) / 2);
+    trigger_gc_memory = global_trigger_gc_memory;
+    pressure_gc_memory = global_pressure_gc_memory;
+    critical_gc_memory = global_critical_gc_memory;
 }
 
 TextureCache::~TextureCache() {
+    // Clear the callback first (it serializes against an in-flight callback on another thread),
+    // then drop the owner pointer.
+    if (g_active_texture_cache.load(std::memory_order_acquire) == this) {
+        SetGpuMemoryReclaimCallback(nullptr);
+        g_active_texture_cache.store(nullptr, std::memory_order_release);
+    }
     if (deferred_readbacks) {
         scheduler.Finish();
         std::scoped_lock lock{readback_mutex};
@@ -704,6 +731,112 @@ void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
     }
 }
 
+bool TextureCache::ReclaimForAllocation(ImageId protect_a, ImageId protect_b) {
+    // Emergency reclaim must run on the command thread only; other threads never mutate the
+    // cache/page table/LRU. It does not submit or wait while holding the cache lock.
+    if (command_thread == std::thread::id{} || command_thread != std::this_thread::get_id()) {
+        return false;
+    }
+    u32 evicted = 0;
+    {
+        std::scoped_lock lock{mutex};
+        lru_cache.ForEachItemBelow(gc_tick, [&](ImageId image_id) -> bool {
+            if (evicted >= 64) {
+                return true;
+            }
+            if (image_id == protect_a || image_id == protect_b) {
+                return false;
+            }
+            if (!slot_images.is_allocated(image_id)) {
+                return false;
+            }
+            Image& image = slot_images[image_id];
+            if (!(image.flags & ImageFlagBits::Registered)) {
+                return false;
+            }
+            if (image.binding.is_bound || image.binding.is_target || image.binding.needs_rebind ||
+                image.lru_touched_tick == gc_tick) {
+                return false;
+            }
+            // Never drop GPU-written contents (render targets, storage results) here: regular GC
+            // also keeps unresolved GPU images, and a render target losing its contents is worse
+            // than a clean out-of-memory error.
+            if (True(image.flags & ImageFlagBits::GpuModified) || image.SafeToDownload()) {
+                return false;
+            }
+            // Only erase immediately when the GPU has finished every tick that used this image;
+            // deferred destruction would not return memory before the retry.
+            if (!scheduler.IsFree(image.last_used_tick)) {
+                return false;
+            }
+            ++evicted;
+            FreeImage(image_id, true);
+            return evicted >= 64;
+        });
+    }
+    if (evicted == 0 && scheduler.InSubmitCallback()) {
+        return false;
+    }
+    u64 arena_freed = 0;
+    if (!scheduler.InSubmitCallback()) {
+        // Waits for previously submitted work only (does not submit the current command buffer),
+        // so sparse unbinds submitted by an earlier ReclaimArenaMemory are complete.
+        scheduler.WaitSubmitted();
+        arena_freed = buffer_cache.FreeReleasedArenaMemory();
+    }
+    const u64 staging_freed = runtime.TrimStagingForPressure();
+    if (evicted > 0 || arena_freed > 0 || staging_freed > 0) {
+        std::printf("GPU: out of memory reclaim: %u images, %llu MiB arena, %llu MiB staging\n",
+                    evicted, static_cast<unsigned long long>(arena_freed >> 20),
+                    static_cast<unsigned long long>(staging_freed >> 20));
+        std::fflush(stdout);
+    }
+    return evicted > 0 || arena_freed > 0 || staging_freed > 0;
+}
+
+ImageId TextureCache::CreateImageWithReclaim(const ImageInfo& info, ImageId protect_a,
+                                             ImageId protect_b) {
+    VkResult last_error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const ImageId image_id = slot_images.insert(instance, runtime, slot_image_views, info);
+        Image& image = slot_images[image_id];
+        if (image.IsValid()) {
+            return image_id;
+        }
+        last_error = image.allocation_error;
+        // The insert has completed; the invalid slot was never registered or referenced.
+        slot_images.erase(image_id);
+        const bool out_of_memory = last_error == VK_ERROR_OUT_OF_DEVICE_MEMORY ||
+                                   last_error == VK_ERROR_OUT_OF_HOST_MEMORY;
+        if (!out_of_memory) {
+            break;
+        }
+        std::printf("GPU: image allocation failed (%s); reclaiming memory (attempt %d)\n",
+                    vk::to_string(vk::Result{last_error}).c_str(), attempt + 1);
+        std::fflush(stdout);
+        if (!ReclaimForAllocation(protect_a, protect_b)) {
+            break;
+        }
+    }
+    LOG_CRITICAL(Render_Vulkan,
+                 "Failed allocating a {}x{}x{} {} image with {} layers: {}",
+                 info.size.width, info.size.height, info.size.depth,
+                 vk::to_string(info.pixel_format), info.resources.layers,
+                 vk::to_string(vk::Result{last_error}));
+    char reason[192];
+    std::snprintf(reason, sizeof(reason),
+                  "Vulkan image allocation failed: %s (%ux%ux%u layers %u %s)",
+                  vk::to_string(vk::Result{last_error}).c_str(), info.size.width,
+                  info.size.height, info.size.depth, info.resources.layers,
+                  vk::to_string(info.pixel_format).c_str());
+    std::fflush(stdout);
+    std::fflush(stderr);
+    Vulkan::ReportGraphicsFailure(reason);
+    std::fflush(nullptr);
+    std::_Exit(23);
+    return {};
+}
+
 // gow3 (Mevlock 670bf18f, 33de4f47): U2/U3 keep all their point-light shadow maps as one depth
 // array (16 layers) at a fixed address and switch the whole array's size as the camera turns.
 // A new image of the other size used to start with one layer and be recreated, copied, once for
@@ -728,8 +861,13 @@ void TextureCache::PadDepthLayers(ImageInfo& info, const ImageInfo& requested) {
     const u64 slice = info.guest_size / std::max(1u, info.resources.layers);
     const u32 fits = slice ? static_cast<u32>(std::min<u64>(2 * seen.bytes / slice, 2048)) : 0;
     const u32 cap = std::max(requested.resources.layers, fits);
-    const u32 layers =
-        std::clamp(std::max(info.resources.layers, seen.layers), requested.resources.layers, cap);
+    const u32 wanted =
+        std::min(std::max(info.resources.layers, seen.layers), cap);
+    // Round the layer capacity up to a power of two (still bounded by the 2x guest-bytes cap):
+    // U2/U3 grow their shadow array one layer at a time, and reallocating the whole image (and
+    // copying/staging it) for every added layer exhausted memory on integrated GPUs.
+    const u32 grown = std::min<u32>(std::bit_ceil(wanted), cap);
+    const u32 layers = std::max(requested.resources.layers, grown);
     if (layers != info.resources.layers) {
         info.resources.layers = layers;
         info.UpdateSize();
@@ -791,7 +929,7 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
             std::max(requested_info.resources.layers, cache_image.info.resources.layers);
         new_info.UpdateSize();
         PadDepthLayers(new_info, requested_info);
-        const auto new_image_id = slot_images.insert(instance, runtime, slot_image_views, new_info);
+        const auto new_image_id = CreateImageWithReclaim(new_info, cache_image_id);
         RegisterImage(new_image_id);
         // gow3 18 Oct 2026: the insert moves every image when the slot vector grows (Reserve), so
         // `cache_image` may point into freed memory now: both are fetched again.
@@ -1058,7 +1196,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
                 // creating it later from guest memory would lose those texels.
                 if (!merged_image_id) {
                     merged_image_id =
-                        slot_images.insert(instance, runtime, slot_image_views, image_info);
+                        CreateImageWithReclaim(image_info, cache_image_id, merged_image_id);
                     RegisterImage(merged_image_id);
                     // Track before the upload reads guest memory, as UpdateImage does, so a
                     // CPU write during the upload marks the parent dirty.
@@ -1104,7 +1242,7 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
 }
 
 ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
-    const auto new_image_id = slot_images.insert(instance, runtime, slot_image_views, info);
+    const auto new_image_id = CreateImageWithReclaim(info, image_id);
     RegisterImage(new_image_id);
     // spartanport: protect guest bytes before validating the untracked maybe-dirty source.
     TrackImage(new_image_id);
@@ -1330,7 +1468,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         if (desc.type == BindingType::DepthTarget) {
             PadDepthLayers(new_info, info);
         }
-        image_id = slot_images.insert(instance, runtime, slot_image_views, new_info);
+        image_id = CreateImageWithReclaim(new_info);
         RegisterImage(image_id);
     }
 
@@ -1574,7 +1712,7 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
             info.guest_address = desc.info.stencil_addr;
             info.guest_size = desc.info.stencil_size;
             info.size = desc.info.size;
-            stencil_id = slot_images.insert(instance, runtime, slot_image_views, info);
+            stencil_id = CreateImageWithReclaim(info, depth_id);
             RegisterImage(stencil_id);
         }
         // gow3 18 Oct 2026: the insert above moves every image when the slot vector grows
@@ -1737,8 +1875,13 @@ void TextureCache::RegisterImage(ImageId image_id) {
                "Trying to register an already registered image");
     image.flags |= ImageFlagBits::Registered;
     ++registry_generation;
-    total_used_memory += Common::AlignUp(image.info.guest_size, 1024);
-    Gow3Stats::image_bytes += Common::AlignUp(image.info.guest_size, 1024);
+    u64 image_bytes = image.AllocatedBytes();
+    if (image_bytes == 0) {
+        image_bytes = Common::AlignUp(image.info.guest_size, 1024);
+    }
+    total_used_memory += image_bytes;
+    cache_used_memory += image_bytes;
+    Gow3Stats::image_bytes += image_bytes;
     ++Gow3Stats::images_live;
     image.lru_id = lru_cache.Insert(image_id, gc_tick);
     image.lru_touched_tick = gc_tick;
@@ -1775,8 +1918,15 @@ void TextureCache::UnregisterImage(ImageId image_id) {
     image.flags &= ~ImageFlagBits::Registered;
     ++registry_generation;
     lru_cache.Free(image.lru_id);
-    total_used_memory -= Common::AlignUp(image.info.guest_size, 1024);
-    Gow3Stats::image_bytes -= Common::AlignUp(image.info.guest_size, 1024);
+    u64 image_bytes = image.AllocatedBytes();
+    if (image_bytes == 0) {
+        image_bytes = Common::AlignUp(image.info.guest_size, 1024);
+    }
+    total_used_memory = total_used_memory >= image_bytes ? total_used_memory - image_bytes : 0;
+    cache_used_memory = cache_used_memory >= image_bytes ? cache_used_memory - image_bytes : 0;
+    Gow3Stats::image_bytes = Gow3Stats::image_bytes >= image_bytes
+                                 ? Gow3Stats::image_bytes - image_bytes
+                                 : 0;
     --Gow3Stats::images_live;
     ForEachPage(image.info.guest_address, image.info.guest_size, [this, image_id](u64 page) {
         const auto page_it = page_table.find(page);
@@ -1938,14 +2088,18 @@ void TextureCache::GarbageCollectImages() {
         return on;
     }();
     static auto next_reading = std::chrono::steady_clock::time_point{};
+    static auto next_staging_trim = std::chrono::steady_clock::time_point{};
     static bool reading_above_trigger = true;
     bool read_usage = instance.CanReportMemoryUsage();
     if (read_usage && cache_readings && !reading_above_trigger &&
-        total_used_memory < trigger_gc_memory && std::chrono::steady_clock::now() < next_reading) {
+        cache_used_memory < trigger_gc_memory &&
+        std::chrono::steady_clock::now() < next_reading) {
         read_usage = false;
     }
     if (read_usage) {
-        total_used_memory = instance.GetDeviceMemoryUsage();
+        const auto now = std::chrono::steady_clock::now();
+        u64 current_budget = 0;
+        instance.GetDeviceMemoryUsageAndBudget(total_used_memory, current_budget);
         // gow3: on integrated GPUs (Steam Deck) the usage covers system-memory heaps holding
         // much more than images (buffers backing guest memory), and the startup budget left
         // ~1 GB after its 8 GB system reserve: usage stayed above the critical mark, so the
@@ -1966,19 +2120,56 @@ void TextureCache::GarbageCollectImages() {
             return env && env[0] == '1';
         }();
         if (instance.IsIntegrated() || forced_budget || !startup_rule) {
-            const u64 budget = forced_budget ? forced_budget : instance.GetDeviceMemoryBudgetNow();
+            const u64 budget = forced_budget ? forced_budget : current_budget;
             if (budget != 0) {
-                trigger_gc_memory = budget / 10 * 7;
-                pressure_gc_memory = budget / 100 * 85;
-                critical_gc_memory = budget / 100 * 95;
+                gc_budget = budget;
+                global_trigger_gc_memory = budget / 10 * 7;
+                global_pressure_gc_memory = budget / 100 * 85;
+                global_critical_gc_memory = budget / 100 * 95;
             }
         }
-        reading_above_trigger = total_used_memory >= trigger_gc_memory;
+        // gow3: the thresholds above are device-wide, but eviction can only free texture-cache
+        // images. Buffers, arenas and staging hold a fixed few GiB on an 8 GB card; comparing
+        // the whole device usage against the cache thresholds kept the usage permanently above
+        // the critical mark (e.g. 6834 of 6760 MiB) and evicted every image older than the LRU
+        // age on every submission. Derive thresholds for the cache's own usage by leaving the
+        // non-image part out, with a floor that keeps a working set.
+        const u64 budget = gc_budget ? gc_budget : global_critical_gc_memory;
+        const u64 min_cache = std::clamp<u64>(budget / 16, 64_MB, 512_MB);
+        const u64 non_image =
+            total_used_memory > cache_used_memory ? total_used_memory - cache_used_memory : 0;
+        const auto available_level = [&](u64 global_level) {
+            return global_level > non_image ? global_level - non_image : 0;
+        };
+        critical_gc_memory = std::max(available_level(global_critical_gc_memory), min_cache);
+        // Never collapse trigger/pressure/critical to the same floor: only critical has the
+        // floor, pressure/trigger stay distinct fractions of it.
+        pressure_gc_memory =
+            std::min(critical_gc_memory,
+                     std::max(available_level(global_pressure_gc_memory),
+                              critical_gc_memory * 85 / 95));
+        trigger_gc_memory =
+            std::min(pressure_gc_memory,
+                     std::max(available_level(global_trigger_gc_memory),
+                              critical_gc_memory * 70 / 95));
+        reading_above_trigger = cache_used_memory >= trigger_gc_memory;
         if (cache_readings) {
-            next_reading = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+            next_reading = now + std::chrono::milliseconds(100);
+        }
+        // Under sustained device-wide pressure release idle staging too, so evicting cached
+        // images is not the only memory valve on 8 GB and integrated GPUs. Rate-limited so a
+        // cold staging buffer is not torn down and re-created on every collection pass.
+        if (total_used_memory >= global_pressure_gc_memory && now >= next_staging_trim) {
+            next_staging_trim = now + std::chrono::seconds(2);
+            const u64 staging_freed = runtime.TrimIdleStagingForPressure();
+            if (staging_freed) {
+                std::printf("Staging: released %llu MiB idle buffers under memory pressure\n",
+                            static_cast<unsigned long long>(staging_freed >> 20));
+                std::fflush(stdout);
+            }
         }
     }
-    if (total_used_memory < trigger_gc_memory) {
+    if (cache_used_memory < trigger_gc_memory) {
         return;
     }
     std::scoped_lock lock{mutex};
@@ -1990,8 +2181,8 @@ void TextureCache::GarbageCollectImages() {
     u32 visited = 0;
 
     const auto configure = [&](bool allow_aggressive) {
-        pressured = total_used_memory >= pressure_gc_memory;
-        aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
+        pressured = cache_used_memory >= pressure_gc_memory;
+        aggresive = allow_aggressive && cache_used_memory >= critical_gc_memory;
         ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
         num_deletions = aggresive ? 40 : pressured ? 20 : 10;
@@ -2005,6 +2196,12 @@ void TextureCache::GarbageCollectImages() {
             return true;
         }
         auto& image = slot_images[image_id];
+        // Never evict an image referenced by the draw/dispatch being recorded, or used in this
+        // GC period: its descriptors/layout state may still be needed by pending GPU work.
+        if (image.binding.is_bound || image.binding.is_target || image.binding.needs_rebind ||
+            image.lru_touched_tick == gc_tick) {
+            return false;
+        }
         ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
                          ReadbackSource::CacheCleanup);
         const bool download = image.SafeToDownload();
@@ -2014,7 +2211,7 @@ void TextureCache::GarbageCollectImages() {
         const bool gpu_contents_unresolved =
             True(image.flags & ImageFlagBits::GpuModified) && !download &&
             False(image.flags & ImageFlagBits::GpuDirty) &&
-            False(image.flags & ImageFlagBits::CpuDirty) && total_used_memory < critical_gc_memory;
+            False(image.flags & ImageFlagBits::CpuDirty) && cache_used_memory < critical_gc_memory;
         if (download || gpu_contents_unresolved) {
             // gow3: GPU-written images stay, reported and moved behind evictable entries.
             // Writing a linear one back before evicting it corrupted textures across the game
@@ -2028,13 +2225,13 @@ void TextureCache::GarbageCollectImages() {
         --num_deletions;
         ++gc_evictions;
         FreeImage(image_id);
-        if (total_used_memory < critical_gc_memory) {
+        if (cache_used_memory < critical_gc_memory) {
             if (aggresive) {
                 num_deletions >>= 2;
                 aggresive = false;
                 return false;
             }
-            if (pressured && total_used_memory < pressure_gc_memory) {
+            if (pressured && cache_used_memory < pressure_gc_memory) {
                 num_deletions >>= 1;
                 pressured = false;
             }
@@ -2046,7 +2243,7 @@ void TextureCache::GarbageCollectImages() {
     configure(false);
     lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
 
-    if (total_used_memory >= critical_gc_memory) {
+    if (cache_used_memory >= critical_gc_memory) {
         // If we are still over the critical limit, run an aggressive GC
         configure(true);
         lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
@@ -2055,13 +2252,16 @@ void TextureCache::GarbageCollectImages() {
     if (pressured) {
         const auto now = std::chrono::steady_clock::now();
         if (now - gc_report_time >= std::chrono::seconds(5)) {
-            // gow3: expose GPU-written images that the latest pass cannot evict.
-            std::printf("Texture cache: memory pressure, %llu of %llu MiB (critical %llu): "
+            // gow3: show both the device-wide usage and the cache's own part/limits.
+            std::printf("Texture cache: memory pressure, cache %llu of %llu MiB (critical %llu), "
+                        "device %llu MiB (pressure mark %llu MiB): "
                         "%llu images evicted since the last report; "
                         "%llu old GPU-written images kept (%llu MiB)\n",
-                        (unsigned long long)(total_used_memory >> 20),
+                        (unsigned long long)(cache_used_memory >> 20),
                         (unsigned long long)(pressure_gc_memory >> 20),
                         (unsigned long long)(critical_gc_memory >> 20),
+                        (unsigned long long)(total_used_memory >> 20),
+                        (unsigned long long)(global_pressure_gc_memory >> 20),
                         (unsigned long long)gc_evictions,
                         (unsigned long long)gc_kept, (unsigned long long)(gc_kept_bytes >> 20));
             gc_report_time = now;
@@ -2121,6 +2321,7 @@ void TextureCache::GarbageCollectSamplers() {
 }
 
 void TextureCache::RunGarbageCollector() {
+    command_thread = std::this_thread::get_id();
     SCOPE_EXIT {
         ++gc_tick;
     };
@@ -2130,6 +2331,7 @@ void TextureCache::RunGarbageCollector() {
 }
 
 void TextureCache::TouchImage(const Image& image) {
+    image.last_used_tick = scheduler.CurrentTick();
     if (image.lru_touched_tick == gc_tick) {
         return;
     }
@@ -2137,7 +2339,7 @@ void TextureCache::TouchImage(const Image& image) {
     lru_cache.Touch(image.lru_id, gc_tick);
 }
 
-void TextureCache::DeleteImage(ImageId image_id) {
+void TextureCache::DeleteImage(ImageId image_id, bool immediate) {
     Image& image = slot_images[image_id];
     CancelReadbacks(image.info.guest_address, image.info.guest_size);
     CancelTinyReadbacks(image.info.guest_address, image.info.guest_size);
@@ -2210,15 +2412,31 @@ void TextureCache::DeleteImage(ImageId image_id) {
     if (keep_freed) {
         return;
     }
-    scheduler.DeferOperation([this, image_id] {
+    const u64 image_uid = image.image_uid;
+    auto erase_slot = [this, image_id, image_uid] {
+        if (!slot_images.is_allocated(image_id)) {
+            return;
+        }
         Image& image = slot_images[image_id];
+        if (image.image_uid != image_uid) {
+            return;
+        }
         for (auto& backing : image.backing_images) {
             for (const ImageViewId image_view_id : backing.image_view_ids) {
-                slot_image_views.erase(image_view_id);
+                if (slot_image_views.is_allocated(image_view_id)) {
+                    slot_image_views.erase(image_view_id);
+                }
             }
         }
         slot_images.erase(image_id);
-    });
+    };
+    if (immediate) {
+        erase_slot();
+    } else {
+        // UniqueFunction deduces Functor& for an lvalue and would store a dangling reference
+        // to this local lambda; move it so the closure captures live inside the callback.
+        scheduler.DeferOperation(std::move(erase_slot));
+    }
 }
 
 } // namespace VideoCore

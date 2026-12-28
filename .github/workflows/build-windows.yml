@@ -60,14 +60,15 @@ jobs:
         with:
           submodules: recursive
 
-      # The Windows Python that the package carries (Tkinter and Pillow for the launcher).
+      # The Windows Python that the package carries (Tkinter and Pillow for the launcher,
+      # privatebin for permanent encrypted crash-log uploads).
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
 
-      - name: Install Pillow
+      - name: Install Pillow and privatebin
         shell: pwsh
-        run: python -m pip install --disable-pip-version-check pillow
+        run: python -m pip install --disable-pip-version-check pillow privatebin
 
       - uses: msys2/setup-msys2@v2
         id: msys2

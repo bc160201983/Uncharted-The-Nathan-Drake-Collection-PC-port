@@ -12,12 +12,22 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/texture_cache/image.h"
 
 #include <vk_mem_alloc.h>
 
 namespace VideoCore {
 void RecordGpuAllocation(u64 handle, const VmaAllocationInfo& info, const char* what);
 void RecordGpuFree(u64 handle);
+
+[[noreturn]] void GpuBufferAllocationStop(const char* what) {
+    std::fprintf(stderr, "STOP: Vulkan out of memory: %s\n", what);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    Vulkan::ReportGraphicsFailure(what);
+    std::fflush(nullptr);
+    std::_Exit(23);
+}
 
 std::string_view BufferTypeName(MemoryType type) {
     switch (type) {
@@ -115,8 +125,11 @@ void UniqueBuffer::Destroy() {
     bda_addr = 0;
 }
 
-void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
+bool UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                           VmaAllocationInfo* out_alloc_info) {
+    if (buffer) {
+        Destroy();
+    }
     const bool with_bda = bool(buffer_ci.usage & vk::BufferUsageFlagBits::eShaderDeviceAddress);
     if (mem_type != MemoryType::Sparse) {
         const VmaAllocationCreateFlags bda_flag =
@@ -132,22 +145,84 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
         };
 
         const VkBufferCreateInfo buffer_ci_unsafe = static_cast<VkBufferCreateInfo>(buffer_ci);
-        VkBuffer unsafe_buffer{};
-        VkResult result = vmaCreateBuffer(allocator, &buffer_ci_unsafe, &alloc_ci, &unsafe_buffer,
-                                          &allocation, out_alloc_info);
-        ASSERT_MSG(result == VK_SUCCESS, "Failed allocating buffer with error {}",
-                   vk::to_string(vk::Result{result}));
-        buffer = vk::Buffer{unsafe_buffer};
+        VkResult result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            VkBuffer unsafe_buffer{};
+            VmaAllocation local_allocation{};
+            VmaAllocationInfo local_info{};
+            result = vmaCreateBuffer(allocator, &buffer_ci_unsafe, &alloc_ci, &unsafe_buffer,
+                                     &local_allocation, out_alloc_info ? out_alloc_info : &local_info);
+            if (result == VK_SUCCESS) {
+                buffer = vk::Buffer{unsafe_buffer};
+                allocation = local_allocation;
+                break;
+            }
+            allocation = {};
+            buffer = VK_NULL_HANDLE;
+            const bool out_of_memory = result == VK_ERROR_OUT_OF_DEVICE_MEMORY ||
+                                       result == VK_ERROR_OUT_OF_HOST_MEMORY;
+            if (!out_of_memory) {
+                break;
+            }
+            if (GpuMemoryReclaimInProgress()) {
+                break;
+            }
+            std::printf("GPU: buffer allocation failed (%s), reclaiming memory (attempt %d)\n",
+                        vk::to_string(vk::Result{result}).c_str(), attempt + 1);
+            std::fflush(stdout);
+            if (!ReclaimGpuMemoryForAllocation()) {
+                break;
+            }
+        }
+        if (!buffer) {
+            std::printf("GPU: failed allocating buffer %llu bytes (%s): %s\n",
+                        (unsigned long long)buffer_ci.size, BufferTypeName(mem_type).data(),
+                        vk::to_string(vk::Result{result}).c_str());
+            std::fflush(stdout);
+            return false;
+        }
         VmaAllocationInfo placed{};
         vmaGetAllocationInfo(allocator, allocation, &placed);
+        if (out_alloc_info) {
+            *out_alloc_info = placed;
+        }
         char what[96];
         std::snprintf(what, sizeof(what), "buffer size %#llx usage %#x",
                       (unsigned long long)buffer_ci.size, u32(buffer_ci.usage));
-        RecordGpuAllocation(u64(unsafe_buffer), placed, what);
+        RecordGpuAllocation(u64(VkBuffer(buffer)), placed, what);
     } else {
         buffer_ci.flags |=
             vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency;
-        buffer = Vulkan::Check(device.createBuffer(buffer_ci));
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            auto [result, created] = device.createBuffer(buffer_ci);
+            if (result == vk::Result::eSuccess) {
+                buffer = created;
+                allocation = {};
+                break;
+            }
+            if (result != vk::Result::eErrorOutOfDeviceMemory &&
+                result != vk::Result::eErrorOutOfHostMemory) {
+                std::printf("GPU: failed creating sparse buffer %llu bytes: %s\n",
+                            (unsigned long long)buffer_ci.size,
+                            vk::to_string(result).c_str());
+                return false;
+            }
+            if (GpuMemoryReclaimInProgress()) {
+                break;
+            }
+            std::printf("GPU: sparse buffer allocation failed (%s), reclaiming memory "
+                        "(attempt %d)\n",
+                        vk::to_string(result).c_str(), attempt + 1);
+            std::fflush(stdout);
+            if (!ReclaimGpuMemoryForAllocation()) {
+                break;
+            }
+        }
+        if (!buffer) {
+            std::printf("GPU: failed allocating sparse buffer %llu bytes\n",
+                        (unsigned long long)buffer_ci.size);
+            return false;
+        }
     }
 
     if (with_bda) {
@@ -155,9 +230,14 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
             .buffer = buffer,
         };
         auto bda_result = device.getBufferAddress(bda_info);
-        ASSERT_MSG(bda_result != 0, "Failed to get buffer device address");
+        if (bda_result == 0) {
+            std::printf("GPU: failed to get buffer device address\n");
+            Destroy();
+            return false;
+        }
         bda_addr = bda_result;
     }
+    return true;
 }
 
 Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes_,
@@ -176,7 +256,11 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
         .pQueueFamilyIndices = families.data(),
     };
     VmaAllocationInfo alloc_info{};
-    buffer.Create(buffer_ci, mem_type, &alloc_info);
+    if (!buffer.Create(buffer_ci, mem_type, &alloc_info)) {
+        // Leave the Buffer invalid (IsValid() false). Required callers stop cleanly via
+        // GpuBufferAllocationStop; optional users (e.g. camera overlay) fall back.
+        return;
+    }
 
     const auto device = instance.GetDevice();
     if (!debug_name.empty()) {
@@ -217,6 +301,9 @@ StreamBuffer::StreamBuffer(const Vulkan::Instance& instance, Vulkan::Scheduler& 
                            MemoryType mem_type, u64 size_bytes)
     : Buffer{instance, 0, size_bytes, mem_type}, scheduler{scheduler_},
       non_coherent_atom_size{instance.NonCoherentAtomSize()} {
+    if (!IsValid()) {
+        return;
+    }
     ReserveWatches(current_watches, WATCHES_INITIAL_RESERVE);
     ReserveWatches(previous_watches, WATCHES_INITIAL_RESERVE);
     Vulkan::SetObjectName(instance.GetDevice(), Handle(), "StreamBuffer({}):{:#x}",
@@ -224,6 +311,9 @@ StreamBuffer::StreamBuffer(const Vulkan::Instance& instance, Vulkan::Scheduler& 
 }
 
 bool StreamBuffer::PrepareMap(u64 size, u64 alignment, bool allow_wait) {
+    if (!IsValid()) {
+        return false;
+    }
     if (!mapped_data.empty() && !is_coherent) {
         size = Common::AlignUp(size, non_coherent_atom_size);
         alignment =

@@ -80,6 +80,26 @@ static inline void gyro_aim_vector(const GyroConfig *cfg, float pitch_rate, floa
     *out_y = y / magnitude * out;
 }
 
+/* GameSir PlayStation-mode controllers (G7 Pro 8K (PS), USB 3537:0575) expose a
+ * DualShock 4-style input report with report id 0x12 on their vendor HID interface
+ * (usage page 0xFFF0). SDL 3.4's PS4 driver only matches Sony VID/PID and report id 0x01,
+ * and has no GameSir driver (that arrived after 3.4), so the pad's gyro is read directly.
+ * The gyro fields sit at the DS4 offsets (13..18); the default DS4 scale is 1/16 deg/s. */
+#define GYRO_GAMESIR_REPORT_ID 0x12
+#define GYRO_GAMESIR_REPORT_SIZE 25
+static inline int gyro_gamesir_report(const uint8_t *report, int size, float *pitch_rate,
+                                      float *yaw_rate) {
+    if (!report || size < GYRO_GAMESIR_REPORT_SIZE || report[0] != GYRO_GAMESIR_REPORT_ID) {
+        return 0;
+    }
+    const int16_t gx = (int16_t)(uint16_t)(report[13] | (report[14] << 8));
+    const int16_t gy = (int16_t)(uint16_t)(report[15] | (report[16] << 8));
+    const float scale = 3.14159265358979f / 180.0f / 16.0f;
+    *pitch_rate = (float)gx * scale;
+    *yaw_rate = (float)gy * scale;
+    return 1;
+}
+
 /* Filters one gyro reading (pitch, yaw in rad/s at now_us) and returns the stick deflection.
  * Calibrates the bias on the first quiet readings, tracks slow bias drift while still, and
  * applies the radial noise dead zone and smoothing while aiming. `aiming` false (runtime_pad_aim_held:
@@ -149,6 +169,39 @@ static inline void gyro_filter_sample(GyroFilter *f, const GyroConfig *cfg, floa
     f->smooth_pitch += (pitch - f->smooth_pitch) * blend;
     f->smooth_yaw += (yaw - f->smooth_yaw) * blend;
     gyro_aim_vector(cfg, f->smooth_pitch, f->smooth_yaw, out_x, out_y);
+}
+
+/* GameSir HID gyro fallback (runtime_pad.c). SDL 3.4.x has no GameSir HIDAPI driver, so a
+ * GameSir pad exposes no SDL_SENSOR_GYRO (the G7 Pro 8K in PS mode is VID 0x3537 PID 0x0575).
+ * The port opens the HID collection itself and parses the same report layout as SDL main's
+ * GameSir driver: after an optional report ID 0x43 and the 0xA1 0xC8 gamepad header, payload
+ * bytes 20-25 are gyro X/Y/Z as signed 16-bit big-endian, scale (1/16) * (pi/180) rad/s per LSB.
+ * Axis convention matches SDL_SENSOR_GYRO: values[0] pitch around X, values[1] yaw around Y. */
+#define GAMESIR_VENDOR_ID 0x3537u
+#define GAMESIR_GYRO_SCALE ((1.0f / 16.0f) * (3.14159265358979323846f / 180.0f))
+static inline int gamesir_is_supported_vid_pid(uint16_t vid, uint16_t pid) {
+    if (vid != GAMESIR_VENDOR_ID) return 0;
+    return pid == 0x0575u || pid == 0x10b8u || pid == 0x1022u || pid == 0x103cu;
+}
+/* Parses one HID input report; returns 1 and writes pitch/yaw in rad/s when it is a GameSir
+ * gamepad report with the IMU payload (accepts with or without the 0x43 report ID byte). */
+static inline int gamesir_gyro_parse(const uint8_t *data, int size, float *pitch, float *yaw) {
+    if (!data || size < 2) return 0;
+    int offset;
+    if (size >= 3 && data[0] == 0x43 && data[1] == 0xA1 && data[2] == 0xC8) {
+        offset = 3;
+    } else if (data[0] == 0xA1 && data[1] == 0xC8) {
+        offset = 2;
+    } else {
+        return 0;
+    }
+    if (size - offset < 26) return 0;
+    const uint8_t *p = data + offset;
+    const int16_t gx = (int16_t)(((uint16_t)p[20] << 8) | p[21]);
+    const int16_t gy = (int16_t)(((uint16_t)p[22] << 8) | p[23]);
+    if (pitch) *pitch = (float)gx * GAMESIR_GYRO_SCALE;
+    if (yaw) *yaw = (float)gy * GAMESIR_GYRO_SCALE;
+    return 1;
 }
 
 #endif

@@ -199,7 +199,7 @@ class PresetMigrationTests(unittest.TestCase):
                 (launcher.USER_DIR / "probe-u2.ini").write_text(
                     "preset=0\nupscaler=dlss\nfsr1=0\nsharpen=1\n", encoding="utf-8")
                 config = launcher.read_config()
-                self.assertEqual(config["version"], 11)
+                self.assertEqual(config["version"], 12)
                 u1 = config["games"]["u1"]
                 self.assertEqual((u1["resolution"], u1["upscale"]), ("1920x1080", "quality"))
                 u1_ini = launcher.read_ini("u1")

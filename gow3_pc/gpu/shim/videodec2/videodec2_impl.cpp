@@ -67,10 +67,29 @@ VdecDecoder::VdecDecoder(const OrbisVideodec2DecoderConfigInfo& config_info,
 }
 
 VdecDecoder::~VdecDecoder() {
+    while (!m_frame_queue.empty()) {
+        av_frame_free(&m_frame_queue.front());
+        m_frame_queue.pop();
+    }
     avcodec_free_context(&m_codec_context);
     sws_freeContext(m_sws_context);
     sws_freeContext(m_scale_context);
     av_frame_free(&m_scaled);
+}
+
+void VdecDecoder::DrainFrames() {
+    while (true) {
+        AVFrame* frame = av_frame_alloc();
+        if (!frame) {
+            return;
+        }
+        const int ret = avcodec_receive_frame(m_codec_context, frame);
+        if (ret < 0) {
+            av_frame_free(&frame);
+            return;
+        }
+        m_frame_queue.push(frame);
+    }
 }
 
 s32 VdecDecoder::Decode(const OrbisVideodec2InputData& input_data,
@@ -107,31 +126,25 @@ s32 VdecDecoder::Decode(const OrbisVideodec2InputData& input_data,
         avcodec_flush_buffers(m_codec_context);
         ret = avcodec_send_packet(m_codec_context, packet);
     }
+    if (ret == AVERROR(EAGAIN)) {
+        // FFmpeg's packet queue is full (B-frames or buffering): drain the frames it is
+        // holding before retrying this access unit (shadPS4 upstream #5405).
+        DrainFrames();
+        ret = avcodec_send_packet(m_codec_context, packet);
+    }
     if (ret < 0) {
         ((void)0);
         av_packet_free(&packet);
         return ORBIS_VIDEODEC2_ERROR_API_FAIL;
     }
+    av_packet_free(&packet);
 
-    AVFrame* frame = av_frame_alloc();
-    if (frame == nullptr) {
-        ((void)0);
-        av_packet_free(&packet);
-        return ORBIS_VIDEODEC2_ERROR_API_FAIL;
-    }
-
-    ret = avcodec_receive_frame(m_codec_context, frame);
-    if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
-        ((void)0);
-        av_packet_free(&packet);
-        av_frame_free(&frame);
+    DrainFrames();
+    if (m_frame_queue.empty()) {
         return ORBIS_OK;
-    } else if (ret < 0) {
-        ((void)0);
-        av_packet_free(&packet);
-        av_frame_free(&frame);
-        return ORBIS_VIDEODEC2_ERROR_API_FAIL;
     }
+    AVFrame* frame = m_frame_queue.front();
+    m_frame_queue.pop();
 
     if (frame->flags & AV_FRAME_FLAG_INTERLACED) {
         ((void)0);
@@ -235,22 +248,15 @@ s32 VdecDecoder::Flush(OrbisVideodec2FrameBuffer& frame_buffer,
     output_info.is_valid = false;
     output_info.picture_count = 0;
 
-    AVFrame* frame = av_frame_alloc();
-    if (!frame) {
-        ((void)0);
-        return ORBIS_VIDEODEC2_ERROR_API_FAIL;
+    if (m_frame_queue.empty()) {
+        avcodec_send_packet(m_codec_context, nullptr);
+        DrainFrames();
     }
-
-    avcodec_send_packet(m_codec_context, nullptr);
-    int ret = avcodec_receive_frame(m_codec_context, frame);
-    if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
-        av_frame_free(&frame);
+    if (m_frame_queue.empty()) {
         return ORBIS_OK;
-    } else if (ret < 0) {
-        ((void)0);
-        av_frame_free(&frame);
-        return ORBIS_VIDEODEC2_ERROR_API_FAIL;
     }
+    AVFrame* frame = m_frame_queue.front();
+    m_frame_queue.pop();
 
     if (frame->format != AV_PIX_FMT_NV12) {
         AVFrame* nv12_frame = ConvertNV12Frame(*frame);
@@ -343,6 +349,10 @@ s32 VdecDecoder::Flush(OrbisVideodec2FrameBuffer& frame_buffer,
 }
 
 s32 VdecDecoder::Reset() {
+    while (!m_frame_queue.empty()) {
+        av_frame_free(&m_frame_queue.front());
+        m_frame_queue.pop();
+    }
     avcodec_flush_buffers(m_codec_context);
     return ORBIS_OK;
 }

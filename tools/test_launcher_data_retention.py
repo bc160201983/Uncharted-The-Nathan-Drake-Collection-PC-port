@@ -49,7 +49,7 @@ class ConfigRetentionTests(unittest.TestCase):
     def legacy_config(self):
         return {
             "version": 11, "game": "u3", "language": "0", "game_dir": "D:/Games/UC",
-            "qte_hold": True, "debug_menu": True, "unlock_languages": False,
+            "diagnostics": True, "qte_hold": True, "debug_menu": True, "unlock_languages": False,
             "mouse_sens": "2.5", "window_xy": [120, 80], "custom_user_key": {"keep": [1, 2, 3]},
             "games": {
                 "u1": {"preset": "custom", "resolution": "2560x1440", "aspect": "21:9",
@@ -81,7 +81,10 @@ class ConfigRetentionTests(unittest.TestCase):
         self.assertEqual(config["games"]["u1"]["mouse_sens"], "2.5")
         self.assertIs(config["games"]["u1"]["gyro"], True)
         self.assertEqual(config["games"]["u1"]["gyro_sens"], "3.25")
-        self.assertEqual(config["version"], 11)
+        self.assertEqual(config["version"], 12)
+        # #467/#458: the 5 s performance log is off after the update unless turned back on.
+        self.assertIs(launcher.LAUNCHER_DEFAULTS["diagnostics"], False)
+        self.assertIs(config["diagnostics"], False)
         # The migrated options are already saved in the update-preserved user folder.
         portable = json.loads(launcher.PORTABLE_CONFIG_FILE.read_text(encoding="utf-8"))
         self.assertEqual(portable["custom_user_key"], {"keep": [1, 2, 3]})
@@ -154,24 +157,24 @@ class UpdateRetentionTests(unittest.TestCase):
 
 
 class VersionTests(unittest.TestCase):
-    def test_version_and_notes_are_0_9_3(self):
-        self.assertEqual((ROOT / "tools" / "VERSION").read_text(encoding="utf-8").strip(), "0.9.3")
-        notes = (ROOT / "tools" / "release-notes" / "v0.9.3.md").read_text(encoding="utf-8")
-        self.assertIn("0.9.3", notes)
+    def test_version_and_notes_are_0_9_4(self):
+        self.assertEqual((ROOT / "tools" / "VERSION").read_text(encoding="utf-8").strip(), "0.9.4")
+        notes = (ROOT / "tools" / "release-notes" / "v0.9.4.md").read_text(encoding="utf-8")
+        self.assertIn("0.9.4", notes)
+        self.assertTrue((ROOT / "tools" / "release-notes" / "v0.9.3.md").is_file())
         self.assertTrue((ROOT / "tools" / "release-notes" / "v0.9.2.md").is_file())
-        self.assertTrue((ROOT / "tools" / "release-notes" / "v0.9.1.md").is_file())
 
     def test_source_version_does_not_enable_tree_updates(self):
         import updater
         tree = ROOT.parent  # this checkout
         self.assertIsNotNone(updater.source_version(ROOT))
-        self.assertEqual(updater.version_text(updater.source_version(ROOT)), "0.9.3")
+        self.assertEqual(updater.version_text(updater.source_version(ROOT)), "0.9.4")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "tools").mkdir()
-            (root / "tools" / "VERSION").write_text("0.9.3\n", encoding="ascii")
+            (root / "tools" / "VERSION").write_text("0.9.4\n", encoding="ascii")
             self.assertIsNone(updater.installed_version(root))
-            self.assertEqual(updater.source_version(root), (0, 9, 3))
+            self.assertEqual(updater.source_version(root), (0, 9, 4))
 
 
 class ArchiveRetentionTests(unittest.TestCase):

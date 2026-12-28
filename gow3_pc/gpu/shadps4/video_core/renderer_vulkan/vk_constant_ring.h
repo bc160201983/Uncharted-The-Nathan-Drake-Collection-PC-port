@@ -27,7 +27,9 @@ public:
     ConstantRing(const Instance& instance, Scheduler& scheduler_)
         : scheduler{scheduler_},
           buffer{instance, 0, Capacity, VideoCore::MemoryType::Stream, "gow3 constant ring"} {
-        ASSERT(!buffer.mapped_data.empty());
+        if (!buffer.IsValid() || buffer.mapped_data.empty()) {
+            VideoCore::GpuBufferAllocationStop("constant ring buffer allocation failed");
+        }
     }
 
     [[nodiscard]] vk::Buffer Handle() const noexcept {

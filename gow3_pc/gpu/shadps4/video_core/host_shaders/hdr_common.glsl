@@ -71,13 +71,20 @@ vec3 Bt2446aInverse(vec3 color, float sdr_nits, float target_nits) {
     return color * target_nits;
 }
 
-// SDR movie pixels from the display buffer's stored sRGB values -> HDR10 PQ (Rec.2020).
-// RenoDX's SDR-video AutoHDR (draw::UpscaleVideoPass): BT.1886 decode, BT.709 -> BT.2020,
-// BT.2446a inverse tone mapping with SDR white at `video_nits`, capped at `peak_nits`.
-vec3 Hdr10MovieFromStored(vec3 stored, float video_nits, float peak_nits) {
+// Linear BT.709 SDR movie light -> HDR10 PQ (Rec.2020). RenoDX's SDR-video AutoHDR
+// (draw::UpscaleVideoPass): BT.709 -> BT.2020 and BT.2446a inverse tone mapping with SDR white
+// at `video_nits`, capped at `peak_nits`.
+vec3 Hdr10MovieFromStoredLinear(vec3 linear709, float video_nits, float peak_nits) {
     const float peak = max(peak_nits, 1.0);
     const float target = min(max(video_nits, 1.0), peak);
-    const vec3 linear709 = pow(clamp(stored, 0.0, 1.0), vec3(2.4));
-    const vec3 nits = Bt2446aInverse(BT709_TO_BT2020 * linear709, 100.0, target);
+    const vec3 nits = Bt2446aInverse(BT709_TO_BT2020 * max(linear709, 0.0), 100.0, target);
     return PqFromNits(clamp(nits, 0.0, peak));
+}
+
+// SDR movie pixels from the display buffer's stored sRGB values -> HDR10 PQ (Rec.2020).
+// The display buffer stores sRGB-encoded values (see hdr_transfer.comp), so decode with the
+// exact sRGB transfer before the inverse tone mapping; a gamma 2.4 decode darkened movie
+// midtones compared with both the SDR path and RenoDX's video response.
+vec3 Hdr10MovieFromStored(vec3 stored, float video_nits, float peak_nits) {
+    return Hdr10MovieFromStoredLinear(SrgbDecode(clamp(stored, 0.0, 1.0)), video_nits, peak_nits);
 }

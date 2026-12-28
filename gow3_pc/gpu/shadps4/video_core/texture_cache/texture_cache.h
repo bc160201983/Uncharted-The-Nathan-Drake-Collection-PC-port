@@ -109,7 +109,10 @@ public:
     /// gow3: FindImage's access tick for an image found by a memoized lookup. The LRU touch
     /// FindImage also does happens in UpdateImage (FindTexture), which every binding reaches.
     void MarkFound(ImageId image_id) {
-        slot_images[image_id].tick_accessed_last = scheduler.CurrentTick();
+        const u64 tick = scheduler.CurrentTick();
+        Image& image = slot_images[image_id];
+        image.tick_accessed_last = tick;
+        image.last_used_tick = tick;
     }
 
     TileManager& GetTileManager() noexcept {
@@ -496,19 +499,31 @@ private:
 
     void MarkAsMaybeDirty(ImageId image_id, Image& image);
 
-    /// Removes the image and any views/surface metas that reference it.
-    void DeleteImage(ImageId image_id);
+    /// Removes the image and any views/surface metas that reference it. immediate erases the
+    /// slot now (only when the caller proved the GPU finished using the image).
+    void DeleteImage(ImageId image_id, bool immediate = false);
+
+    /// gow3: evicts unused cached images that the GPU has finished with, and releases idle
+    /// staging/arena memory, at a caller-safe point before a retried insertion. protect_a/b are
+    /// live image ids the caller still holds and must not be evicted. Returns true if anything
+    /// was returned to the driver.
+    bool ReclaimForAllocation(ImageId protect_a = {}, ImageId protect_b = {});
+
+    /// gow3: inserts an image, reclaiming and retrying on out-of-memory after the failed slot
+    /// was discarded. Final failure reports the actual VkResult and stops cleanly.
+    [[nodiscard]] ImageId CreateImageWithReclaim(const ImageInfo& info,
+                                                 ImageId protect_a = {}, ImageId protect_b = {});
 
     /// Touch the image in the LRU cache.
     void TouchImage(const Image& image);
 
-    void FreeImage(ImageId image_id) {
+    void FreeImage(ImageId image_id, bool immediate = false) {
         const auto& image = slot_images[image_id];
         ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
                          ReadbackSource::ImageFree);
         UntrackImage(image_id);
         UnregisterImage(image_id);
-        DeleteImage(image_id);
+        DeleteImage(image_id, immediate);
     }
 
     void GarbageCollectImages();
@@ -538,6 +553,9 @@ private:
         return value && value[0] == '1'; // on for Uncharted 2 (tools/probe_uncharted.py)
     }();
     u64 total_used_memory = 0;
+    /// gow3: memory held by the texture cache itself (the sum of registered images), separate
+    /// from total_used_memory (the driver's usage of every allocation on the device).
+    u64 cache_used_memory = 0;
     u64 gc_evictions = 0; ///< gow3: pressure report
     // gow3: count old GPU-written images retained by the latest pass for pressure diagnostics.
     u64 gc_kept = 0, gc_kept_bytes = 0;
@@ -545,6 +563,12 @@ private:
     u64 trigger_gc_memory = 0;
     u64 pressure_gc_memory = 0;
     u64 critical_gc_memory = 0;
+    /// gow3: device-wide memory levels the cache thresholds below are derived from.
+    u64 global_trigger_gc_memory = 0;
+    u64 global_pressure_gc_memory = 0;
+    u64 global_critical_gc_memory = 0;
+    u64 gc_budget = 0;
+    std::thread::id command_thread{};
     u64 total_used_samplers = 0;
     u64 trigger_gc_samplers = 0;
     u64 pressure_gc_samplers = 0;
@@ -583,7 +607,9 @@ private:
     ReadbackSourceStats readback_sources;
     void RetireReadbacks();
     PageTable page_table;
-    std::mutex mutex;
+    /// gow3: recursive so an out-of-memory reclaim can run from inside an image insertion
+    /// that already holds the cache lock (same thread).
+    std::recursive_mutex mutex;
     /// gow3: images with the same guest address (guarded by `mutex`). `backing` holds the
     /// complete contents; `writer` is a newer write not yet copied into it.
     struct AliasState {

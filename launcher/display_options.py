@@ -583,6 +583,39 @@ def vrr_effective_vsync(vsync, vrr):
     return bool(vsync or vrr)
 
 
+def _amd_vrr_range(payload):
+    """Validated AMD FreeSync / Adaptive-Sync VSDB VRR range (Linux drm_edid.c rules)."""
+    if len(payload) < 8:
+        return (0, 0)
+    version = payload[3]
+    if version < 1:
+        return (0, 0)
+    minimum = {1: 8, 2: 13, 3: 15}.get(version, 15)
+    if len(payload) < minimum:
+        return (0, 0)
+    if not (payload[4] & 0x01):  # FreeSync/Adaptive-Sync support bit
+        return (0, 0)
+    lo, hi = payload[5], payload[6]
+    if version >= 3 and len(payload) >= 15:
+        extended = payload[13] | ((payload[14] & 0x03) << 8)
+        if len(payload) >= 21:
+            extended |= (payload[20] & 0x03) << 10
+        if extended:
+            hi = extended
+    return (lo, hi) if 0 < lo < hi else (0, 0)
+
+
+def _hf_vrr_range(payload):
+    """Validated HDMI Forum VRR range from HF-VSDB or HF-SCDB payload bytes."""
+    # Both blocks place the SCDS version at payload[3] (HF-VSDB after its OUI;
+    # HF-SCDB after extended tag + 2 reserved bytes) and VRR fields at payload[8]/[9].
+    if len(payload) < 10 or payload[3] != 1:
+        return (0, 0)
+    lo = payload[8] & 0x3F
+    hi = ((payload[8] & 0xC0) << 2) | payload[9]
+    return (lo, hi) if 0 < lo < hi else (0, 0)
+
+
 def parse_edid_vrr(edid):
     """Return (min_hz, max_hz) from CTA AMD FreeSync/HDMI Forum VRR blocks, else (0, 0).
 
@@ -609,25 +642,22 @@ def parse_edid_vrr(edid):
                 break
             payload = ext[p + 1:p + 1 + size]
             tag = header >> 5
-            if tag == 3 and size >= 8:
+            if tag == 3 and size >= 3:
                 oui = payload[0] | (payload[1] << 8) | (payload[2] << 16)
                 if oui == 0x00001A:
-                    lo, hi = payload[5], payload[6]
-                    if 0 < lo < hi:
-                        return (lo, hi)
-                elif oui == 0xC45DD8 and size >= 10:
-                    lo = payload[8] & 0x3F
-                    hi = ((payload[8] & 0xC0) << 2) | payload[9]
-                    if 0 < lo < hi:
-                        return (lo, hi)
-            elif tag == 7 and size >= 6 and payload[0] == 0x79:
-                lo = payload[4] & 0x3F
-                hi = ((payload[4] & 0xC0) << 2) | payload[5]
+                    lo, hi = _amd_vrr_range(payload)
+                elif oui == 0xC45DD8:
+                    lo, hi = _hf_vrr_range(payload)
+                else:
+                    lo, hi = 0, 0
+                if 0 < lo < hi:
+                    return (lo, hi)
+            elif tag == 7 and size >= 10 and payload[0] == 0x79:
+                lo, hi = _hf_vrr_range(payload)
                 if 0 < lo < hi:
                     return (lo, hi)
             p += size + 1
     return (0, 0)
-
 
 _VRR_DISPLAY_CACHE = {}
 
@@ -645,25 +675,33 @@ def parse_vrr_opt_in(value):
     return False
 
 
+def vrr_override_enabled(ini):
+    """Whether the player explicitly forced VRR optimization without a detected display."""
+    value = (ini or {}).get("vrr_override", "0")
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def vrr_available(ini):
+    """VRR can be enabled when the EDID advertises it or the player forces it on (#461)."""
+    return vrr_display_supported() or vrr_override_enabled(ini)
+
+
 def vrr_display_supported():
-    """Whether an active monitor EDID advertises FreeSync/Adaptive-Sync or HDMI VRR."""
+    """Whether an active monitor EDID advertises FreeSync/Adaptive-Sync or HDMI VRR.
+
+    Windows' own Graphics > Variable refresh rate opt-in is deliberately not required: it is
+    off on many G-Sync/FreeSync systems (LG OLEDs, NVIDIA G-Sync) while VRR itself works, and
+    requiring it hid the VRR option (#461). The launcher's Force VRR optimization toggle is the
+    explicit fallback when even the EDID cannot be read reliably.
+    """
     if "value" in _VRR_DISPLAY_CACHE:
         return _VRR_DISPLAY_CACHE["value"]
     supported = False
-    opt_in = False
     try:
         import winreg
     except ImportError:
-        _VRR_DISPLAY_CACHE["value"] = False
-        return False
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                            r"Software\Microsoft\DirectX\UserGpuPreferences") as prefs:
-            value, _kind = winreg.QueryValueEx(prefs, "DirectXUserGlobalSettings")
-        opt_in = parse_vrr_opt_in(value)
-    except OSError:
-        opt_in = False
-    if not opt_in:
         _VRR_DISPLAY_CACHE["value"] = False
         return False
     try:

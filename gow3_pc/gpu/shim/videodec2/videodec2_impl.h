@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <queue>
 #include <vector>
 
 #include "videodec2.h"
@@ -27,6 +28,7 @@ public:
     s32 Reset();
 
 private:
+    void DrainFrames();
     AVFrame* ConvertNV12Frame(AVFrame& frame);
     bool WriteMovieCopy(const AVFrame& frame, u64 base);
 
@@ -37,6 +39,8 @@ private:
     AVFrame* m_scaled = nullptr;
     /// The scaled frame assembled in host memory before it is written to the scratch frame.
     std::vector<u8> m_movie_copy;
+    /// Frames FFmpeg has produced but the game has not requested yet (also catches EAGAIN).
+    std::queue<AVFrame*> m_frame_queue;
 };
 
 

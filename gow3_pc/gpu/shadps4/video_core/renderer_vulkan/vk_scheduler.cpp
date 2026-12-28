@@ -840,9 +840,11 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     }
 #endif
 
+    in_submit_callback = true;
     if (on_submit) {
         on_submit(info);
     }
+    in_submit_callback = false;
 
     EndRendering();
     if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Records(this)) {

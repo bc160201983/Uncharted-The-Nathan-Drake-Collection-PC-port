@@ -35,13 +35,14 @@ bool MovieDecodeActive();
 // falls back to decoder activity before any display write was seen.
 /// A movie conversion compute dispatch wrote the display buffer at `address`; `movie_shader`
 /// is true when the program is a recognized movie conversion shader (combined movie dispatches
-/// fall back to decoder activity). A following non-movie display draw (the game's display copy)
-/// stays movie content for that frame.
+/// fall back to decoder activity). A following non-movie display draw (the game's display copy,
+/// subtitles or HUD) stays movie content for that presentation frame.
 void NoteDisplayComputeWrite(std::uint64_t address, bool movie_shader);
 /// A write to the display buffer at `address`: `movie` when it draws movie content.
 void NoteDisplayWrite(std::uint64_t address, bool movie);
-/// Whether the display buffer at `address` holds a movie frame: the classification of its last
-/// write when known, otherwise decoder activity.
+/// Whether the display buffer at `address` holds a movie frame: a movie content write in the
+/// frame being presented (or the last classified movie write when nothing was drawn), otherwise
+/// decoder activity for an unknown buffer.
 bool MovieFramePresented(std::uint64_t address);
 
 // The display size movies are read with (GOW3_MOVIE_SIZE); false when unset.

@@ -94,7 +94,7 @@ def movie_autohdr_nits(stored, video_nits, peak_nits):
     """The shader's Hdr10MovieFromStored before PQ: stored sRGB -> Rec.2020 nits."""
     peak = max(peak_nits, 1.0)
     target = min(max(video_nits, 1.0), peak)
-    linear709 = [min(max(c, 0.0), 1.0) ** 2.4 for c in stored]
+    linear709 = [decode(min(max(c, 0.0), 1.0)) for c in stored]
     linear2020 = [sum(BT709_TO_BT2020[r][c] * linear709[c] for c in range(3))
                   for r in range(3)]
     nits = bt2446a_inverse(linear2020, 100.0, target)
@@ -277,10 +277,11 @@ class CompositionTests(unittest.TestCase):
             self.assertLess(mid, target * 0.25)
 
     def test_movie_autohdr_matches_renodx_video_response(self):
-        # Values from RenoDX draw::UpscaleVideoPass at paper white 203 and UI white 203:
-        # SDR code 0.5 -> ~54 nits and code 1.0 -> video brightness (500 nits). The direct
-        # BT.2446a curve with target = Video Brightness is within a few nits of those values.
-        for code, expected in ((0.0, 0.0), (0.5, 48.3), (0.75, 149.5), (1.0, 500.0)):
+        # Values from RenoDX draw::UpscaleVideoPass at paper white 203 and UI white 203, with
+        # the display buffer's stored sRGB values decoded with the sRGB transfer:
+        # SDR code 0.5 -> ~55 nits and code 1.0 -> video brightness (500 nits). The direct
+        # BT.2446a curve with target = Video Brightness matches those values.
+        for code, expected in ((0.0, 0.0), (0.5, 55.3), (0.75, 158.1), (1.0, 500.0)):
             nits = movie_autohdr_nits((code, code, code), 500.0, 1000.0)[0]
             self.assertAlmostEqual(nits, expected, delta=max(0.5, expected * 0.02))
 

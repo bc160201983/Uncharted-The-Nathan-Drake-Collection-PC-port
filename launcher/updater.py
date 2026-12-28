@@ -24,6 +24,8 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
+
+import tls_store
 from pathlib import Path
 
 REPOSITORY = "bc160201983/Uncharted-The-Nathan-Drake-Collection-PC-port"
@@ -87,8 +89,11 @@ def fetch_json(url, timeout=15):
         raise UpdateError(f"Refusing a non-HTTPS address: {url}")
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
                                                    "User-Agent": "Uncharted-Launcher"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+    try:
+        with tls_store.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except tls_store.TlsError as error:
+        raise UpdateError(str(error)) from error
 
 
 def latest_release(current, timeout=15):
@@ -141,7 +146,7 @@ def download(release, root, progress=None, cancelled=None, attempts=8, timeout=6
             start = done
             try:
                 # Each try asks github.com again: its redirect to the file host is signed and expires.
-                with urllib.request.urlopen(request, timeout=timeout) as response:
+                with tls_store.urlopen(request, timeout=timeout) as response:
                     if done and response.status != 206:  # the range was ignored: from the start
                         out.seek(0)
                         out.truncate()
@@ -161,6 +166,8 @@ def download(release, root, progress=None, cancelled=None, attempts=8, timeout=6
                     break
                 if done < size:
                     raise ConnectionError(f"the connection closed after {done} of {size} bytes")
+            except tls_store.TlsError as error:
+                raise UpdateError(str(error)) from error
             except (OSError, http.client.HTTPException) as error:  # timeouts, resets, URLError, HTTPError
                 failures = 0 if done - start >= (1 << 20) else failures + 1
                 if failures >= attempts:

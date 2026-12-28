@@ -178,11 +178,53 @@ static void test_smoothing_and_aim_gate(void) {
     assert(px > 0.0f);
 }
 
+/* GameSir HID fallback report parsing (runtime_gyro.h): SDL 3.4.x has no GameSir driver, so the
+ * port parses the SDL main GameSir report layout directly. Accepts with and without report ID. */
+static void test_gamesir_parse(void) {
+    assert(gamesir_is_supported_vid_pid(0x3537, 0x0575));
+    assert(gamesir_is_supported_vid_pid(0x3537, 0x10b8));
+    assert(gamesir_is_supported_vid_pid(0x3537, 0x1022));
+    assert(gamesir_is_supported_vid_pid(0x3537, 0x103c));
+    assert(!gamesir_is_supported_vid_pid(0x054c, 0x0ce6));
+    assert(!gamesir_is_supported_vid_pid(0x3537, 0x0001));
+
+    uint8_t report[64];
+    memset(report, 0, sizeof(report));
+    /* No report ID: A1 C8 then payload; gyro X/Y are payload bytes 20-21 / 22-23 big-endian.
+     * Scale is (1/16) * (pi/180) rad/s per LSB. */
+    report[0] = 0xA1; report[1] = 0xC8;
+    report[2+20] = 0x01; report[2+21] = 0x00; /* gyro X = +256 LSB = +16 deg/s */
+    report[2+22] = 0xFF; report[2+23] = 0x00; /* gyro Y = -256 LSB = -16 deg/s */
+    float pitch = 0.0f, yaw = 0.0f;
+    assert(gamesir_gyro_parse(report, 2 + 26, &pitch, &yaw));
+    assert(near(pitch, 256.0f * GAMESIR_GYRO_SCALE, 1e-5f));
+    assert(near(yaw, -256.0f * GAMESIR_GYRO_SCALE, 1e-5f));
+    assert(near(pitch, 16.0f * 3.14159265f / 180.0f, 1e-5f));
+
+    /* Windows HIDAPI report with report ID 0x43 prefix (SDL main accepts both). */
+    uint8_t with_id[64];
+    memset(with_id, 0, sizeof(with_id));
+    with_id[0] = 0x43; with_id[1] = 0xA1; with_id[2] = 0xC8;
+    with_id[3+20] = 0xFF; with_id[3+21] = 0x00;
+    with_id[3+22] = 0x80; with_id[3+23] = 0x00; /* -32768 big-endian */
+    assert(gamesir_gyro_parse(with_id, 3 + 26, &pitch, &yaw));
+    assert(near(pitch, -256.0f * GAMESIR_GYRO_SCALE, 1e-5f));
+    assert(near(yaw, -32768.0f * GAMESIR_GYRO_SCALE, 1e-3f));
+
+    /* Short/other reports are rejected (the initial packet can lack the IMU payload). */
+    assert(!gamesir_gyro_parse(report, 2 + 25, &pitch, &yaw));
+    assert(!gamesir_gyro_parse(report, 1, &pitch, &yaw));
+    report[0] = 0x02;
+    assert(!gamesir_gyro_parse(report, sizeof(report), &pitch, &yaw));
+    puts("PASS: GameSir HID gyro report parsing and id matching");
+}
+
 int main(void) {
     test_mapping();
     test_sensitivity_gain();
     test_calibration_and_deadzone();
     test_smoothing_and_aim_gate();
-    puts("PASS: gyro mapping, sensitivity gain, calibration, dead zone, smoothing, aim gate");
+    test_gamesir_parse();
+    puts("PASS: gyro mapping, sensitivity gain, calibration, dead zone, smoothing, aim gate, GameSir parse");
     return 0;
 }

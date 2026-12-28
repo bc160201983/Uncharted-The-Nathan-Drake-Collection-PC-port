@@ -70,6 +70,10 @@ struct DisplayMovie {
     bool movie = false;
     bool movie_pending = false; // a movie compute dispatch wrote it for the coming draw
     std::int64_t pending_ns = 0;
+    // Movie content was written to this display buffer since the last present. Non-movie
+    // writes in the same presentation interval (the game's display copy, subtitles, HUD) do
+    // not clear the frame's movie classification.
+    bool frame_movie_write = false;
 };
 std::array<DisplayMovie, 16> display_movies{};
 std::uint32_t next_display = 0;
@@ -162,6 +166,7 @@ DisplayMovie& DisplayEntry(std::uint64_t address) {
     entry.movie = false;
     entry.movie_pending = false;
     entry.pending_ns = 0;
+    entry.frame_movie_write = false;
     return entry;
 }
 } // namespace
@@ -174,9 +179,20 @@ void NoteDisplayComputeWrite(std::uint64_t address, bool movie_shader) {
     const std::int64_t now_ns = SteadyNowNs();
     std::scoped_lock lock{display_movies_mutex};
     auto& entry = DisplayEntry(address);
+    if (!movie && entry.frame_movie_write) {
+        // A non-movie compute dispatch after movie content in the same presentation interval is
+        // still part of that movie frame; only the compute dispatch owns the follow window.
+        entry.movie = true;
+        entry.movie_pending = false;
+        entry.pending_ns = 0;
+        return;
+    }
     entry.movie = movie;
     entry.movie_pending = movie;
     entry.pending_ns = movie ? now_ns : 0;
+    if (movie) {
+        entry.frame_movie_write = true;
+    }
 }
 
 void NoteDisplayWrite(std::uint64_t address, bool movie) {
@@ -187,28 +203,53 @@ void NoteDisplayWrite(std::uint64_t address, bool movie) {
     std::scoped_lock lock{display_movies_mutex};
     auto& entry = DisplayEntry(address);
     if (movie) {
+        // A movie display draw: no compute-dispatch follow window (that belongs only to
+        // NoteDisplayComputeWrite); the frame interval marker covers copies/overlays.
         entry.movie = true;
+        entry.movie_pending = false;
+        entry.pending_ns = 0;
+        entry.frame_movie_write = true;
+    } else if (entry.frame_movie_write) {
+        // A non-movie draw after movie content in the same presentation interval is either the
+        // game's display copy of that movie frame or subtitles/HUD drawn over it. Both are
+        // still movie content for the presented frame. The follow window is only for a movie
+        // compute dispatch whose copy arrives after the present boundary in tests/drivers.
+        entry.movie = true;
+        entry.movie_pending = false;
+        entry.pending_ns = 0;
     } else if (entry.movie_pending &&
                MovieDecodeActiveAt(now_ns, entry.pending_ns, DisplayFollowNs)) {
         // The game's display copy of the movie frame the compute dispatch just wrote.
         entry.movie = true;
+        entry.movie_pending = false;
+        entry.pending_ns = 0;
     } else {
         entry.movie = false;
+        entry.movie_pending = false;
+        entry.pending_ns = 0;
     }
-    entry.movie_pending = false;
-    entry.pending_ns = 0;
 }
 
 bool MovieFramePresented(std::uint64_t address) {
+    bool result = false;
+    bool found = false;
     {
         std::scoped_lock lock{display_movies_mutex};
-        for (const auto& entry : display_movies) {
+        for (auto& entry : display_movies) {
             if (address && entry.address == address) {
-                return entry.movie;
+                result = entry.movie;
+                found = true;
+                // A new presentation interval starts for this buffer: only movie writes after
+                // this belong to its next frame, so the first gameplay frame returns non-movie
+                // immediately. Other buffers keep their in-progress frame markers.
+                entry.frame_movie_write = false;
             }
         }
     }
-    return MovieDecodeActive();
+    if (!found) {
+        result = MovieDecodeActive();
+    }
+    return result;
 }
 
 bool NativeSize(std::uint32_t& width, std::uint32_t& height) {

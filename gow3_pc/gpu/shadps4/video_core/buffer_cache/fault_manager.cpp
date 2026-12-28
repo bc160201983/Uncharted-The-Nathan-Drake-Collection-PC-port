@@ -27,6 +27,12 @@ FaultManager::FaultManager(const Vulkan::Instance& instance, Vulkan::Scheduler& 
       sparse_num_pages{sparse_num_pages_}, fault_buffer_size{sparse_num_pages_ / 8},
       fault_buffer{instance, 0, fault_buffer_size, MemoryType::DeviceLocal},
       download_buffer{instance, 0, MaxPendingFaults * PageFaultAreaSize, MemoryType::HostCached} {
+    if (!fault_buffer.IsValid()) {
+        GpuBufferAllocationStop("fault buffer allocation failed");
+    }
+    if (!download_buffer.IsValid()) {
+        GpuBufferAllocationStop("fault download buffer allocation failed");
+    }
     const auto device = instance.GetDevice();
     Vulkan::SetObjectName(device, fault_buffer.Handle(), "Fault Buffer");
 

@@ -30,6 +30,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import tls_store
+
 SCHEMA = 1
 DEFAULT_INSTALLED_DIR = "gow3_pc/out"
 MANIFEST_ENV = "UNCHARTED_VENDOR_DLLS_MANIFEST"
@@ -393,8 +395,11 @@ def fetch_json(url, timeout=15):
     _require_url(url, "address")
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
                                                    "User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        data = response.read(8 << 20)
+    try:
+        with tls_store.urlopen(request, timeout=timeout) as response:
+            data = response.read(8 << 20)
+    except tls_store.TlsError as error:
+        raise DllError(str(error)) from error
     return json.loads(data.decode("utf-8"))
 
 
@@ -483,7 +488,7 @@ def download_url(url, target, *, progress=None, cancelled=None, timeout=60, atte
         request = urllib.request.Request(url, headers=headers)
         total = expected_size
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with tls_store.urlopen(request, timeout=timeout) as response:
                 status = getattr(response, "status", 200)
                 if done and status != 206:
                     done = 0  # the range was ignored: start over
@@ -552,6 +557,8 @@ def download_url(url, target, *, progress=None, cancelled=None, timeout=60, atte
             time.sleep(min(pause * failures, 5.0))
         except DllError:
             raise
+        except tls_store.TlsError as error:
+            raise DllError(str(error)) from error
         except (OSError, http.client.HTTPException, ConnectionError) as error:
             failures += 1
             if failures >= attempts:

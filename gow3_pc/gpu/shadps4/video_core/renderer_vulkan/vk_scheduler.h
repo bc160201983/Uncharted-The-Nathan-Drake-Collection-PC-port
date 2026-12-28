@@ -709,6 +709,12 @@ public:
     /// recording into a submitted buffer crashes AMD's driver).
     void WaitSubmitted(std::source_location caller = std::source_location::current());
 
+    /// gow3: true while the submit callback (OnSubmit) is running; reclaim must not call
+    /// Finish/WaitSubmitted or free resource memory reentrantly inside it.
+    [[nodiscard]] bool InSubmitCallback() const noexcept {
+        return in_submit_callback;
+    }
+
     /// Waits for the given tick to trigger on the GPU.
     void Wait(u64 tick, std::source_location caller = std::source_location::current(),
               u64 submit_ns = 0);
@@ -729,6 +735,7 @@ public:
         host_read_barrier = true;
     }
     bool host_read_barrier = false;
+    bool in_submit_callback = false;
 
     void SetSubmitCallback(SubmitFunc&& on_submit) {
         this->on_submit = std::move(on_submit);

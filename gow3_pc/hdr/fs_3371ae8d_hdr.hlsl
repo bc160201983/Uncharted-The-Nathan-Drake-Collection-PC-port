@@ -13,6 +13,13 @@
 #define RENODX_DIFFUSE_WHITE_NITS asfloat(HdrSettings.Load(4))
 #define RENODX_TONE_MAP_TYPE asfloat(HdrSettings.Load(8))
 #define RENODX_TONE_MAP_EXPOSURE asfloat(HdrSettings.Load(12))
+// Modern RenoDX setup (see the RenoDX neutral-by-default / tone-map guidance): NEUTWO instead
+// of the library's legacy Daniele default, no BT.709 peak clamp in wide-gamut HDR10 output, and
+// no OKLab hue correction unless requested. ToneMapPass then preserves the game's graded SDR
+// look and only extends/rolls off highlights into HDR headroom.
+#define RENODX_RENO_DRT_TONE_MAP_METHOD renodx::tonemap::renodrt::config::tone_map_method::NEUTWO
+#define RENODX_TONE_MAP_CLAMP_PEAK -1.f
+#define RENODX_TONE_MAP_HUE_CORRECTION 0.f
 #include "draw.hlsl"
 ByteAddressBuffer ssbo_1_1 : register(t0, space0);
 ByteAddressBuffer ssbo_2_1 : register(t1, space0);
@@ -757,12 +764,13 @@ void frag_main()
     frag_color0.z = _RESERVED_IDENTIFIER_FIXUP_634;
     frag_color0.w = 0.0f;
     renodx_pretonemap = float4(renodx_scene, 1.0f);
-    // Below the mid-grey anchor the native filmic output is used as-is, so the toe and grade
-    // stay vanilla; above it the gain-matched scene signal extends the highlights.
-    float3 renodx_anchored = max(renodx_neutral, renodx_scene * renodx_filmic_gain);
-    float renodx_anchor_weight = saturate(renodx::color::y::from::BT709(renodx_neutral) / 0.18f);
-    renodx_anchor_weight *= renodx_anchor_weight;
-    float3 renodx_untonemapped = lerp(renodx_neutral, renodx_anchored, renodx_anchor_weight);
+    // Feed the actual gain-matched scene-linear signal to the tone mapper. Clamping it up to
+    // the native filmic SDR output (max(neutral, ...)) removed all scene-linear shadow/midtone
+    // structure below neutral, so RenoDRT tone mapped an already-SDR signal and looked nearly
+    // identical to Vanilla. ToneMapPass's UpgradeToneMap still applies the game's SDR grade to
+    // this HDR scene (with neutral as the reference), so Vanilla/ACES/RenoDRT all get the true
+    // untonemapped scene range.
+    float3 renodx_untonemapped = renodx_scene * renodx_filmic_gain;
     renodx_hdr = float4(renodx::draw::ToneMapPass(renodx_untonemapped, pow(max(frag_color0.rgb, 0.0f), 2.2f), renodx_neutral), 1.0f);
 }
 

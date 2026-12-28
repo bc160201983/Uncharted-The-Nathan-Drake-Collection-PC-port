@@ -9,10 +9,15 @@ so the launcher can surface them in its crash message.
 For GitHub bug reports, build_report() turns the crash, hardware data and the complete text of
 the crash report and boot.log into a ready-to-paste issue body. Both files are placed in
 collapsible <details> blocks, so the issue stays readable without asking the player to upload
-attachments. issue_url() builds GitHub's new-issue form link: it uses the complete body when the
-encoded URL fits GitHub's length limit, otherwise it uses a compact body with the newest lines
-in the same collapsible sections while the launcher keeps the complete report on the clipboard
-and in a saved local bundle."""
+attachments. With upload_logs=True (or an explicit uploader callable), the complete report text
+is also uploaded as one permanent, client-side encrypted PrivateBin paste through
+tools/crash_upload.py; the returned link then appears prominently in the clipboard/bundle body
+and in the compact prefilled GitHub issue, so the issue never needs to carry the multi-MB logs.
+If the upload is unavailable or fails, the previous offline behavior is kept unchanged. issue_url()
+builds GitHub's new-issue form link: it uses the complete body when the encoded URL fits GitHub's
+length limit, otherwise it uses a compact body with the newest lines in the same collapsible
+sections while the launcher keeps the complete report on the clipboard and in a saved local
+bundle."""
 from pathlib import Path
 import html
 import os
@@ -239,7 +244,8 @@ def _code_block(text):
 
 
 def _compose_body(reason, hardware, files, version, game, game_version, region, settings,
-                  report_text, log_text, dump_name="", compact=False, report_name="", log_name=""):
+                  report_text, log_text, dump_name="", compact=False, report_name="", log_name="",
+                  log_url=""):
     lines = [
         "## What were you doing when it crashed?",
         "<!-- Please describe what you were doing, and whether it happens every time. -->",
@@ -264,9 +270,17 @@ def _compose_body(reason, hardware, files, version, game, game_version, region, 
     if settings:
         lines += ["", "### Settings"] + _code_block(settings.strip())
     lines += ["", "## Logs"]
+    if log_url:
+        lines += ["",
+                  "Complete crash report and boot.log (client-side encrypted, stored "
+                  f"permanently): {log_url}", ""]
     if compact:
-        lines += ["_This link has shortened excerpts because GitHub limits prefilled issue links._",
-                  ""]
+        if log_url:
+            lines += ["_Short latest-lines excerpts; the complete crash report and boot.log "
+                      "are in the encrypted link above._", ""]
+        else:
+            lines += ["_This link has shortened excerpts because GitHub limits prefilled issue "
+                      "links._", ""]
     if report_text:
         report_label = (report_name or "crash report") + (" — full text" if not compact
                                                            else " — latest lines")
@@ -276,7 +290,10 @@ def _compose_body(reason, hardware, files, version, game, game_version, region, 
                                                 else " — latest lines")
         lines += _spoiler(log_label, log_text) + [""]
     if not report_text and not log_text:
-        lines += ["No crash report or boot.log text was available."]
+        if log_url:
+            lines += ["The complete crash report and boot.log are in the encrypted link above."]
+        else:
+            lines += ["No crash report or boot.log text was available."]
     if dump_name:
         lines += ["", f"The binary crash dump `{dump_name}` stays in the local crash folder; "
                       "it is not pasted into the issue."]
@@ -292,16 +309,106 @@ def _url_fits(title, body, max_length=MAX_URL_LENGTH):
     return len(NEW_ISSUE_URL + "?" + urlencode({"title": title, "body": body})) <= max_length
 
 
+class _UploadDisabled(Exception):
+    """The user turned crash-log uploads off (GOW3_CRASH_UPLOAD); no error is reported."""
+
+
+def _upload_disabled_by_env():
+    return os.environ.get("GOW3_CRASH_UPLOAD", "").strip().lower() in (
+        "0", "false", "no", "off")
+
+
+_crash_upload_module = None
+
+
+def _load_crash_upload():
+    """Import tools/crash_upload.py: the launcher loads this file by path with tools/ not on
+    sys.path, so fall back to loading the sibling file and cache it for later reports."""
+    global _crash_upload_module
+    if _crash_upload_module is not None:
+        return _crash_upload_module
+    try:
+        import crash_upload
+        _crash_upload_module = crash_upload
+        return crash_upload
+    except Exception:
+        import importlib.util
+        path = Path(__file__).with_name("crash_upload.py")
+        try:
+            spec = importlib.util.spec_from_file_location("crash_upload", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception as exc:
+            raise RuntimeError("the bundled crash_upload module is missing") from exc
+        _crash_upload_module = module
+        return module
+
+
+def _upload_line(title, body):
+    return f"# {title}\n\n{body}"
+
+
+def _upload_error_text(exc, upload_text):
+    """A short, human-readable upload failure without the report text."""
+    detail = str(exc)
+    if detail and upload_text in detail:
+        detail = detail.replace(upload_text, "[crash report text]")
+    detail = " ".join(detail.split())
+    if len(detail) > 300:
+        detail = detail[:297] + "..."
+    message = detail or type(exc).__name__
+    if isinstance(exc, Exception) and not detail:
+        message = type(exc).__name__
+    return message
+
+
+def _uploaded_url_body(title, reason, hardware, files, version, game, game_version, region,
+                       report_path, boot_log, dump_name, report_name, log_name, log_url):
+    """The compact prefilled issue body when the logs live in the encrypted paste: crash summary,
+    hardware table, the paste link and (when the GitHub URL limit leaves room) short latest-line
+    excerpts. Always fits GitHub's prefilled-link limit, so inline_prefilled stays True."""
+    budgets = ((700, 900), (350, 450), (0, 0))
+    candidate = ""
+    for report_budget, log_budget in budgets:
+        url_report = (_read_excerpt(report_path, report_budget) if report_path and report_budget
+                      else "")
+        url_log = (_read_excerpt(boot_log, log_budget, max_lines=30)
+                   if boot_log and log_budget else "")
+        candidate = _compose_body(
+            reason, hardware, files, version, game, game_version, region, "", url_report, url_log,
+            dump_name=dump_name, compact=True, report_name=report_name, log_name=log_name,
+            log_url=log_url)
+        if _url_fits(title, candidate):
+            return candidate
+    # Extreme fallback: shorten even the crash summary so the link always fits.
+    short_reason = _shorten_markdown(
+        (reason or "The game stopped unexpectedly.").strip(), 400)
+    candidate = _compose_body(
+        short_reason, hardware, files, version, game, game_version, region, "", "", "",
+        dump_name=dump_name, compact=True, report_name=report_name, log_name=log_name,
+        log_url=log_url)
+    return candidate
+
+
 def build_report(reason, *, boot_log=None, report_path=None, dump_path=None, hardware=None,
-                 version="", game="", game_version="", region="", settings="", created=None):
+                 version="", game="", game_version="", region="", settings="", created=None,
+                 upload_logs=False, uploader=None):
     """Build a GitHub-ready crash report.
 
     Returns {"title", "body", "url_body", "inline_prefilled", "files", "hardware", "created",
-    "bundle_name"}. `body` is the full report for the clipboard/bundle, with the complete text
-    of the crash report and boot.log in collapsible sections. `url_body` is the same body when
-    GitHub's prefilled link can carry it; otherwise it is a compact body with collapsible
-    excerpts, so the link stays usable. `inline_prefilled` says which one was used. `files`
-    lists only files that exist on disk."""
+    "bundle_name", "log_url", "upload_error"}. `body` is the full report for the clipboard/bundle,
+    with the complete text of the crash report and boot.log in collapsible sections. `url_body`
+    is the same body when GitHub's prefilled link can carry it; otherwise it is a compact body
+    with collapsible excerpts, so the link stays usable. `inline_prefilled` says which one was
+    used. `files` lists only files that exist on disk.
+
+    Uploading is opt-in: when `upload_logs` is True (or an `uploader` callable is given), the
+    complete title+body text is uploaded as one permanent client-side encrypted PrivateBin paste
+    (via tools/crash_upload.py unless `uploader(text)` is supplied). On success `log_url` holds
+    the link, `body` and `url_body` show it prominently, and the prefilled `url_body` stays
+    compact (crash summary, hardware table, link and short excerpts) so GitHub's URL limit is not
+    hit; `inline_prefilled` is True. On failure `upload_error` explains why and the report falls
+    back to the previous offline behavior. No network or upload attempt happens by default."""
     created = created or time.strftime("%Y-%m-%d %H:%M:%S")
     hardware = dict(hardware or hardware_info())
     files = []
@@ -317,15 +424,52 @@ def build_report(reason, *, boot_log=None, report_path=None, dump_path=None, har
     body = _compose_body(reason, hardware, files, version, game, game_version, region, settings,
                          report_text, log_text, dump_name=dump_name,
                          report_name=report_name, log_name=log_name)
-    inline_prefilled = _url_fits(title, body)
-    if inline_prefilled:
-        url_body = body
+    log_url = ""
+    upload_error = ""
+    upload_attempted = upload_logs or uploader is not None
+    if upload_attempted and uploader is None and _upload_disabled_by_env():
+        upload_attempted = False
+    if upload_attempted:
+        upload_text = _upload_line(title, body)
+        try:
+            if uploader is not None:
+                result = uploader(upload_text)
+            else:
+                result = _load_crash_upload().upload_text(upload_text)
+            if isinstance(result, dict):
+                log_url = str(result.get("url") or "").strip()
+            else:
+                log_url = str(result or "").strip()
+            if not log_url:
+                raise ValueError("upload returned no link")
+        except Exception as exc:
+            log_url = ""
+            upload_error = _upload_error_text(exc, upload_text)
+    if log_url:
+        body = _compose_body(reason, hardware, files, version, game, game_version, region,
+                             settings, report_text, log_text, dump_name=dump_name,
+                             report_name=report_name, log_name=log_name, log_url=log_url)
+        url_body = _uploaded_url_body(
+            title, reason, hardware, files, version, game, game_version, region,
+            report_path, boot_log, dump_name, report_name, log_name, log_url)
+        inline_prefilled = _url_fits(title, url_body)
+        if not inline_prefilled:
+            # Never drop the link: an extreme case (e.g. a huge paste URL) gets a minimal body
+            # that puts the link first, so GitHub's link shortening cannot remove it.
+            url_body = ("## Logs\n\n"
+                        "Complete crash report and boot.log (client-side encrypted, stored "
+                        f"permanently): {log_url}\n")
+            inline_prefilled = _url_fits(title, url_body)
     else:
-        url_report = _read_excerpt(report_path, 1000) if report_path else ""
-        url_log = _read_excerpt(boot_log, 1200, max_lines=30) if boot_log else ""
-        url_body = _compose_body(reason, hardware, files, version, game, game_version, region, "",
-                                 url_report, url_log, dump_name=dump_name, compact=True,
-                                 report_name=report_name, log_name=log_name)
+        inline_prefilled = _url_fits(title, body)
+        if inline_prefilled:
+            url_body = body
+        else:
+            url_report = _read_excerpt(report_path, 1000) if report_path else ""
+            url_log = _read_excerpt(boot_log, 1200, max_lines=30) if boot_log else ""
+            url_body = _compose_body(reason, hardware, files, version, game, game_version, region,
+                                     "", url_report, url_log, dump_name=dump_name, compact=True,
+                                     report_name=report_name, log_name=log_name)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     return {
         "title": title,
@@ -336,6 +480,8 @@ def build_report(reason, *, boot_log=None, report_path=None, dump_path=None, har
         "hardware": hardware,
         "created": created,
         "bundle_name": f"crash-report-{stamp}.md",
+        "log_url": log_url,
+        "upload_error": upload_error,
     }
 
 

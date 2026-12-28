@@ -1,8 +1,9 @@
 """Prepare and run Uncharted: The Nathan Drake Collection on the local runtime.
 
 The launcher (launcher/uncharted_launcher.pyw) starts this with --boot --seconds 0. Its
-environment carries the options: UNCHARTED_DIAGNOSTICS=0 leaves out the measurement logging and
-live trigger files, GOW3_VBLANK_HZ=0 unlocks the frame rate (480 Hz vblank, menu limit).
+environment carries the options: UNCHARTED_DIAGNOSTICS=1 turns on the measurement logging and
+live trigger files (off by default: the 5 s statistics hitched HDDs/external drives, #467/#458),
+GOW3_VBLANK_HZ=0 unlocks the frame rate (480 Hz vblank, menu limit).
 """
 import argparse
 import json
@@ -1995,24 +1996,58 @@ def output_dir(args, executable):
 
 
 def prepare_scripts(game, executable, out, capture=False):
-    """Run the three preparation scripts for one executable. With capture=True (the windowless
-    --prepare mode), collect their output and raise PrepareError with the last useful line."""
+    """Run the three preparation scripts for one executable.
+
+    Their combined stdout/stderr is captured through a pipe: launchers start probe with
+    pythonw.exe (no usable inherited stdio) and prepare.py calls sys.stdout.reconfigure, which
+    crashed there with a bare CalledProcessError and no error text (#463). With capture=False
+    the combined output is also streamed to stdout as it arrives; `capture=True` stays quiet.
+    """
     scripts = ROOT / "gow3_pc/scripts"
     for script in ("prepare.py", "link_modules.py", "content_profile.py"):
         prepare_command = [sys.executable, str(scripts / script), str(game), "--out", str(out)]
         if script != "content_profile.py":
             prepare_command += ["--executable", executable]
-        if not capture:
-            subprocess.run(prepare_command, check=True)
-            continue
         try:
-            result = subprocess.run(prepare_command, capture_output=True, text=True, encoding="utf-8",
-                                    errors="replace")
+            process = subprocess.Popen(prepare_command, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                       errors="replace")
         except OSError as error:
             raise PrepareError(f"could not run {script}: {error}") from error
-        if result.returncode != 0:
-            lines = [line.strip() for line in (result.stderr or result.stdout).splitlines() if line.strip()]
-            raise PrepareError(lines[-1] if lines else f"{script} failed with exit code {result.returncode}")
+        lines = []
+        stream = getattr(process, "stdout", None)
+        if stream is not None:
+            try:
+                for line in stream:
+                    lines.append(line)
+                    if not capture and sys.stdout is not None:
+                        try:
+                            sys.stdout.write(line)
+                            sys.stdout.flush()
+                        except OSError:
+                            pass
+            finally:
+                stream.close()
+        returncode = process.wait()
+        output = "".join(lines).strip()
+        if returncode != 0:
+            details = [line.strip() for line in output.splitlines() if line.strip()]
+            detail = "\n".join(details[-8:]) if details else f"exit code {returncode}"
+            raise PrepareError(f"{script} failed:\n{detail}")
+
+
+def apply_vrr_launch_env(env):
+    """Export GOW3_VRR_FORCE only for the explicit vrr_override ini toggle (#461).
+
+    Normal VRR availability is EDID detection (both launcher and runtime, without requiring
+    Windows' own VRROptimizeEnable setting). vrr=1 alone must not force VRR on an unrecognized
+    display; the launcher's Force VRR optimization toggle sets vrr_override=1.
+    """
+    override = ini_value(Path(env["GOW3_CONFIG"]), "vrr_override", "0")
+    if str(override).strip().lower() in ("1", "true", "yes", "on"):
+        env["GOW3_VRR_FORCE"] = "1"
+    else:
+        env.pop("GOW3_VRR_FORCE", None)
 
 
 def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=()):
@@ -2030,7 +2065,28 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     out = output_dir(args, executable)
     user = args.user_dir
     user.mkdir(parents=True, exist_ok=True)
-    prepare_scripts(game, executable, out)
+    try:
+        prepare_scripts(game, executable, out)
+    except PrepareError as error:
+        message = f"ERROR: could not prepare {executable}:\n{error}\n"
+        stream = sys.stderr if sys.stderr is not None else sys.stdout
+        if stream is not None:
+            try:
+                stream.write(message)
+                stream.flush()
+            except OSError:
+                pass
+        # Also put the error in the run log the launcher/crash report reads (boot.log for a
+        # normal --boot launch); pythonw may have no usable stdout/stderr at all (#463).
+        out.mkdir(parents=True, exist_ok=True)
+        log_name = "boot" if args.boot else "check-imports"
+        if getattr(args, "cpu_only", False):
+            log_name += "-cpu"
+        try:
+            (out / (log_name + ".log")).write_text(message, encoding="utf-8")
+        except OSError:
+            pass
+        raise SystemExit(2)
     patches = list(PATCHES[executable])
     if executable == "big2-ps4_Shipping.elf" and os.environ.get("UNCHARTED_TORCH_FORWARD", "1") != "0":
         patches.extend(TORCH_FORWARD_PATCHES)
@@ -2180,7 +2236,7 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
         print(f"Texture filtering: {aniso}x")
     # Measurement logging and live trigger files (frame/fault/wait statistics every 5 s, GPU
     # checkpoints, capture/readback/DMA triggers). On unless the launcher turns it off.
-    diagnostics = env.get("UNCHARTED_DIAGNOSTICS", "1") != "0"
+    diagnostics = env.get("UNCHARTED_DIAGNOSTICS", "0") == "1"
     msys = Path(env.get("MSYS2_ROOT", "C:/msys64"))
     env["PATH"] = str(msys / "clang64/bin") + os.pathsep + env.get("PATH", "")
     # UNCHARTED_TEST_GPU_USER_DIR: GPU caches in another folder (tests from an empty shader cache).
@@ -2190,6 +2246,7 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
         shutil.copy2(user / "probe.ini", settings)  # earlier versions shared one file
     # UNCHARTED_CONFIG_FILE: another settings file (tests that must not touch the player's).
     env["GOW3_CONFIG"] = os.environ.get("UNCHARTED_CONFIG_FILE") or str(settings)
+    apply_vrr_launch_env(env)
     # Frame rates above 60 need the fast vblank (GOW3_VBLANK_HZ=0); an explicit one is kept.
     # VRR optimization also uses the fast vblank: its fractional cap below the display refresh
     # is paced by the present limiter, not by display-rate vblank ticks.

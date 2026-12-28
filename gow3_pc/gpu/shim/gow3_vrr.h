@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 
 namespace Gow3Vrr {
 
@@ -124,25 +125,51 @@ inline VrrRange ParseEdidVrr(const unsigned char* edid, std::size_t length) noex
             }
             const unsigned char* payload = ext + p + 1;
             const unsigned tag = header >> 5;
-            if (tag == 3 && size >= 8) { // CTA vendor-specific data block
+            if (tag == 3 && size >= 3) { // CTA vendor-specific data block
                 const std::uint32_t oui = std::uint32_t(payload[0]) |
                                           (std::uint32_t(payload[1]) << 8) |
                                           (std::uint32_t(payload[2]) << 16);
                 if (oui == 0x00001au) { // AMD FreeSync / VESA Adaptive-Sync VSDB
-                    VrrRange range{payload[5], payload[6]};
-                    if (range.Valid()) {
-                        return range;
+                    if (size >= 8) {
+                        const unsigned version = payload[3];
+                        const std::size_t minimum =
+                            version == 1 ? 8 : version == 2 ? 13 : 15;
+                        if (version >= 1 && size >= minimum &&
+                            (payload[4] & 0x01) != 0) { // FreeSync support bit
+                            VrrRange range{payload[5], payload[6]};
+                            if (version >= 3 && size >= 15) {
+                                int extended = int(payload[13]) |
+                                               ((int(payload[14]) & 0x03) << 8);
+                                if (size >= 21) {
+                                    extended |= (int(payload[20]) & 0x03) << 10;
+                                }
+                                if (extended) {
+                                    range.max_hz = extended;
+                                }
+                            }
+                            if (range.Valid()) {
+                                return range;
+                            }
+                        }
                     }
-                } else if (oui == 0xc45dd8u && size >= 10) { // HDMI Forum VSDB
-                    VrrRange range{payload[8] & 0x3f, ((payload[8] & 0xc0) << 2) | payload[9]};
-                    if (range.Valid()) {
-                        return range;
+                } else if (oui == 0xc45dd8u) { // HDMI Forum VSDB
+                    if (size >= 10 && payload[3] == 1) {
+                        VrrRange range{payload[8] & 0x3f,
+                                       ((payload[8] & 0xc0) << 2) | payload[9]};
+                        if (range.Valid()) {
+                            return range;
+                        }
                     }
                 }
-            } else if (tag == 7 && size >= 6 && payload[0] == 0x79) { // HDMI Forum extended tag
-                VrrRange range{payload[4] & 0x3f, ((payload[4] & 0xc0) << 2) | payload[5]};
-                if (range.Valid()) {
-                    return range;
+            } else if (tag == 7 && size >= 10 && payload[0] == 0x79) { // HDMI Forum SCDB
+                // Extended tag + 2 reserved bytes then the SCDS; version is payload[3] and
+                // the VRR range fields align with HF-VSDB (payload[8]/payload[9]).
+                if (payload[3] == 1) {
+                    VrrRange range{payload[8] & 0x3f,
+                                   ((payload[8] & 0xc0) << 2) | payload[9]};
+                    if (range.Valid()) {
+                        return range;
+                    }
                 }
             }
             p += size + 1;
@@ -151,8 +178,17 @@ inline VrrRange ParseEdidVrr(const unsigned char* edid, std::size_t length) noex
     return {};
 }
 
+/// Explicit user override ("Force VRR optimization" in the launcher; GOW3_VRR_FORCE=1):
+/// bypass EDID detection for G-Sync/FreeSync displays it misses (#461). Probe exports it only
+/// when the per-game vrr_override ini toggle is on, never merely because vrr=1.
+inline bool VrrOverrideRequested() {
+    const char* value = std::getenv("GOW3_VRR_FORCE");
+    return value && value[0] == '1' && value[1] == '\0';
+}
+
 /// Windows implementation in gow3gpu.cpp: reads the active monitor EDID from the registry and
-/// caches whether it advertises a VRR range. False on non-Windows/unknown (fail closed).
+/// caches whether it advertises a VRR range or the explicit override is on. False on
+/// non-Windows/unknown (fail closed).
 bool DisplaySupportsVrr();
 
 } // namespace Gow3Vrr

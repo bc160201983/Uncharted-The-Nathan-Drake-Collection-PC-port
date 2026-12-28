@@ -2,7 +2,7 @@
 # Builds dist/Uncharted-windows/ and dist/Uncharted-windows.zip: a folder that runs on any Windows
 # 10/11 x64 PC with a Vulkan GPU, without Python or MSYS2 installed.
 #   Uncharted Launcher.exe   starter (tools/windows_starter) -> python\pythonw.exe launcher\...
-#   python\                  Windows Python with Tkinter and Pillow (tools/copy_python.py)
+#   python\                  Windows Python with Tkinter, Pillow and privatebin (tools/copy_python.py)
 #   launcher\ tools\         the launcher and the start script (tools/probe_uncharted.py)
 #   gow3_pc\scripts\         the preparation scripts; gow3_pc\out\ the runtime and its DLLs
 # No game files ship: each player selects their own copy of the game in the launcher.
@@ -116,7 +116,7 @@ done
 mkdir -p "$stage/gow3_pc/out/hdr"
 cp gow3_pc/hdr/*.spv "$stage/gow3_pc/out/hdr/"
 cp gow3_pc/scripts/*.py "$stage/gow3_pc/scripts/"
-cp tools/probe_uncharted.py tools/trophy_names.py tools/hang_report.py tools/crash_report.py tools/apply_update.py \
+cp tools/probe_uncharted.py tools/trophy_names.py tools/hang_report.py tools/crash_report.py tools/crash_upload.py tools/apply_update.py \
     tools/install_update.py tools/net_overlay.py tools/check_game_files.py \
     tools/game_files_102.json.gz "$stage/tools/"
 # PkgTool (LibOrbisPkg, LGPL-3.0): Advanced -> Install game update unpacks the player's own update PKG.
@@ -219,11 +219,26 @@ if [[ -f gow3_pc/out/dittosr_vk.dll ]]; then
 fi
 
 "$python_home/python.exe" tools/copy_python.py "$python_home" "$stage/python"
-# Python's own license is python\LICENSE.txt; Pillow's goes with the others.
-for file in "$python_home"/Lib/site-packages/pillow-*.dist-info/licenses/* \
-    "$python_home"/Lib/site-packages/pillow-*.dist-info/LICENSE*; do
-    [[ -f $file ]] && { mkdir -p "$licenses/pillow"; cp "$file" "$licenses/pillow/"; }
+# Python's own license is python\LICENSE.txt; the licenses of the bundled site-packages
+# (Pillow, privatebin and its runtime dependencies) go under licenses\python\<package>\.
+shopt -s nullglob
+for dist in "$python_home"/Lib/site-packages/*.dist-info; do
+    base=${dist##*/}; base=${base%.dist-info}; name=${base%-*}; name=${name,,}
+    case $name in
+        pillow|privatebin|base58|certifi|cffi|cryptography|h11|httpcore|httpx|idna|msgspec|pycparser|anyio|typing_extensions) ;;
+        *) continue ;;
+    esac
+    for file in "$dist"/licenses/* "$dist"/licenses/*/* "$dist"/LICENSE* "$dist"/COPYING* "$dist"/NOTICE* "$dist"/AUTHORS*; do
+        [[ -f $file ]] || continue
+        target="$licenses/python/$name"
+        mkdir -p "$target"
+        rel=${file#"$dist"/}
+        rel=${rel#licenses/}
+        mkdir -p "$target/$(dirname -- "$rel")"
+        cp "$file" "$target/$rel"
+    done
 done
+shopt -u nullglob
 
 windres tools/windows_starter/starter.rc -O coff -o dist/stage/starter.res.o
 clang -O2 -municode -mwindows tools/windows_starter/starter.c dist/stage/starter.res.o \

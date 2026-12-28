@@ -1,4 +1,5 @@
 #include <fmt/format.h>
+#include <ctime>
 #include <tuple>
 #include "gow3_write_log.h"
 // gow3: glue between the C loader and the vendored shadPS4 video core.
@@ -474,7 +475,11 @@ u32 Gow3DisplayRefreshHz() {
 namespace Gow3Vrr {
 bool DisplaySupportsVrr() {
     static const bool supported = [] {
-        bool found = false;
+        const bool forced = Gow3Vrr::VrrOverrideRequested();
+        bool found = forced;
+        if (forced) {
+            std::printf("VRR: forced by GOW3_VRR_FORCE=1\n");
+        }
 #ifdef _WIN32
         HKEY display{};
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\DISPLAY", 0,
@@ -525,41 +530,10 @@ bool DisplaySupportsVrr() {
             RegCloseKey(display);
         }
 #endif
-#ifdef _WIN32
-        if (found) {
-            // Windows Graphics > Advanced graphics settings > Variable refresh rate stores
-            // DirectXUserGlobalSettings = "VRROptimizeEnable=1;...". Require that explicit
-            // opt-in (or a vendor driver that exposes VRR as enabled); a monitor EDID alone is
-            // not proof that VRR is active on this system (e.g. hybrid laptops).
-            bool opt_in = false;
-            HKEY prefs{};
-            if (RegOpenKeyExW(HKEY_CURRENT_USER,
-                              L"Software\\Microsoft\\DirectX\\UserGpuPreferences", 0, KEY_READ,
-                              &prefs) == ERROR_SUCCESS) {
-                wchar_t data[2048]{};
-                DWORD size = sizeof(data) - sizeof(wchar_t), type = 0;
-                if (RegQueryValueExW(prefs, L"DirectXUserGlobalSettings", nullptr, &type,
-                                     reinterpret_cast<LPBYTE>(data), &size) == ERROR_SUCCESS &&
-                    (type == REG_SZ || type == REG_EXPAND_SZ)) {
-                    static constexpr wchar_t key[] = L"VRROptimizeEnable=";
-                    for (const wchar_t* p = data; (p = std::wcsstr(p, key)) != nullptr;
-                         p += sizeof(key) / sizeof(key[0]) - 1) {
-                        const wchar_t* value = p + sizeof(key) / sizeof(key[0]) - 1;
-                        if (value[0] == L'1' && (value[1] == 0 || value[1] == L';')) {
-                            opt_in = true;
-                            break;
-                        }
-                    }
-                }
-                RegCloseKey(prefs);
-            }
-            if (!opt_in) {
-                found = false;
-                std::printf("VRR: monitor EDID advertises a VRR range, but Windows Variable refresh "
-                            "rate is not enabled; VRR optimization unavailable\n");
-            }
-        }
-#endif
+        // gow3 28 Dec 2026 (#461 follow-up): the Windows Graphics > Variable refresh rate
+        // opt-in is not required. It is off on many working G-Sync/FreeSync systems (and the
+        // launcher's EDID-based availability does not require it); reject only displays whose
+        // EDID advertises no VRR range unless the user explicitly forced VRR on.
         if (!found) {
             std::printf("VRR: no VRR-capable display detected (EDID); VRR optimization unavailable\n");
         }
@@ -572,22 +546,39 @@ bool DisplaySupportsVrr() {
 
 #if defined(GOW3_PGO_GENERATE) && defined(GOW3_PGO_CLANG)
 extern "C" int __llvm_profile_write_file(void);
-extern "C" void __llvm_profile_reset_counters(void);
+extern "C" void __llvm_profile_set_filename(const char*);
+#ifdef _WIN32
+#include <process.h>
+#define GOW3_PGO_GETPID() _getpid()
+#else
+#include <unistd.h>
+#define GOW3_PGO_GETPID() getpid()
+#endif
 // Instrumented Clang build (GOW3_PGO=generate, LLVM IR instrumentation). The game often ends
 // through _exit (watchdog, guest exit), which skips the exit-time profile write, so write every
 // 30 s. The periodic-writer approach is adapted from Mevlock's bbgpu.cpp in
-// Supermedo/uncharted_pc commit 6b41e7c (GPL-2.0-or-later). The LLVM runtime appends each write
-// as another snapshot of the counters as they are; reset after a successful write so merging
-// the snapshots sums disjoint intervals instead of counting earlier intervals again.
+// Supermedo/uncharted_pc commit 6b41e7c (GPL-2.0-or-later). Each process writes its own
+// train-<start>-<pid>.profraw file under GOW3_PGO_DIR, so separate runs never overwrite each
+// other. Snapshots are cumulative (counters are not reset): writing the same file every 30 s
+// and at exit keeps the complete profile even when a run ends through _exit.
 static void StartProfileWriter() {
+    static const std::string profile_path = [] {
+        std::string dir = GOW3_PGO_DIR_PATH;
+        if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
+        char name[80];
+        std::snprintf(name, sizeof(name), "train-%lld-%lu.profraw",
+                      static_cast<long long>(std::time(nullptr)),
+                      static_cast<unsigned long>(GOW3_PGO_GETPID()));
+        return dir + name;
+    }();
+    __llvm_profile_set_filename(profile_path.c_str());
+    std::printf("PGO: profile file %s\n", profile_path.c_str());
+    std::fflush(stdout);
     std::thread([] {
         Common::SetCurrentThreadName("gow3:pgo");
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(30));
             const int result = __llvm_profile_write_file();
-            if (result == 0) {
-                __llvm_profile_reset_counters();
-            }
             std::printf("PGO: profile written (%d)\n", result);
             std::fflush(stdout);
         }
