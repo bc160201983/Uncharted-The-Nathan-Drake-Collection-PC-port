@@ -1588,6 +1588,44 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
     return image.FindView(desc.view_info);
 }
 
+// Adapted from shadps4-emu/shadPS4 PR #5801 (Marcello Barnaba): keep a metadata clear when
+// another image takes over the same surface, and only remove a surface owned by the freed image.
+void TextureCache::RegisterMeta(VAddr address, MetaDataInfo info) {
+    std::unique_lock lock{metas_mutex};
+    auto it = surface_metas.find(address);
+    if (it == surface_metas.end()) {
+        surface_metas.emplace(address, info);
+        return;
+    }
+
+    auto& registered = it.value();
+    if (registered.type != info.type) {
+        registered = info;
+        return;
+    }
+
+    // A clear seen before another image took the surface still applies to the shared HTILE.
+    if (registered.owner_uid != info.owner_uid) {
+        registered.owner_uid = info.owner_uid;
+        registered.clear_mask |= info.clear_mask;
+    }
+    registered.owner_id = info.owner_id;
+    registered.num_samples = info.num_samples;
+}
+
+bool TextureCache::UnregisterMeta(VAddr address, u64 owner_uid) {
+    std::unique_lock lock{metas_mutex};
+    auto it = surface_metas.find(address);
+    if (it == surface_metas.end()) {
+        return false;
+    }
+    if (it.value().owner_uid != owner_uid) {
+        return false;
+    }
+    surface_metas.erase(it);
+    return true;
+}
+
 ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& desc) {
     Image& image = slot_images[image_id];
     image.flags |= ImageFlagBits::GpuModified;
@@ -1602,18 +1640,28 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
     PublishAliasWrite(image_id);
 
     // Register meta data for this color buffer
-    if (desc.info.meta_info.cmask_addr) {
-        std::unique_lock metas_lock{metas_mutex};
-        surface_metas.emplace(desc.info.meta_info.cmask_addr,
-                              MetaDataInfo{.type = MetaType::CMask});
-        image.info.meta_info.cmask_addr = desc.info.meta_info.cmask_addr;
+    const VAddr cmask_addr = desc.info.meta_info.cmask_addr;
+    if (image.info.meta_info.cmask_addr != cmask_addr) {
+        UnregisterMeta(image.info.meta_info.cmask_addr, image.image_uid);
+        image.info.meta_info.cmask_addr = cmask_addr;
+    }
+    if (cmask_addr) {
+        RegisterMeta(cmask_addr, MetaDataInfo{.type = MetaType::CMask,
+                                              .owner_id = image_id,
+                                              .owner_uid = image.image_uid,
+                                              .num_samples = image.info.num_samples});
     }
 
-    if (desc.info.meta_info.fmask_addr) {
-        std::unique_lock metas_lock{metas_mutex};
-        surface_metas.emplace(desc.info.meta_info.fmask_addr,
-                              MetaDataInfo{.type = MetaType::FMask});
-        image.info.meta_info.fmask_addr = desc.info.meta_info.fmask_addr;
+    const VAddr fmask_addr = desc.info.meta_info.fmask_addr;
+    if (image.info.meta_info.fmask_addr != fmask_addr) {
+        UnregisterMeta(image.info.meta_info.fmask_addr, image.image_uid);
+        image.info.meta_info.fmask_addr = fmask_addr;
+    }
+    if (fmask_addr) {
+        RegisterMeta(fmask_addr, MetaDataInfo{.type = MetaType::FMask,
+                                              .owner_id = image_id,
+                                              .owner_uid = image.image_uid,
+                                              .num_samples = image.info.num_samples});
     }
 
     return image.FindView(desc.view_info, false);
@@ -1627,9 +1675,9 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
 // memory first, which freed the depth image and with it its HTILE registration, so the fill was
 // not seen as a clear; the depth image made again from the compute image's bytes was not cleared
 // (ResolveDepthOverlap), the reflection's depth test failed on that garbage and the reflection
-// stayed ~98% black: flat dark water. GOW3_HTILE_KEEP_CLEARS=1 (tools/probe_uncharted.py: U1)
-// remembers the HTILE addresses of freed depth images; a fill there counts as a clear for the
-// depth image that comes back with that HTILE.
+// stayed ~98% black: flat dark water. GOW3_HTILE_KEEP_CLEARS=1 (tools/probe_uncharted.py, all
+// three games) remembers the HTILE addresses of freed depth images; a fill there counts as a
+// clear for the depth image that comes back with that HTILE.
 bool TextureCache::KeepHtileClears() {
     static const bool enabled = [] {
         const char* value = std::getenv("GOW3_HTILE_KEEP_CLEARS");
@@ -1657,17 +1705,22 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
     UpdateImage(image_id);
 
     // Register meta data for this depth buffer
-    if (desc.info.meta_info.htile_addr) {
+    const VAddr htile_addr = desc.info.meta_info.htile_addr;
+    if (image.info.meta_info.htile_addr != htile_addr) {
+        UnregisterMeta(image.info.meta_info.htile_addr, image.image_uid);
+        image.info.meta_info.htile_addr = htile_addr;
+    }
+    if (htile_addr) {
         s32 clear_mask = image.info.meta_info.htile_clear_mask;
         // gow3 2 Nov 2026 (GOW3_HTILE_KEEP_CLEARS): the game cleared this HTILE (a shader fill)
         // while the depth image was gone; the depth image made again (through an overlap with the
         // image that took its memory, which does not clear it) starts cleared, as on the PS4.
         if (!retired_htiles.empty()) {
-            const auto it = retired_htiles.find(desc.info.meta_info.htile_addr);
+            const auto it = retired_htiles.find(htile_addr);
             if (it != retired_htiles.end()) {
                 const bool apply = it->second.cleared &&
                                    it->second.depth_address == image.info.guest_address &&
-                                   !IsMeta(desc.info.meta_info.htile_addr);
+                                   !IsMeta(htile_addr);
                 retired_htiles.erase(it);
                 if (apply) {
                     clear_mask = -1;
@@ -1679,16 +1732,17 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
                                     vk::to_string(image.info.pixel_format).c_str(),
                                     image.info.size.width, image.info.size.height,
                                     (unsigned long long)image.info.guest_address,
-                                    (unsigned long long)desc.info.meta_info.htile_addr);
+                                    (unsigned long long)htile_addr);
                         std::fflush(stdout);
                     }
                 }
             }
         }
-        std::unique_lock metas_lock{metas_mutex};
-        surface_metas.emplace(desc.info.meta_info.htile_addr,
-                              MetaDataInfo{.type = MetaType::HTile, .clear_mask = clear_mask});
-        image.info.meta_info.htile_addr = desc.info.meta_info.htile_addr;
+        RegisterMeta(htile_addr, MetaDataInfo{.type = MetaType::HTile,
+                                               .owner_id = image_id,
+                                               .owner_uid = image.image_uid,
+                                               .num_samples = image.info.num_samples,
+                                               .clear_mask = clear_mask});
     }
 
     // If there is a stencil attachment, link depth and stencil.
@@ -2371,24 +2425,21 @@ void TextureCache::DeleteImage(ImageId image_id, bool immediate) {
         }
     }
 
-    // Remove any registered meta areas.
+    // Remove any registered meta areas owned by this image. Another live image may still own
+    // the same surface after a same-address resize; leave its registration and clear state alone.
     const auto& meta_info = image.info.meta_info;
     if (meta_info.cmask_addr) {
-        std::unique_lock metas_lock{metas_mutex};
-        surface_metas.erase(meta_info.cmask_addr);
+        UnregisterMeta(meta_info.cmask_addr, image.image_uid);
     }
     if (meta_info.fmask_addr) {
-        std::unique_lock metas_lock{metas_mutex};
-        surface_metas.erase(meta_info.fmask_addr);
+        UnregisterMeta(meta_info.fmask_addr, image.image_uid);
     }
     if (meta_info.htile_addr) {
-        {
-            std::unique_lock metas_lock{metas_mutex};
-            surface_metas.erase(meta_info.htile_addr);
-        }
+        const bool was_owner = UnregisterMeta(meta_info.htile_addr, image.image_uid);
         // gow3 2 Nov 2026 (GOW3_HTILE_KEEP_CLEARS): the HTILE address of a freed depth image is
         // kept (see ClearRetiredMeta). Bounded: games free a few depth images per frame at most.
-        if (KeepHtileClears() && image.info.props.is_depth && !unmapping_images) {
+        if (KeepHtileClears() && image.info.props.is_depth && !unmapping_images &&
+            (was_owner || !IsMeta(meta_info.htile_addr))) {
             if (retired_htiles.size() >= 256) {
                 retired_htiles.clear();
             }

@@ -334,6 +334,20 @@ public:
         HTile,
     };
 
+    struct MetaDataInfo {
+        MetaType type;
+        ImageId owner_id{};
+        u64 owner_uid = 0;
+        u32 num_samples = 1;
+        s32 clear_mask = -1;
+    };
+
+    /// Registers (or rebinds) a metadata surface owner. A clear recorded while another
+    /// image owned the same surface is preserved for the new owner.
+    void RegisterMeta(VAddr address, MetaDataInfo info);
+    /// Removes a metadata surface only if it is still owned by the given image.
+    bool UnregisterMeta(VAddr address, u64 owner_uid);
+
     /// Returns meta type if the specified address is a metadata surface.
     std::optional<MetaType> IsMeta(VAddr address) const {
         std::shared_lock lock{metas_mutex};
@@ -656,10 +670,6 @@ private:
     std::atomic<u64> registry_generation{0};
     std::mutex samplers_mutex;
     std::mutex download_images_mutex;
-    struct MetaDataInfo {
-        MetaType type;
-        s32 clear_mask = -1;
-    };
     tsl::robin_map<VAddr, MetaDataInfo> surface_metas;
     /// gow3 5 Nov 2026: guards surface_metas. FreeImage erases entries on guest threads (unmaps,
     /// under the cache mutex) while the GPU command thread looks them up per draw and dispatch

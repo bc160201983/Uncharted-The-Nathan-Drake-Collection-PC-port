@@ -4,6 +4,17 @@ Uncharted: The Nathan Drake Collection PC port, by **BilalReloaded**
 ([YouTube](https://www.youtube.com/@BilalReloaded/videos), [GitHub](https://github.com/bc160201983)).
 Technical details of every item: [analysis/STATUS.md](analysis/STATUS.md).
 
+## 28 December 2026 (0.9.4)
+
+Player-facing highlights are in [tools/release-notes/v0.9.4.md](tools/release-notes/v0.9.4.md).
+
+- **Uncharted 2/3 water reflections:** reflection geometry that could vanish in chunks or almost
+  completely at certain camera angles is restored. Water reflection passes reuse depth targets
+  and clear them through HTILE metadata; the texture cache now preserves those clears when another
+  image takes over the same depth/meta surface (adapted from shadPS4 PR #5801, Marcello Barnaba),
+  does not remove a surface still owned by another live image, and tracks HTILE clears of
+  freed/refitted reflection depth targets for Uncharted 2 and 3 as well as Uncharted 1.
+
 ## 21 December 2026 (0.9.0)
 
 Player-facing highlights are in [tools/release-notes/v0.9.0.md](tools/release-notes/v0.9.0.md).
