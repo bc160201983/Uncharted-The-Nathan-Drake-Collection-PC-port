@@ -237,6 +237,32 @@ int main() {
         assert(result == 0xff00ff00);
     }
     std::puts("Scene targets: half-resolution mip level proxy roundtrip PASS");
+
+    // A scene image that is freed and recreated (new uid, often the same slot) must not keep its
+    // old proxy image alive: creating the replacement's proxy prunes the dead one.
+    {
+        u64 previous_uid = 0;
+        for (int i = 0; i < 32; ++i) {
+            auto temp_ci = ci;
+            temp_ci.size = {960, 540, 1};
+            const auto temp_id = images.insert(instance, runtime, views, temp_ci);
+            const u64 temp_uid = images[temp_id].image_uid;
+            targets.Attachment(temp_id, cv);
+            assert(targets.Tracks(temp_uid));
+            images.erase(temp_id);
+            if (previous_uid) {
+                assert(!targets.Tracks(previous_uid));
+            }
+            previous_uid = temp_uid;
+        }
+        auto final_ci = ci;
+        final_ci.size = {960, 540, 1};
+        const auto final_id = images.insert(instance, runtime, views, final_ci);
+        targets.Attachment(final_id, cv);
+        assert(!targets.Tracks(previous_uid));
+        images.erase(final_id);
+    }
+    std::puts("Scene targets: dead proxy prune PASS");
     scheduler.Finish();
     vmaDestroyBuffer(instance.GetAllocator(),readback,allocation);
 }

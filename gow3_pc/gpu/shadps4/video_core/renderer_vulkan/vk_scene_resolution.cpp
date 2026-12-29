@@ -411,25 +411,67 @@ SceneTargets::Entry& SceneTargets::Get(VideoCore::ImageId id, u32 level) {
             return *recent_entry;
         }
     }
-    auto& entry = entries[key];
+    auto it = entries.find(key);
+    if (it == entries.end()) {
+        // Source images that are freed and recreated get a new uid every time. Their old proxy
+        // entries would otherwise keep their 2D images and views alive until the next resize.
+        PruneDeadEntries();
+        it = entries.emplace(key, std::make_unique<Entry>()).first;
+    }
+    auto& entry = *it->second;
     original.scene_proxy = true;
-    if (!entry) {
-        entry = std::make_unique<Entry>();
-        entry->source = id;
-        entry->uid = original.image_uid;
-        entry->level = level;
-        entry->image = VideoCore::UniqueImage(instance.GetDevice(), instance.GetAllocator());
+    if (!entry.source) {
+        entry.source = id;
+        entry.uid = original.image_uid;
+        entry.level = level;
+        entry.image = VideoCore::UniqueImage(instance.GetDevice(), instance.GetAllocator());
         auto ci = original.backing->image.image_ci;
         ci.pNext = nullptr;
         const auto proxy = ProxySize(original, level);
         ci.extent = vk::Extent3D{proxy.width, proxy.height, 1};
         ci.mipLevels = 1;
-        entry->image.Create(ci);
+        entry.image.Create(ci);
         tracked.insert(original.image_uid);
     }
-    recent[recent_next++ % recent.size()] = {key, entry.get()};
-    if (!entry->state.valid) Copy(*entry, original, false);
-    return *entry;
+    recent[recent_next++ % recent.size()] = {key, &entry};
+    if (!entry.state.valid) Copy(entry, original, false);
+    return entry;
+}
+
+void SceneTargets::PruneDeadEntries() {
+    for (auto it = entries.begin(); it != entries.end();) {
+        Entry& entry = *it->second;
+        if (entry.source && !lookup(entry.source, entry.uid)) {
+            const u64 uid = entry.uid;
+            for (auto& [recent_key, recent_entry] : recent) {
+                if (recent_entry == &entry) {
+                    recent_key = 0;
+                    recent_entry = nullptr;
+                }
+            }
+            auto owned = std::move(it->second);
+            it = entries.erase(it);
+            bool still_used = false;
+            for (const auto& [other_key, other_entry] : entries) {
+                if (other_entry && other_entry->uid == uid) {
+                    still_used = true;
+                    break;
+                }
+            }
+            if (!still_used) {
+                tracked.erase(uid);
+            }
+            // Views must go before the image they reference; commands recorded before the
+            // source image died may still use them until the GPU passes the current tick.
+            scheduler.DeferOperation([image = std::move(owned->image),
+                                      views = std::move(owned->views)]() mutable {
+                views.clear();
+                image.Destroy();
+            });
+        } else {
+            ++it;
+        }
+    }
 }
 vk::ImageView SceneTargets::View(Entry& e, const VideoCore::Image& original,
                                  const VideoCore::ImageViewInfo& info) {

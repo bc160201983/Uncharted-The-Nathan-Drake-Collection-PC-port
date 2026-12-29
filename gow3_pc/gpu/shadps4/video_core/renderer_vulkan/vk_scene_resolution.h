@@ -82,6 +82,9 @@ private:
         return uid << 4 | level;
     }
     Entry& Get(VideoCore::ImageId, u32 level = 0);
+    /// Drops proxy entries whose source image is gone, deferring their Vulkan objects until the
+    /// GPU has finished commands that may still use them.
+    void PruneDeadEntries();
     vk::ImageView View(Entry&, const VideoCore::Image&, const VideoCore::ImageViewInfo&);
     void Copy(Entry&, VideoCore::Image&, bool to_native);
     // Depth/stencil formats without blit support (D32S8 on RADV) are resampled by a
