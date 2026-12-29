@@ -4,6 +4,33 @@ Uncharted: The Nathan Drake Collection PC port, by **BilalReloaded**
 ([YouTube](https://www.youtube.com/@BilalReloaded/videos), [GitHub](https://github.com/bc160201983)).
 Technical details of every item: [analysis/STATUS.md](analysis/STATUS.md).
 
+## 29 December 2026 (0.9.5)
+
+Player-facing highlights are in [tools/release-notes/v0.9.5.md](tools/release-notes/v0.9.5.md).
+
+- **RecompLauncher achievements (#478):** Uncharted 1, 2 and 3 report their own trophies as Recomp
+  Achievements when started with a RecompLauncher session; per-game entries are added to
+  `recomplauncher.json`. Cheats, unlock-all/debug options, mod folders or changed game files,
+  co-op/multiplayer, slow motion and known memory editors/trainers block achievements for that
+  campaign until it is started over cleanly; the games' Tweaks menu is allowed. Without
+  RecompLauncher nothing runs and trophies/saves behave as before. Lists supplied for the hub
+  target `>=0.9.5`.
+- **RecompLauncher launch fixes (#476, #477):** `--prepare` works with an update in a
+  `CUSA*-patch` folder beside the base game (`create_view()` imports `patches` while the scripts
+  folder is on `sys.path`), preparation scripts output/console pipes are handled as UTF-8 with
+  replacement for unsupported characters, and the game title's trademark sign or replacement
+  characters no longer cause `UnicodeEncodeError` at start.
+- **Uncharted 3 VRAM leak (#479):** reduced-resolution scene target proxies are pruned when their
+  source image is freed and recreated, fixing the ~145 MiB/s idle growth from 853x480
+  D32SfloatS8Uint proxy images in Uncharted 3 chapters that previously ended in
+  `ErrorOutOfDeviceMemory`.
+- **Vulkan startup compatibility (#464):** request Vulkan 1.3 instead of the loader's maximum API
+  version, only attach `LayerSettingsCreateInfoEXT` when `VK_EXT_layer_settings` and the named
+  layers are enabled (with retry without layer settings), and improve `vkCreateInstance`
+  diagnostics for `ErrorIncompatibleDriver`.
+- **Uncharted 2/3 water reflections:** includes the post-0.9.4 texture-cache HTILE-clear
+  preservation for reflection depth targets (adapted from shadPS4 PR #5801, Marcello Barnaba).
+
 ## 28 December 2026 (0.9.4)
 
 Player-facing highlights are in [tools/release-notes/v0.9.4.md](tools/release-notes/v0.9.4.md).
