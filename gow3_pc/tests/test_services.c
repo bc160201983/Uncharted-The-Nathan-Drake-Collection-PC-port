@@ -18,7 +18,24 @@ int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size)
 int runtime_savedata_trash(int32_t user, const char *dir) { (void)user; (void)dir; return 0; }
 static int trophy_lists_shown, trophies_shown, trophy_last_shown=-1;
 void gow3gpu_trophy_list(const char *pack, int list, const uint32_t earned[4]) { (void)pack; (void)list; (void)earned; ++trophy_lists_shown; }
-void gow3gpu_trophy_earned(int id) { ++trophies_shown; trophy_last_shown=id; }
+static int popups;
+void gow3gpu_trophy_earned(int id, int popup) { ++trophies_shown; trophy_last_shown=id; popups+=popup; }
+/* Recomp Achievements: what the services report. */
+static int reports, reports_earlier, last_report=-1, launcher_popups, achievements_active=1;
+static const char *blocked;
+const char *runtime_achievements_blocked(void) { return achievements_active ? blocked : NULL; }
+int runtime_achievements_active(void) { return achievements_active; }
+void runtime_achievements_look(void) {}
+static int notices;
+static char notice_title[128], notice_text[256];
+void gow3gpu_notice(const char *title, const char *text) {
+    ++notices;
+    snprintf(notice_title,sizeof(notice_title),"%s",title);
+    snprintf(notice_text,sizeof(notice_text),"%s",text);
+}
+void runtime_achievements_trophy(int list, int id, int earlier) { reports+=!earlier; reports_earlier+=earlier; last_report=list*1000+id; }
+int runtime_achievements_quiet(void) { return launcher_popups; }
+void runtime_achievements_stop(void) {}
 static char test_user[64];
 const char *runtime_file_user_dir(void) { return test_user; }
 int runtime_file_translate(const char *guest, char *out, size_t size) { snprintf(out,size,"%s",guest); return 0; }
@@ -124,6 +141,7 @@ int main(void) {
     assert(trophy_register(trophy_ctx,trophy_hd,0)==0 && trophy_lists_shown==1);
     assert(trophy_unlock(trophy_ctx,trophy_hd,5,&platinum)==0 && platinum==-1 && trophies_shown==1 && trophy_last_shown==5);
     assert(trophy_unlock(trophy_ctx,trophy_hd,5,&platinum)==0 && trophies_shown==1);
+    assert(reports==1 && !reports_earlier && last_report==2005 && popups==1);
     assert(trophy_unlock(trophy_ctx,trophy_hd,128,&platinum)==TROPHY_INVALID);
     assert(trophy_unlock_state(trophy_ctx,trophy_hd,flags,&count)==0 && flags[0]==1u<<5 && !flags[1] && count==1);
     /* The next start reads it back. */
@@ -131,7 +149,52 @@ int main(void) {
     memset(trophy_contexts,0,sizeof(trophy_contexts));
     assert(trophy_context(&trophy_ctx,1,2,0)==0);
     assert(trophy_unlock_state(trophy_ctx,trophy_hd,flags,&count)==0 && flags[0]==1u<<5 && count==1);
+    assert(reports==1 && reports_earlier==1); /* the player already had it */
+    launcher_popups=1; /* RecompLauncher shows the popup: the port's stays away */
+    assert(trophy_unlock(trophy_ctx,trophy_hd,6,&platinum)==0 && trophies_shown==2 && popups==1 && reports==2);
+    /* With cheats a trophy is kept apart: no report, the port's own popup, and it can be earned again. */
     char trophy_path[128];
+    reports=reports_earlier=trophies_shown=popups=0; blocked="cheats";
+    assert(trophy_register(trophy_ctx,trophy_hd,0)==0 && notices==1);
+    assert(!strcmp(notice_title,"Achievements are off") && strstr(notice_text,"Cheats or modifications"));
+    assert(trophy_unlock(trophy_ctx,trophy_hd,9,&platinum)==0 && trophies_shown==1 && popups==1 && !reports);
+    assert(trophy_unlock(trophy_ctx,trophy_hd,9,&platinum)==0 && trophies_shown==1);
+    assert(trophy_unlock_state(trophy_ctx,trophy_hd,flags,&count)==0 && flags[0]==(1u<<5|1u<<6|1u<<9) && count==3);
+    /* The next start, without them: still not reported, and the game hears that 9 is to be earned. */
+    blocked=NULL;
+    memset(trophy_flags,0,sizeof(trophy_flags)); memset(trophy_loaded,0,sizeof(trophy_loaded));
+    memset(trophy_modified,0,sizeof(trophy_modified)); memset(trophy_contexts,0,sizeof(trophy_contexts));
+    assert(trophy_context(&trophy_ctx,1,2,0)==0 && reports_earlier==2);
+    assert(trophy_unlock_state(trophy_ctx,trophy_hd,flags,&count)==0 && flags[0]==(1u<<5|1u<<6) && count==2);
+    assert(trophy_unlock(trophy_ctx,trophy_hd,9,&platinum)==0 && reports==1 && last_report==2009);
+    assert(trophy_unlock(trophy_ctx,trophy_hd,9,&platinum)==0 && reports==1);
+    assert(trophy_unlock_state(trophy_ctx,trophy_hd,flags,&count)==0 && count==3);
+    /* A modified file whose bit is missing from the normal flags: a clean unlock clears it once. */
+    blocked=NULL; launcher_popups=0; reports=reports_earlier=trophies_shown=popups=0;
+    memset(trophy_flags,0,sizeof(trophy_flags)); memset(trophy_loaded,0,sizeof(trophy_loaded));
+    memset(trophy_modified,0,sizeof(trophy_modified)); memset(trophy_contexts,0,sizeof(trophy_contexts));
+    trophy_file(2,trophy_path,sizeof(trophy_path)); remove(trophy_path);
+    trophy_modified_file(2,trophy_path,sizeof(trophy_path));
+    { FILE *f=fopen(trophy_path,"w"); assert(f); fputs("7\n",f); fclose(f); }
+    assert(trophy_context(&trophy_ctx,1,2,0)==0 && reports_earlier==0);
+    assert(trophy_unlock(trophy_ctx,trophy_hd,7,&platinum)==0 && reports==1 && last_report==2007 && trophies_shown==1 && popups==1);
+    assert(trophy_unlock(trophy_ctx,trophy_hd,7,&platinum)==0 && reports==1 && trophies_shown==1);
+    assert(trophy_unlock_state(trophy_ctx,trophy_hd,flags,&count)==0 && flags[0]==(1u<<7) && count==1);
+    { FILE *f=fopen(trophy_path,"r"); assert(f); int c=fgetc(f); fclose(f); assert(c==EOF); } /* bit cleared */
+    /* Without RecompLauncher the modified file is ignored and left untouched. */
+    achievements_active=0;
+    memset(trophy_flags,0,sizeof(trophy_flags)); memset(trophy_loaded,0,sizeof(trophy_loaded));
+    memset(trophy_modified,0,sizeof(trophy_modified)); memset(trophy_contexts,0,sizeof(trophy_contexts));
+    trophy_file(2,trophy_path,sizeof(trophy_path)); remove(trophy_path);
+    trophy_modified_file(2,trophy_path,sizeof(trophy_path));
+    { FILE *f=fopen(trophy_path,"w"); assert(f); fputs("8\n",f); fclose(f); }
+    reports=reports_earlier=trophies_shown=popups=0;
+    assert(trophy_context(&trophy_ctx,1,2,0)==0 && reports_earlier==0);
+    assert(trophy_unlock(trophy_ctx,trophy_hd,8,&platinum)==0 && reports==0 && trophies_shown==1 && popups==1);
+    assert(trophy_unlock_state(trophy_ctx,trophy_hd,flags,&count)==0 && flags[0]==(1u<<8) && count==1);
+    { FILE *f=fopen(trophy_path,"r"); assert(f); int c=fgetc(f); fclose(f); assert(c=='8'); } /* untouched */
+    achievements_active=1;
+    trophy_modified_file(2,trophy_path,sizeof(trophy_path)); assert(!remove(trophy_path));
     trophy_file(2,trophy_path,sizeof(trophy_path)); remove(trophy_path);
     snprintf(trophy_path,sizeof(trophy_path),"%s/trophy",test_user); rmdir(trophy_path); rmdir(test_user);
 

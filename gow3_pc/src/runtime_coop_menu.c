@@ -23,6 +23,7 @@
  * Uncharted 3 commands (u3 ...) are passed on to runtime_coop_u3.c.
  */
 #include "runtime.h"
+#include "runtime_achievements.h"
 #include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -470,6 +471,7 @@ static void lobby_tick(void) {
                 fputs("/app0/big2-ps4_Shipping.elf\neboot.bin\nispartofuccollection\ntask\nonline\n", f);
                 fclose(f);
                 puts("CoopMenu: lobby: restarting into the match (task online)");
+                runtime_achievements_stop();
                 fflush(NULL);
                 _exit(30);
             }

@@ -6,6 +6,7 @@
  * Metadata lives beside the directory so the guest's own files are untouched. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_achievements.h"
 #include "gpu/gow3gpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,7 +69,7 @@ _Static_assert(sizeof(SearchCond)==64 && sizeof(SearchResult)==56,"dir name sear
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int initialized;
 static char title_id[16]="UNKNOWN";
-static struct { int used, writable; char host[700], meta[700], backup[700], name[32]; } slots[SLOTS];
+static struct { int used, writable, campaign; char host[700], meta[700], backup[700], name[32]; } slots[SLOTS];
 static char memory_path[720];
 static uint64_t memory_size;
 static size_t mounts_done, memory_writes;
@@ -239,6 +240,8 @@ int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size)
     snprintf(out,size,"%s/%s.sce_sys/icon0.png",base,dir);
     return 0;
 }
+/* Defined with the Recomp Achievements campaign helpers below. */
+static int campaign_invalidate_locked(const char *meta);
 /* Deleting a save from the save list (Delete / Triangle): its folders move to
  * savedata-deleted/<user>/<title>/<dir>-<time> beside savedata, so a mistake can be undone by
  * moving them back. 0 when moved; a mounted save is refused. */
@@ -265,9 +268,64 @@ int runtime_savedata_trash(int32_t user, const char *dir) {
     if (!r) { snprintf(to,sizeof(to),"%s/%s",trash,dir); r=rename(host,to) ? -1 : 0; }
     if (!r && !stat(meta,&st)) { snprintf(to,sizeof(to),"%s/%s.sce_sys",trash,dir); rename(meta,to); }
     if (!r && !stat(backup,&st)) { snprintf(to,sizeof(to),"%s/backup",trash); rename(backup,to); }
+    const int campaign_report=!r && campaign_invalidate_locked(meta) ? 0 : -1;
     pthread_mutex_unlock(&lock);
+    if (campaign_report>=0) runtime_achievements_campaign(campaign_report);
     printf("Runtime: save data '%s' %s %s\n",dir,r ? "could not be moved to" : "moved to",trash);
     return r;
+}
+/* Recomp Achievements: a campaign played with cheats or modifications keeps a "modified" file beside its
+ * param.bin. Starting the campaign over (0-1%) in that slot without them takes it away; saving a
+ * tainted campaign into another slot propagates the mark. The active campaign is tracked by its
+ * save's metadata path: a read-only campaign mount is a load and becomes active; a writable one is
+ * a save target (adopting its marker only when no other campaign is active or it is the same one).
+ * Nothing is persisted when the launcher is not present (runtime_achievements_active). */
+static struct { int valid, tainted; char meta[700]; } campaign;
+static int campaign_percent(Param *p) {
+    p->subtitle[sizeof(p->subtitle)-1]=0;
+    return runtime_achievements_percent(p->subtitle);
+}
+static int campaign_marked(const char *meta) {
+    char path[720]; snprintf(path,sizeof(path),"%s/modified",meta);
+    struct stat st;
+    return !stat(path,&st);
+}
+static int campaign_marker_write(const char *meta, int marked) { /* save lock held; 0 on success */
+    char path[720]; snprintf(path,sizeof(path),"%s/modified",meta);
+    if (marked) {
+        FILE *f=fopen(path,"w");
+        if (!f) return -1;
+        int ok=fputs("Played with cheats or modifications: no achievements in this campaign.\n",f)>=0;
+        if (fclose(f)!=0) ok=0;
+        if (!ok) remove(path);
+        return ok ? 0 : -1;
+    }
+    if (!remove(path)) return 0;
+    return errno==ENOENT ? 0 : -1;
+}
+static void campaign_set_locked(const char *meta, int modified) { /* save lock held */
+    campaign.valid=1; campaign.tainted=modified!=0;
+    snprintf(campaign.meta,sizeof(campaign.meta),"%s",meta);
+}
+static int campaign_invalidate_locked(const char *meta) { /* save lock held; 1 when it was active */
+    if (!campaign.valid || strcmp(campaign.meta,meta)) return 0;
+    campaign.valid=0; campaign.tainted=0; campaign.meta[0]=0;
+    return 1;
+}
+static int campaign_written(const char *meta, Param *p) { /* save lock held; new taint or -1 unchanged */
+    if (!runtime_achievements_active()) return -1;
+    const int percent=campaign_percent(p);
+    if (percent<0) return -1;
+    const int start_modified=runtime_achievements_modified_start()!=0;
+    const int desired=start_modified || (campaign.valid && campaign.tainted && percent>1);
+    int applied=desired;
+    if (campaign_marker_write(meta, desired)!=0) {
+        printf("Recomp Achievements: could not %s the campaign mark for %s\n",
+               desired ? "write" : "clear", meta);
+        applied=campaign_marked(meta); /* in-memory follows the marker actually on disk */
+    }
+    campaign_set_locked(meta, applied);
+    return applied;
 }
 static ABI int32_t save_initialize(const void *param) { (void)param; initialized=1; return 0; }
 static ABI int32_t save_terminate(void) {
@@ -304,6 +362,7 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32
     if (runtime_file_mount(point,host)) { pthread_mutex_unlock(&lock); return ERR_MOUNT_FULL; }
     slots[slot].used=1;
     slots[slot].writable=!(mode & MODE_RDONLY);
+    slots[slot].campaign=0;
     snprintf(slots[slot].host,sizeof(slots[slot].host),"%s",host);
     snprintf(slots[slot].meta,sizeof(slots[slot].meta),"%s",meta);
     snprintf(slots[slot].backup,sizeof(slots[slot].backup),"%s",backup);
@@ -312,7 +371,30 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint32
     memcpy(result->point.data,point,strlen(point)+1);
     result->status=exists ? 0 : 1; /* CREATED */
     ++mounts_done;
+    int campaign_load=0, campaign_report=-1;
+    /* The games open a save read-only to load it and writable to save. */
+    if (exists) {
+        Param saved; read_param(meta,&saved);
+        const int percent=campaign_percent(&saved);
+        slots[slot].campaign=percent>=0;
+        if (percent>=0 && runtime_achievements_active()) {
+            const int marked=campaign_marked(meta);
+            if (mode & MODE_RDONLY) {
+                /* A read-only campaign mount is a load: the newest load becomes active. */
+                campaign_set_locked(meta, marked);
+                campaign_report=campaign.tainted;
+                campaign_load=1; /* save_loaded only for the active campaign load */
+            } else if (!campaign.valid || !strcmp(campaign.meta,meta)) {
+                /* Writable existing campaign: adopt its marker when it is the active campaign,
+                 * or when none is active; do not clobber another genuinely active campaign. */
+                campaign_set_locked(meta, marked);
+                campaign_report=campaign.tainted;
+            }
+        }
+    }
     pthread_mutex_unlock(&lock);
+    if (campaign_report>=0) runtime_achievements_campaign(campaign_report);
+    if (campaign_load) runtime_achievements_save_loaded();
     printf("Runtime: save data '%s' mounted at %s (%s%s)\n",dir->data,result->point.data,
            exists ? "existing" : "created",(mode & MODE_RDONLY) ? ", read-only" : "");
     return 0;
@@ -340,6 +422,8 @@ static ABI int32_t save_umount(const MountPoint *point) {
         if (slots[slot].writable && backup_enabled()) commit(slots[slot].host,slots[slot].backup);
         if (slots[slot].writable) snprintf(picture,sizeof(picture),"%s/thumb.png",slots[slot].meta);
         slots[slot].used=0;
+        slots[slot].campaign=0;
+        /* The active campaign identity/taint stays: the game unmounts a loaded save and plays on. */
     }
     pthread_mutex_unlock(&lock);
     const int written=picture[0] ? gow3gpu_thumbnail_save(picture) : 0;
@@ -350,10 +434,12 @@ static ABI int32_t save_umount(const MountPoint *point) {
 static ABI int32_t save_set_param(const MountPoint *point, uint32_t type, const void *buffer, uint64_t size) {
     if (!initialized) return ERR_NOT_INITIALIZED;
     if (!buffer) return ERR_PARAMETER;
+    if ((type==0 || type==2) && runtime_achievements_active()) runtime_achievements_look();
     pthread_mutex_lock(&lock);
     int slot=slot_of(point);
     if (slot<0) { pthread_mutex_unlock(&lock); return ERR_NOT_MOUNTED; }
-    Param p; read_param(slots[slot].meta,&p);
+    char meta[700]; snprintf(meta,sizeof(meta),"%s",slots[slot].meta);
+    Param p; read_param(meta,&p);
     switch (type) {
     case 0: if (size<sizeof(Param)) goto bad; memcpy(&p,buffer,sizeof(p)); break;     /* ALL */
     case 1: snprintf(p.title,sizeof(p.title),"%.*s",(int)size,(const char *)buffer); break;
@@ -363,7 +449,13 @@ static ABI int32_t save_set_param(const MountPoint *point, uint32_t type, const 
     default: goto bad;
     }
     write_param(slots[slot].meta,&p);
+    int campaign_report=-1;
+    if (type==0 || type==2) {
+        slots[slot].campaign=campaign_percent(&p)>=0;
+        campaign_report=campaign_written(meta,&p);
+    }
     pthread_mutex_unlock(&lock);
+    if (campaign_report>=0) runtime_achievements_campaign(campaign_report);
     return 0;
 bad:
     pthread_mutex_unlock(&lock);
@@ -393,11 +485,15 @@ static ABI int32_t save_delete(const Delete *d) {
     snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,d->dir->data);
     struct stat st;
     if (stat(host,&st)) return ERR_NOT_FOUND;
+    pthread_mutex_lock(&lock);
+    const int campaign_report=campaign_invalidate_locked(meta) ? 0 : -1;
+    pthread_mutex_unlock(&lock);
     remove_tree(host);
     remove_tree(meta);
     char backup[700];
     snprintf(backup,sizeof(backup),"%s/.backup/%s",base,d->dir->data);
     remove_tree(backup);
+    if (campaign_report>=0) runtime_achievements_campaign(campaign_report);
     printf("Runtime: save data '%s' deleted\n",d->dir->data);
     return 0;
 }

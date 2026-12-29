@@ -6,6 +6,7 @@
  * Every entry here is an explicit contract; unknown functions still stop. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_achievements.h"
 #include "gpu/gow3gpu.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,12 +135,14 @@ static ABI int32_t load_exec(const char *path,const char *const *argv) {
     FILE *f=handoff ? fopen(handoff,"w") : NULL;
     if (!f) {
         puts("STOP: game asked to switch executable; no launcher handoff (GOW3_LOADEXEC_FILE)");
+        runtime_achievements_stop();
         fflush(NULL);
         _exit(LOADEXEC_EXIT+1);
     }
     fprintf(f,"%s\n",path);
     for (const char *const *a=argv;a && *a;++a) fprintf(f,"%s\n",*a);
     fclose(f);
+    runtime_achievements_stop(); /* the next game opens the channel again */
     puts("Runtime: executable switch handed to the launcher; exiting");
     fflush(NULL);
     _exit(LOADEXEC_EXIT); /* no destructors: GPU, audio and guest threads are still running */
@@ -554,17 +557,43 @@ static pthread_mutex_t trophy_lock=PTHREAD_MUTEX_INITIALIZER;
 static struct { int32_t ctx; int list; } trophy_contexts[8];
 static uint32_t trophy_flags[TROPHY_LISTS][4];
 static int trophy_loaded[TROPHY_LISTS];
+/* Trophies earned with cheats or modifications: kept in trophyNN.modified.txt, never reported to
+ * RecompLauncher, and free to be earned again without them. */
+static uint32_t trophy_modified[TROPHY_LISTS][4];
 static void trophy_file(int list,char *out,size_t size) {
     snprintf(out,size,"%s/trophy/trophy%02d.txt",runtime_file_user_dir(),list);
+}
+static void trophy_modified_file(int list,char *out,size_t size) {
+    snprintf(out,size,"%s/trophy/trophy%02d.modified.txt",runtime_file_user_dir(),list);
+}
+static void trophy_modified_save(int list) { /* trophy_lock held */
+    char path[700]; trophy_modified_file(list,path,sizeof(path));
+    FILE *f=fopen(path,"w");
+    if (!f) return;
+    for (int id=0;id<128;++id) if (trophy_modified[list][id/32]>>(id%32) & 1) fprintf(f,"%d\n",id);
+    fclose(f);
 }
 static void trophy_load(int list) { /* trophy_lock held */
     if (trophy_loaded[list]) return;
     trophy_loaded[list]=1;
-    char path[700]; trophy_file(list,path,sizeof(path));
+    const int tracking=runtime_achievements_active(); /* no RecompLauncher: old trophy files only */
+    int id; long long when;
+    char path[700];
+    if (tracking) {
+        trophy_modified_file(list,path,sizeof(path));
+        FILE *f=fopen(path,"r");
+        if (f) {
+            while (fscanf(f,"%d",&id)==1) if (id>=0 && id<128) trophy_modified[list][id/32]|=1u<<(id%32);
+            fclose(f);
+        }
+    }
+    trophy_file(list,path,sizeof(path));
     FILE *f=fopen(path,"r");
     if (!f) return;
-    int id; long long when;
-    while (fscanf(f,"%d %lld",&id,&when)==2) if (id>=0 && id<128) trophy_flags[list][id/32]|=1u<<(id%32);
+    while (fscanf(f,"%d %lld",&id,&when)==2) if (id>=0 && id<128) {
+        trophy_flags[list][id/32]|=1u<<(id%32);
+        if (tracking && !(trophy_modified[list][id/32]>>(id%32) & 1)) runtime_achievements_trophy(list,id,1);
+    }
     fclose(f);
 }
 static int trophy_list_of(int32_t ctx) { /* trophy_lock held */
@@ -584,6 +613,25 @@ static ABI int32_t trophy_context(int32_t *ctx,int32_t user,uint32_t label,uint6
     return 0;
 }
 static ABI int32_t trophy_handle(int32_t *handle) { if (!handle) return TROPHY_INVALID; *handle=new_id(); return 0; }
+/* A readable notice for the reasons runtime_achievements_blocked() returns. */
+static void achievements_blocked_notice(const char *blocked) {
+    if (!strcmp(blocked,"modified_save")) {
+        gow3gpu_notice("Achievements are off",
+            "This campaign was played with\ncheats or modifications.\nStart it over to earn achievements.");
+        return;
+    }
+    if (!strcmp(blocked,"memory_editor")) {
+        gow3gpu_notice("Achievements are off","A memory editor is open.\nClose it and start the game again.");
+        return;
+    }
+    char readable[128], why[256];
+    size_t n=0;
+    for (const char *p=blocked;*p && n+1<sizeof(readable);++p)
+        readable[n++]=*p=='+' ? ',' : *p=='_' ? ' ' : *p;
+    readable[n]=0;
+    snprintf(why,sizeof(why),"Cheats or modifications in use:\n%s",readable);
+    gow3gpu_notice("Achievements are off",why);
+}
 static ABI int32_t trophy_register(int32_t ctx,int32_t handle,uint64_t options) {
     (void)handle; (void)options;
     pthread_mutex_lock(&trophy_lock);
@@ -595,6 +643,8 @@ static ABI int32_t trophy_register(int32_t ctx,int32_t handle,uint64_t options) 
         char guest[64], pack[1024];
         snprintf(guest,sizeof(guest),"/app0/sce_sys/trophy/trophy%02d.trp",list);
         if (!runtime_file_translate(guest,pack,sizeof(pack))) gow3gpu_trophy_list(pack,list,flags);
+        const char *blocked=runtime_achievements_active() ? runtime_achievements_blocked() : NULL;
+        if (blocked) achievements_blocked_notice(blocked);
     }
     return 0;
 }
@@ -602,21 +652,36 @@ static ABI int32_t trophy_unlock(int32_t ctx,int32_t handle,int32_t id,int32_t *
     (void)handle;
     if (platinum) *platinum=-1;
     if (id<0 || id>=128) return TROPHY_INVALID;
+    const int tracking=runtime_achievements_active();
+    if (tracking) runtime_achievements_look();
+    const char *blocked=tracking ? runtime_achievements_blocked() : NULL;
     pthread_mutex_lock(&trophy_lock);
     const int list=trophy_list_of(ctx);
+    const uint32_t bit=1u<<(id%32);
     int earned_now=0;
-    if (list && !(trophy_flags[list][id/32]>>(id%32) & 1)) {
-        trophy_flags[list][id/32]|=1u<<(id%32);
+    if (list && !(trophy_flags[list][id/32] & bit)) {
+        trophy_flags[list][id/32]|=bit;
         earned_now=1;
         char path[700]; trophy_file(list,path,sizeof(path));
         char folder[700]; snprintf(folder,sizeof(folder),"%s/trophy",runtime_file_user_dir());
         mkdir(folder,0755);
+        if (tracking && blocked) { trophy_modified[list][id/32]|=bit; trophy_modified_save(list); }
         FILE *f=fopen(path,"a");
         if (f) { fprintf(f,"%d %lld\n",id,(long long)time(NULL)); fclose(f); }
     }
+    /* Without them now: clear the modified bit even when the normal file lacked it (stale file). */
+    if (list && tracking && !blocked && (trophy_modified[list][id/32] & bit)) {
+        trophy_modified[list][id/32]&=~bit;
+        trophy_modified_save(list);
+        earned_now=1;
+    }
     pthread_mutex_unlock(&trophy_lock);
-    printf("Runtime: trophy %d of list %d %s\n",id,list,earned_now ? "earned" : "unlocked again");
-    if (earned_now) gow3gpu_trophy_earned(id);
+    printf("Runtime: trophy %d of list %d %s%s%s\n",id,list,earned_now ? "earned" : "unlocked again",
+           earned_now && blocked ? ", no achievement: " : "",earned_now && blocked ? blocked : "");
+    if (earned_now) {
+        if (!blocked && tracking) runtime_achievements_trophy(list,id,0);
+        gow3gpu_trophy_earned(id,blocked || !runtime_achievements_quiet());
+    }
     return 0;
 }
 static ABI int32_t trophy_game_info(int32_t ctx,int32_t handle,void *details,void *data) {
@@ -633,9 +698,13 @@ static ABI int32_t trophy_unlock_state(int32_t ctx,int32_t handle,uint32_t *flag
     if (!flags || !count) return TROPHY_INVALID;
     if (ctx<=0 || handle<=0) return TROPHY_INVALID;
     memset(flags,0,16); *count=0;
+    const int tracking=runtime_achievements_active();
+    const char *blocked=tracking ? runtime_achievements_blocked() : NULL;
     pthread_mutex_lock(&trophy_lock);
     const int list=trophy_list_of(ctx);
     if (list) memcpy(flags,trophy_flags[list],16);
+    /* The game is told that the ones earned with cheats are still to earn, so that it gives them again. */
+    if (list && tracking && !blocked) for (int i=0;i<4;++i) flags[i]&=~trophy_modified[list][i];
     pthread_mutex_unlock(&trophy_lock);
     for (int i=0;i<4;++i) for (uint32_t bits=flags[i];bits;bits&=bits-1) ++*count;
     return 0;

@@ -56,7 +56,8 @@ MINGW*|MSYS*)
         pgo_profile=$(cygpath -m "$PWD/$prepared" 2>/dev/null || printf '%s' "$PWD/$prepared")
     fi
     if [[ ! -f gpu/third_party/fsr-vulkan/CMakeLists.txt || ! -f gpu/third_party/imgui/imgui.h ||
-          ! -f gpu/third_party/xbyak/xbyak/xbyak.h ]]; then
+          ! -f gpu/third_party/xbyak/xbyak/xbyak.h ||
+          ! -f third_party/RecompAchievements/sdk/CMakeLists.txt ]]; then
         git submodule update --init --recursive
     fi
     # tools/build-local.ps1 sets GOW3_SKIP_FSR_PATCHES=1 when its patch-series stamp proves the
@@ -150,7 +151,8 @@ fi
 mkdir -p pgo
 # Submodules (git clone --recursive, or: git submodule update --init) and this port's changes
 # to FSR-Vulkan (gpu/patches/fsr-vulkan), applied to its working tree once.
-if [[ ! -f gpu/third_party/fsr-vulkan/CMakeLists.txt || ! -f gpu/third_party/imgui/imgui.h ]]; then
+if [[ ! -f gpu/third_party/fsr-vulkan/CMakeLists.txt || ! -f gpu/third_party/imgui/imgui.h ||
+      ! -f third_party/RecompAchievements/sdk/CMakeLists.txt ]]; then
     git submodule update --init --recursive
 fi
 for patch in gpu/patches/fsr-vulkan/*.patch; do
@@ -176,7 +178,19 @@ if [[ ! -f out/libatrac9.a || -n $(find third_party/LibAtrac9/C/src -newer out/l
     for source in "${atrac9[@]}"; do "$CC" -std=c99 -O2 -g -w -c "$source" -o "out/atrac9/$(basename "${source%.c}").o"; done
     ar rcs out/libatrac9.a out/atrac9/*.o
 fi
-"$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/cpu_check.c src/vulkan_smoke.c out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/gow3-probe
+# Recomp Achievements (src/runtime_achievements.c), the same way.
+rl=third_party/RecompAchievements/sdk
+if [[ ! -f out/librl_achievements.a || -n $(find "$rl" -newer out/librl_achievements.a -name '*.[ch]') ]]; then
+    rm -rf out/rl_achievements out/librl_achievements.a && mkdir -p out/rl_achievements
+    for source in "$rl"/src/*.c "$rl"/third_party/cjson/cJSON.c "$rl"/third_party/rcheevos/src/{runtime,util}/*.c; do
+        "$CC" -O2 -g -w -pthread -DRC_DISABLE_LUA -I"$rl/include" -I"$rl/third_party/cjson" \
+            -I"$rl/third_party/rcheevos/include" -I"$rl/third_party/rcheevos/src" \
+            -c "$source" -o "out/rl_achievements/$(basename "${source%.c}").o"
+    done
+    ar rcs out/librl_achievements.a out/rl_achievements/*.o
+fi
+includes+=("-I$rl/include")
+"$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/cpu_check.c src/vulkan_smoke.c out/libatrac9.a out/librl_achievements.a -lm "${gpu[@]}" "${libraries[@]}" -o out/gow3-probe
 echo "Built $PWD/out/gow3-probe"
 # GPU check for run.sh (live_resolution=auto): links only the Vulkan loader.
 "$CC" -std=c11 -O2 -Wall -Wextra -Werror tools/gpu_capabilities.c "${libraries[@]}" -o out/gow3-gpu-capabilities
@@ -189,11 +203,11 @@ if [[ ${1:-} == --test ]]; then
     out/qte-hold-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "${includes[@]}" -I. -Isrc tests/test_pad_gyro.c "${libraries[@]}" -o out/pad-gyro-test
     out/pad-gyro-test
-    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_runtime.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/runtime-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "-I$rl/include" -I. -Isrc tests/test_runtime.c "${runtime[@]}" out/libatrac9.a out/librl_achievements.a -lm "${gpu[@]}" "${libraries[@]}" -o out/runtime-test
     out/runtime-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -Isrc tests/test_file_mods.c -o out/file-mods-test
     out/file-mods-test
-    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_sema.c "${runtime[@]}" out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" -o out/sema-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "-I$rl/include" -I. -Isrc tests/test_sema.c "${runtime[@]}" out/libatrac9.a out/librl_achievements.a -lm "${gpu[@]}" "${libraries[@]}" -o out/sema-test
     out/sema-test
     "$CC" -std=c11 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror -I. -Isrc tests/test_content.c src/runtime_content.c -o out/content-test
     out/content-test
@@ -203,6 +217,8 @@ if [[ ${1:-} == --test ]]; then
     out/videodec-test tests/data/tiny.h264
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_services.c -o out/services-test
     out/services-test
+    "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread "-I$rl/include" -I. -Isrc tests/test_achievements.c -o out/achievements-test
+    out/achievements-test
     "$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -I. -Isrc tests/test_crash_report.c src/runtime_crash.c -o out/crash-report-test
     out/crash-report-test
 fi

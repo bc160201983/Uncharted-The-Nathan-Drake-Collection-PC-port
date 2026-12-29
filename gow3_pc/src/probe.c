@@ -11,6 +11,7 @@
 #include "cpu_check.h"
 #include "orb_hook.h"
 #include "cheat_hook.h"
+#include "runtime_achievements.h"
 #include "actor_hook.h"
 #include "damage_hook.h"
 #include "runtime_mouselook.h"
@@ -54,7 +55,11 @@ void runtime_redzone_after_fault(void *context);
 int runtime_isa_configure(uint32_t leaf1_ecx, uint32_t leaf7_ebx, uint32_t ext1_ecx, char *missing, size_t size);
 int runtime_isa_emulate(void *context);
 
-static void fail(const char *message) { fprintf(stderr, "ERROR: %s\n", message); exit(1); }
+static void fail(const char *message) {
+    fprintf(stderr, "ERROR: %s\n", message);
+    runtime_achievements_stop();
+    exit(1);
+}
 static uint64_t read64(FILE *f) {
     unsigned char b[8];
     if (fread(b, 1, 8, f) != 8) fail("truncated boot file");
@@ -113,6 +118,7 @@ static ABI __attribute__((noreturn)) void unresolved(uint32_t id, uintptr_t argu
     for (uint64_t m=0;m<module_count;++m)
         if (caller>=modules[m].base && caller-modules[m].base<modules[m].size)
             printf("Caller in linked module %" PRIu64 " (%s): +0x%" PRIxPTR "\n",m,m==0 ? "libc.prx" : "system module",caller-modules[m].base);
+    runtime_achievements_stop();
     runtime_report();
     puts(entered_game ? "Original guest entry instructions executed; game initialization is incomplete." :
                         "Native libc initialization is incomplete; game entry has not run.");
@@ -127,7 +133,10 @@ __asm__(".text\n.globl enter_on_stack\nenter_on_stack:\n"
         " mov %rdi,%rax\n mov %rsi,%rdi\n mov %rdx,%rsi\n call *%rax\n"
         " mov %rbp,%rsp\n pop %rbp\n ret\n");
 #endif
-static ABI void guest_exit(void) { puts("Runtime: process finalizer callback reached"); }
+static ABI void guest_exit(void) {
+    runtime_achievements_stop();
+    puts("Runtime: process finalizer callback reached");
+}
 #ifdef _WIN32
 static void describe_address(char *out, size_t size, uintptr_t address) {
     HMODULE module=NULL;
@@ -1366,6 +1375,7 @@ static void apply_patches(const char *path, Segment *segments, uint64_t ns, cons
  * applied at start). Descriptors are closed first so the old GPU device and its memory are
  * released before the new process opens its own. */
 void runtime_restart(void) {
+    runtime_achievements_stop();
     fflush(NULL);
 #ifdef _WIN32
     /* run.py sets GOW3_RESTART_COMMAND: the launch command line, started again (new patches). */
@@ -1502,6 +1512,7 @@ int main(int argc, char **argv) {
         if (runtime_file_translate("/app0/sce_sys/param.sfo",sfo,sizeof(sfo))) snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0);
         if (sfo_value(sfo,"INSTALL_DIR_SAVEDATA",id,sizeof(id),NULL) || sfo_value(sfo,"TITLE_ID",id,sizeof(id),NULL))
             runtime_savedata_configure(id);
+        if (!check_imports && !cpu_only) runtime_achievements_start();
     }
     gow3gpu_register_kernel();
     {
@@ -1702,6 +1713,7 @@ int main(int argc, char **argv) {
         const int matched = uc2mp_menu_image == image;
         printf("UC2MP validation: %s; no guest instructions executed\n",
                matched ? "all signatures and relocated tables matched" : "bridge rejected");
+        runtime_achievements_stop();
         fflush(NULL);
         _exit(matched ? 0 : 1);
     }
@@ -1720,6 +1732,7 @@ int main(int argc, char **argv) {
             ++missing;
         }
         printf("Imports: %" PRIu64 " missing\n",missing);
+        runtime_achievements_stop();
         fflush(NULL);
         _exit(missing ? 1 : 0); /* no destructors: GPU threads are running */
     }

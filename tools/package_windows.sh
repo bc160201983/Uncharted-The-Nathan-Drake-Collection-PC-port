@@ -148,6 +148,11 @@ for dir in gow3_pc/gpu/third_party/* gow3_pc/third_party/*; do
         cp "$file" "$licenses/$(basename -- "$dir")/"
     done
 done
+# Built into the Recomp Achievements library.
+for part in rcheevos cjson; do
+    mkdir -p "$licenses/$part"
+    cp "gow3_pc/third_party/RecompAchievements/sdk/third_party/$part/LICENSE" "$licenses/$part/"
+done
 head -n 24 gow3_pc/gpu/third_party/gcn/include/gcn/si_ci_vi_merged_offset.h > "$licenses/gcn-headers.txt"
 mkdir -p "$licenses/liborbispkg"
 cp tools/pkgtool/LICENSE.txt "$licenses/liborbispkg/LICENSE.txt"

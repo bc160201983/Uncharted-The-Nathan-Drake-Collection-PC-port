@@ -58,6 +58,72 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(start["args"][start["args"].index("--seconds") + 1], "0")
         self.assertIn("--collection-menu", start["args"])
 
+    def test_each_game_starts_without_the_collection_menu(self):
+        games = {game["id"]: game for game in self.manifest["games"]}
+        self.assertEqual(sorted(games), ["u1", "u2", "u3"])
+        for key, executable in (("u1", "eboot.bin"), ("u2", "big2-ps4_Shipping.elf"), ("u3", "big3-ps4_Shipping.elf")):
+            with tempfile.TemporaryDirectory() as folder:
+                args = [arg.replace("{input:game}", folder) for arg in self.manifest["start"]["args"][1:]]
+                started = {}
+
+                def run_once(_args, name, guest_args, _loadexec):
+                    started.update(executable=name, guest_args=guest_args)
+                    return {"timed_out": False, "exit_code": 0}
+                with mock.patch.object(sys, "argv", ["probe", *args, "--user-dir", folder, *games[key]["args"]]), \
+                        mock.patch.object(probe, "run_once", run_once):
+                    self.assertEqual(probe.main(), 0)
+                self.assertEqual(started["executable"], executable)
+                self.assertEqual(started["guest_args"], ["eboot.bin", "ispartofuccollection"])
+
+    def test_cheats_and_modifications_block_achievements(self):
+        names = ("UNCHARTED_CHEATS", "UNCHARTED_UNLOCK_REWARDS", "UNCHARTED_UNLOCK", "UNCHARTED_DEBUG_MENU",
+                 "UNCHARTED_MOD_DIR", "UNCHARTED_COOP_OVERLAY")
+        clean = {name: value for name, value in os.environ.items() if name not in names}
+        u3 = "big3-ps4_Shipping.elf"
+        with mock.patch.dict(os.environ, clean, clear=True):
+            self.assertEqual(probe.achievement_blocks(u3), [])
+            self.assertEqual(probe.achievement_blocks(u3, custom_pokes=True), ["memory_edits"])
+            for name, value, reason in (("UNCHARTED_CHEATS", "ammo", "cheats"),
+                                        ("UNCHARTED_UNLOCK_REWARDS", "1", "unlocked_rewards"),
+                                        ("UNCHARTED_UNLOCK", "1", "unlocked_chapters"),
+                                        ("UNCHARTED_DEBUG_MENU", "1", "debug_menu"),
+                                        ("UNCHARTED_MOD_DIR", "mod", "mods")):
+                with mock.patch.dict(os.environ, {name: value}):
+                    self.assertEqual(probe.achievement_blocks(u3), [reason])
+
+    def test_test_settings_cannot_lift_the_block(self):
+        source = (ROOT / "tools" / "probe_uncharted.py").read_text(encoding="utf-8")
+        self.assertIn('if not test_env_key_allowed(key):', source)
+        self.assertIn('env["GOW3_ACH_POKE_OK"] = env["GOW3_POKE"]', source)
+        for key in ("GOW3_ACH_BLOCK", "RL_ACH_TEST", "RL_ACH_SOMETHING", "RL_SESSION", " rl_session "):
+            self.assertFalse(probe.test_env_key_allowed(key))
+        for key in ("GOW3_POKE", "GOW3_PORT_VERSION", "UNCHARTED_CHEATS", "RL_OTHER"):
+            self.assertTrue(probe.test_env_key_allowed(key))
+
+    def test_rl_ach_test_zero_disables_tracking(self):
+        self.assertFalse(probe.recomplauncher_listening({}))
+        self.assertFalse(probe.recomplauncher_listening({"RL_ACH_TEST": "0"}))
+        self.assertTrue(probe.recomplauncher_listening({"RL_ACH_TEST": "1"}))
+        self.assertTrue(probe.recomplauncher_listening({"RL_ACH_TEST": "C:/list.json"}))
+        self.assertTrue(probe.recomplauncher_listening({"RL_SESSION": "pipe-name"}))
+        self.assertTrue(probe.recomplauncher_listening({"RL_SESSION": "pipe-name", "RL_ACH_TEST": "0"}))
+
+    def test_changed_game_files_block_achievements(self):
+        import gzip
+        with gzip.open(ROOT / "tools" / "game_files_102.json.gz", "rt", encoding="utf-8") as f:
+            listed = {name: size for name, size in json.load(f).items() if 0 < size < 4096}
+        u3 = next(name for name in listed if name.startswith("u3data/"))
+        u2 = next(name for name in listed if name.startswith("u2data/"))
+        with tempfile.TemporaryDirectory() as folder:
+            for name in (u3, u2):
+                (Path(folder) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(folder) / name).write_bytes(bytes(listed[name]))
+            self.assertEqual(probe.changed_game_files(folder, "big3-ps4_Shipping.elf"), [])
+            (Path(folder) / u2).write_bytes(b"")  # another game's file
+            self.assertEqual(probe.changed_game_files(folder, "big3-ps4_Shipping.elf"), [])
+            (Path(folder) / u3).write_bytes(bytes(listed[u3] + 1))
+            self.assertEqual(probe.changed_game_files(folder, "big3-ps4_Shipping.elf"), [u3])
+
     def test_data_paths_stay_under_data_folder(self):
         self.assertTrue(self.manifest["saves"])
         for path in self.manifest["saves"]:
@@ -127,6 +193,18 @@ class PrepareModeTests(unittest.TestCase):
         self.assertIn("progress 0.33 Preparing Among Thieves", text)
         self.assertIn("progress 0.67 Preparing Drake's Deception", text)
         self.assertIn("progress 1.00 Game files ready", text)
+
+    def test_prepare_with_update_folder_in_a_fresh_process(self):
+        # In a process of its own: another test may already have imported patches.
+        update = self.root / "CUSA02344-patch"
+        (update / "sce_sys").mkdir(parents=True)
+        (update / "eboot.bin").write_bytes(b"updated")
+        env = {**os.environ, "RECOMPLAUNCHER_DATA": str(self.data)}
+        env.pop("UNCHARTED_UPDATE", None)
+        run = subprocess.run([sys.executable, str(ROOT / "tools" / "probe_uncharted.py"), "--prepare",
+                              f"--game={self.game}"], env=env, capture_output=True, text=True, timeout=120)
+        self.assertNotIn("ModuleNotFoundError", run.stderr)
+        self.assertIn("progress 0.00 Preparing Drake's Fortune", run.stdout)
 
     def test_prepare_rejects_folder_without_game_files(self):
         empty = self.root / "empty"

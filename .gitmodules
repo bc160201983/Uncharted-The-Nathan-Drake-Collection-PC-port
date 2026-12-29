@@ -16,3 +16,6 @@
 [submodule "gow3_pc/gpu/third_party/xbyak"]
 	path = gow3_pc/gpu/third_party/xbyak
 	url = https://github.com/herumi/xbyak.git
+[submodule "gow3_pc/third_party/RecompAchievements"]
+	path = gow3_pc/third_party/RecompAchievements
+	url = https://github.com/elripalda/RecompAchievements.git

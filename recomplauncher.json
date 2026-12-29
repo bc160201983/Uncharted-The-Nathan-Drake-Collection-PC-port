@@ -51,6 +51,34 @@
     ],
     "opens": "game"
   },
+  "games": [
+    {
+      "id": "u1",
+      "name": "Uncharted: Drake's Fortune",
+      "args": [
+        "--executable=eboot.bin",
+        "--guest-arg=eboot.bin",
+        "--guest-arg=ispartofuccollection"
+      ],
+      "opens": "game"
+    },
+    {
+      "id": "u2",
+      "name": "Uncharted 2: Among Thieves",
+      "args": [
+        "--executable=big2-ps4_Shipping.elf"
+      ],
+      "opens": "game"
+    },
+    {
+      "id": "u3",
+      "name": "Uncharted 3: Drake's Deception",
+      "args": [
+        "--executable=big3-ps4_Shipping.elf"
+      ],
+      "opens": "game"
+    }
+  ],
   "saves": [
     "{data}/analysis/uncharted-user/savedata"
   ],

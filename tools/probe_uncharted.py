@@ -1506,19 +1506,19 @@ def view_places(game):
 def game_view(game, update):
     """The game with its update laid over it, as a folder of links (gow3_pc/scripts/game_update.py).
     It is made on the game's drive when possible: file links can't cross drives (else copies)."""
+    # The scripts folder stays on the path for the calls too: create_view imports patches when it runs.
     sys.path.insert(0, str(ROOT / "gow3_pc/scripts"))
     try:
         from game_update import create_view, remove_stale_views
+        for place in view_places(game):
+            try:
+                # STOP kills this process without its finally (#387): views whose owner is gone go now.
+                remove_stale_views(place)
+                return create_view(game, update, place)
+            except OSError as error:
+                print(f"Game view in {place} failed: {error}")
     finally:
         sys.path.pop(0)
-    places = view_places(game)
-    for place in places:
-        try:
-            # STOP kills this process without its finally (#387): views whose owner is gone go now.
-            remove_stale_views(place)
-            return create_view(game, update, place)
-        except OSError as error:
-            print(f"Game view in {place} failed: {error}")
     raise SystemExit("Could not combine the game and its update")
 
 
@@ -1875,6 +1875,63 @@ def add_trophy_names(env, game, user):
     return cache
 
 
+def changed_game_files(game, executable):
+    """Files of this game in the player's copy whose size is not the original's
+    (tools/check_game_files.py's list, sizes only); [] when the list cannot be read."""
+    import gzip
+    try:
+        with gzip.open(ROOT / "tools" / "game_files_102.json.gz", "rt", encoding="utf-8") as f:
+            wanted = json.load(f)
+    except (OSError, ValueError):
+        return []
+    folders = (GAME_KEYS[executable] + "data/", "shareddata/")
+    changed = []
+    for name, size in wanted.items():
+        if size >= 0 and name.startswith(folders):
+            try:
+                if (Path(game) / name).stat().st_size != size:
+                    changed.append(name)
+            except OSError:
+                pass  # missing: an incomplete copy, not a modification
+    return changed
+
+
+def achievement_blocks(executable, game=None, custom_pokes=False):
+    """The cheats and modifications of this start: with any, trophies unlock no Recomp Achievements
+    (GOW3_ACH_BLOCK, gow3_pc/src/runtime_achievements.c). Display, sound, control and quality options
+    are not modifications."""
+    reasons = []
+    if cheat_names(executable):
+        reasons.append("cheats")
+    if os.environ.get("UNCHARTED_UNLOCK_REWARDS", "0") == "1":
+        reasons.append("unlocked_rewards")  # skins, weapons and tweaks such as One-Shot Kills
+    if os.environ.get("UNCHARTED_UNLOCK", "0") == "1":
+        reasons.append("unlocked_chapters")
+    if os.environ.get("UNCHARTED_DEBUG_MENU", "0") == "1":
+        reasons.append("debug_menu")
+    if os.environ.get("UNCHARTED_MOD_DIR") or os.environ.get("UNCHARTED_COOP_OVERLAY"):
+        reasons.append("mods")
+    if custom_pokes:
+        reasons.append("memory_edits")
+    if game is not None and (changed := changed_game_files(game, executable)):
+        print(f"Recomp Achievements: {len(changed)} changed game file(s), the first: {changed[0]}")
+        reasons.append("changed_game_files")
+    return reasons
+
+
+def recomplauncher_listening(env=None):
+    """RecompLauncher (RL_SESSION) or Test Mode (RL_ACH_TEST other than 0) is there."""
+    env = os.environ if env is None else env
+    test = env.get("RL_ACH_TEST", "")
+    return bool(env.get("RL_SESSION") or (test and test != "0"))
+
+
+def test_env_key_allowed(key):
+    """test-env.txt must not enable tracking or change the Recomp Achievements decision."""
+    upper = key.strip().upper()
+    return not (upper.startswith("GOW3_ACH_") or upper.startswith("RL_ACH_") or upper == "RL_SESSION")
+
+
 def export_trophy_xml(user):
     """Write shadPS4-compatible NPWRxxxxx_00.XML progress files from the runtime's trophyNN.txt
     state and the names cache. Best effort: a missing pack never breaks a game exit."""
@@ -1990,6 +2047,31 @@ class PrepareError(Exception):
     """A preparation script rejected the game copy or failed; the message is player-readable."""
 
 
+def _write_console(stream, text):
+    """Write text to a console stream, replacing characters the stream encoding cannot encode.
+
+    A Windows console or pipe may use a legacy code page (cp1250 etc.) that cannot encode
+    replacement characters from preparation-script output; never let reporting crash the launch.
+    """
+    if stream is None:
+        return
+    try:
+        stream.write(text)
+        stream.flush()
+        return
+    except UnicodeEncodeError:
+        pass
+    except (OSError, ValueError):
+        return
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    safe = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+    try:
+        stream.write(safe)
+        stream.flush()
+    except (OSError, ValueError):
+        pass
+
+
 def output_dir(args, executable):
     stem = "uncharted" if executable == "eboot.bin" else Path(executable).stem
     return args.analysis_root / stem if args.analysis_root else analysis_dir() / (stem + instance_suffix())
@@ -2009,7 +2091,9 @@ def prepare_scripts(game, executable, out, capture=False):
         if script != "content_profile.py":
             prepare_command += ["--executable", executable]
         try:
+            # The scripts write UTF-8, as it is read here: the title's TM sign broke the pipe's cp1252.
             process = subprocess.Popen(prepare_command, stdout=subprocess.PIPE,
+                                       env={**os.environ, "PYTHONIOENCODING": "utf-8:replace"},
                                        stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                        errors="replace")
         except OSError as error:
@@ -2020,12 +2104,8 @@ def prepare_scripts(game, executable, out, capture=False):
             try:
                 for line in stream:
                     lines.append(line)
-                    if not capture and sys.stdout is not None:
-                        try:
-                            sys.stdout.write(line)
-                            sys.stdout.flush()
-                        except OSError:
-                            pass
+                    if not capture:
+                        _write_console(sys.stdout, line)
             finally:
                 stream.close()
         returncode = process.wait()
@@ -2070,12 +2150,7 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
     except PrepareError as error:
         message = f"ERROR: could not prepare {executable}:\n{error}\n"
         stream = sys.stderr if sys.stderr is not None else sys.stdout
-        if stream is not None:
-            try:
-                stream.write(message)
-                stream.flush()
-            except OSError:
-                pass
+        _write_console(stream, message)
         # Also put the error in the run log the launcher/crash report reads (boot.log for a
         # normal --boot launch); pythonw may have no usable stdout/stderr at all (#463).
         out.mkdir(parents=True, exist_ok=True)
@@ -2208,6 +2283,17 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
             env.setdefault("GOW3_PORT_VERSION", version)
             break
     add_trophy_names(env, game, user)
+    # GOW3_ACH_* flags apply only when RecompLauncher (or a tester) is there to hear of trophies.
+    listening = recomplauncher_listening(env)
+    if listening:
+        custom_pokes = "GOW3_POKE" in env
+        if reasons := achievement_blocks(executable, game, custom_pokes):
+            env["GOW3_ACH_BLOCK"] = "+".join(reasons)
+        else:
+            env.pop("GOW3_ACH_BLOCK", None)
+    else:
+        env.pop("GOW3_ACH_BLOCK", None)
+    env.pop("GOW3_ACH_POKE_OK", None)
     wanted = cheat_names(executable)
     rewards = os.environ.get("UNCHARTED_UNLOCK_REWARDS", "0") == "1"
     quality = [name for name in ("hires_shadows", "full_res_textures", "no_dof")
@@ -2227,6 +2313,8 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
                 print(f"Extra quality: {', '.join(quality)}")
             if pokes:
                 env["GOW3_POKE"] = ",".join(pokes)
+                if listening:
+                    env["GOW3_ACH_POKE_OK"] = env["GOW3_POKE"]  # judged by the options themselves, above
         else:
             print("Cheats and unlocked rewards: need update 1.02 (not used)")
     # Texture filtering (launcher -> Advanced -> Texture filtering): sampler.cpp GOW3_ANISOTROPY raises
@@ -2466,6 +2554,8 @@ def run_game(args, game, executable, guest_args, loadexec, app0=None, overlays=(
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 key, value = line.split("=", 1)
+                if not test_env_key_allowed(key):
+                    continue  # tracking and the achievement block are not test settings
                 env[key.strip()] = value.strip()
                 print(f"Test setting: {key.strip()}={value.strip()}")
     # GPU-written constants back to guest memory for the SRT walker: write "auto"/"off" or
@@ -2753,6 +2843,9 @@ def main():
             if stream and hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="replace")
         return prepare_copy(args)
+    for stream in (sys.stdout, sys.stderr):  # a pipe in cp1252 must not stop a start over one character
+        if stream and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     user = args.user_dir.resolve() if args.user_dir else user_dir()
     args.user_dir = user
     user.mkdir(parents=True, exist_ok=True)

@@ -47,7 +47,8 @@ int gow3gpu_choice_poll(void);
 /* Trophies (gow3_trophies.cpp): the running game's list (its trophy pack, a host path; the list
  * number 1-3; 128 earned flags), then each newly earned trophy, shown as a popup. */
 void gow3gpu_trophy_list(const char *pack_path, int list, const uint32_t earned[4]);
-void gow3gpu_trophy_earned(int id);
+void gow3gpu_notice(const char *title, const char *text); /* a popup like a trophy's, without picture or sound */
+void gow3gpu_trophy_earned(int id, int popup); /* popup 0: RecompLauncher shows it */
 /* uc2mp: the multiplayer match loading screen drawn over the game (title: mode, map: its name,
  * rules: one line, picture: a PNG path or NULL), until called with active 0. */
 void gow3gpu_match_loading(int active, const char *title, const char *map, const char *rules,

@@ -285,7 +285,7 @@ void SetList(const std::string& pack_path, int list, const u32 earned[4]) {
     std::fflush(stdout);
 }
 
-void Earned(int id) {
+void Earned(int id, bool popup) {
     if (id < 0 || id >= 128) {
         return;
     }
@@ -294,6 +294,9 @@ void Earned(int id) {
     {
         std::scoped_lock lock{mutex};
         flags[id / 32] |= 1u << (id % 32);
+        if (!popup) {
+            return;
+        }
         const std::vector<int> ids = Ids();
         int count = 0;
         for (const int other : ids) {

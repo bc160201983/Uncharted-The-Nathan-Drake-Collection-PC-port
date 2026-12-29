@@ -19,7 +19,7 @@ namespace Gow3Trophies {
 /// The running game's list: the pack's host path, its number (1-3) and the earned flags.
 void SetList(const std::string& pack_path, int list, const u32 earned[4]);
 /// A newly earned trophy: popup and chime.
-void Earned(int id);
+void Earned(int id, bool popup = true);
 
 struct Summary {
     std::string game;          ///< empty: no list yet
