@@ -13,6 +13,7 @@
 #define VK_USE_PLATFORM_XLIB_KHR
 #endif
 
+#include <algorithm>
 #include <vector>
 #include <fmt/ranges.h>
 
@@ -288,9 +289,15 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     ASSERT_MSG(available_version_result == vk::Result::eSuccess,
                "Failed to query Vulkan API version: {}", vk::to_string(available_version_result));
     ASSERT_MSG(available_version >= TargetVulkanApiVersion,
-               "Vulkan {}.{} is required, but only {}.{} is supported by instance!",
+               "Vulkan {}.{} is required, but the Vulkan loader only supports {}.{}! "
+               "Update the Vulkan runtime and GPU driver.",
                VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion),
                VK_VERSION_MAJOR(available_version), VK_VERSION_MINOR(available_version));
+    // Loaders can advertise a newer API version than the installed GPU driver supports.
+    // Requesting the loader's maximum (e.g. 1.4 on a 1.3 driver) makes vkCreateInstance fail
+    // with VK_ERROR_INCOMPATIBLE_DRIVER, so request the API version this renderer targets.
+    const u32 requested_api_version =
+        available_version < TargetVulkanApiVersion ? available_version : TargetVulkanApiVersion;
 
     const auto layers = GetInstanceLayers(enable_validation, enable_crash_diagnostic);
     auto extensions = GetLayerExtensions(GetInstanceExtensions(window_type, true), layers);
@@ -308,13 +315,32 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
         .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
         .pEngineName = "shadPS4 Vulkan",
         .engineVersion = VK_MAKE_VERSION(1, 0, 0),
-        .apiVersion = available_version,
+        .apiVersion = requested_api_version,
     };
 
     const std::string extensions_string = fmt::format("{}", fmt::join(extensions, ", "));
     const std::string layers_string = fmt::format("{}", fmt::join(layers, ", "));
+    LOG_INFO(Render_Vulkan, "Vulkan API versions: loader {}.{}, requested {}.{}, target {}.{}",
+             VK_VERSION_MAJOR(available_version), VK_VERSION_MINOR(available_version),
+             VK_VERSION_MAJOR(requested_api_version), VK_VERSION_MINOR(requested_api_version),
+             VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion));
     LOG_INFO(Render_Vulkan, "Enabled instance extensions: {}", extensions_string);
     LOG_INFO(Render_Vulkan, "Enabled instance layers: {}", layers_string);
+
+    // Layer settings are only valid when VK_EXT_layer_settings is enabled and the settings name
+    // layers that are actually enabled. Attaching LayerSettingsCreateInfoEXT unconditionally (or
+    // naming absent layers) can make vkCreateInstance fail.
+    const bool layer_settings_extension_enabled =
+        std::any_of(extensions.begin(), extensions.end(), [](const char* extension) {
+            return std::strcmp(extension, VK_EXT_LAYER_SETTINGS_EXTENSION_NAME) == 0;
+        });
+    const auto has_layer = [&layers](const char* name) {
+        return std::any_of(layers.begin(), layers.end(), [name](const char* layer) {
+            return std::strcmp(layer, name) == 0;
+        });
+    };
+    const bool validation_layer_enabled = has_layer(VALIDATION_LAYER_NAME);
+    const bool crash_diagnostic_layer_enabled = has_layer(CRASH_DIAGNOSTIC_LAYER_NAME);
 
     // Validation settings
     vk::Bool32 enable_core = EmulatorSettings.IsVkValidationCoreEnabled() ? vk::True : vk::False;
@@ -327,114 +353,162 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     const char* log_path = crash_diagnostic_path.c_str();
     vk::Bool32 enable_force_barriers = vk::True;
 
-    const std::array layer_setings = {
-        vk::LayerSettingEXT{
-            .pLayerName = VALIDATION_LAYER_NAME,
-            .pSettingName = "validate_core",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_core,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = VALIDATION_LAYER_NAME,
-            .pSettingName = "validate_sync",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_sync,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = VALIDATION_LAYER_NAME,
-            .pSettingName = "syncval_submit_time_validation",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_sync,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = VALIDATION_LAYER_NAME,
-            .pSettingName = "gpuav_enable",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_gpuav,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = VALIDATION_LAYER_NAME,
-            .pSettingName = "gpuav_descriptor_checks",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_gpuav,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = VALIDATION_LAYER_NAME,
-            .pSettingName = "gpuav_buffers_validation",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_gpuav,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = VALIDATION_LAYER_NAME,
-            .pSettingName = "gpuav_indirect_draws_buffers",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_gpuav,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = VALIDATION_LAYER_NAME,
-            .pSettingName = "gpuav_indirect_dispatches_buffers",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_gpuav,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = VALIDATION_LAYER_NAME,
-            .pSettingName = "gpuav_indirect_trace_rays_buffers",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_gpuav,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = VALIDATION_LAYER_NAME,
-            .pSettingName = "gpuav_buffer_copies",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_gpuav,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = "lunarg_crash_diagnostic",
-            .pSettingName = "output_path",
-            .type = vk::LayerSettingTypeEXT::eString,
-            .valueCount = 1,
-            .pValues = &log_path,
-        },
-        vk::LayerSettingEXT{
-            .pLayerName = "lunarg_crash_diagnostic",
-            .pSettingName = "sync_after_commands",
-            .type = vk::LayerSettingTypeEXT::eBool32,
-            .valueCount = 1,
-            .pValues = &enable_force_barriers,
-        },
+    std::vector<vk::LayerSettingEXT> layer_settings;
+    if (layer_settings_extension_enabled) {
+        if (validation_layer_enabled) {
+            layer_settings.insert(
+                layer_settings.end(),
+                {
+                    vk::LayerSettingEXT{
+                        .pLayerName = VALIDATION_LAYER_NAME,
+                        .pSettingName = "validate_core",
+                        .type = vk::LayerSettingTypeEXT::eBool32,
+                        .valueCount = 1,
+                        .pValues = &enable_core,
+                    },
+                    vk::LayerSettingEXT{
+                        .pLayerName = VALIDATION_LAYER_NAME,
+                        .pSettingName = "validate_sync",
+                        .type = vk::LayerSettingTypeEXT::eBool32,
+                        .valueCount = 1,
+                        .pValues = &enable_sync,
+                    },
+                    vk::LayerSettingEXT{
+                        .pLayerName = VALIDATION_LAYER_NAME,
+                        .pSettingName = "syncval_submit_time_validation",
+                        .type = vk::LayerSettingTypeEXT::eBool32,
+                        .valueCount = 1,
+                        .pValues = &enable_sync,
+                    },
+                    vk::LayerSettingEXT{
+                        .pLayerName = VALIDATION_LAYER_NAME,
+                        .pSettingName = "gpuav_enable",
+                        .type = vk::LayerSettingTypeEXT::eBool32,
+                        .valueCount = 1,
+                        .pValues = &enable_gpuav,
+                    },
+                    vk::LayerSettingEXT{
+                        .pLayerName = VALIDATION_LAYER_NAME,
+                        .pSettingName = "gpuav_descriptor_checks",
+                        .type = vk::LayerSettingTypeEXT::eBool32,
+                        .valueCount = 1,
+                        .pValues = &enable_gpuav,
+                    },
+                    vk::LayerSettingEXT{
+                        .pLayerName = VALIDATION_LAYER_NAME,
+                        .pSettingName = "gpuav_buffers_validation",
+                        .type = vk::LayerSettingTypeEXT::eBool32,
+                        .valueCount = 1,
+                        .pValues = &enable_gpuav,
+                    },
+                    vk::LayerSettingEXT{
+                        .pLayerName = VALIDATION_LAYER_NAME,
+                        .pSettingName = "gpuav_indirect_draws_buffers",
+                        .type = vk::LayerSettingTypeEXT::eBool32,
+                        .valueCount = 1,
+                        .pValues = &enable_gpuav,
+                    },
+                    vk::LayerSettingEXT{
+                        .pLayerName = VALIDATION_LAYER_NAME,
+                        .pSettingName = "gpuav_indirect_dispatches_buffers",
+                        .type = vk::LayerSettingTypeEXT::eBool32,
+                        .valueCount = 1,
+                        .pValues = &enable_gpuav,
+                    },
+                    vk::LayerSettingEXT{
+                        .pLayerName = VALIDATION_LAYER_NAME,
+                        .pSettingName = "gpuav_indirect_trace_rays_buffers",
+                        .type = vk::LayerSettingTypeEXT::eBool32,
+                        .valueCount = 1,
+                        .pValues = &enable_gpuav,
+                    },
+                    vk::LayerSettingEXT{
+                        .pLayerName = VALIDATION_LAYER_NAME,
+                        .pSettingName = "gpuav_buffer_copies",
+                        .type = vk::LayerSettingTypeEXT::eBool32,
+                        .valueCount = 1,
+                        .pValues = &enable_gpuav,
+                    },
+                });
+        }
+        if (crash_diagnostic_layer_enabled) {
+            layer_settings.push_back(vk::LayerSettingEXT{
+                .pLayerName = "lunarg_crash_diagnostic",
+                .pSettingName = "output_path",
+                .type = vk::LayerSettingTypeEXT::eString,
+                .valueCount = 1,
+                .pValues = &log_path,
+            });
+            layer_settings.push_back(vk::LayerSettingEXT{
+                .pLayerName = "lunarg_crash_diagnostic",
+                .pSettingName = "sync_after_commands",
+                .type = vk::LayerSettingTypeEXT::eBool32,
+                .valueCount = 1,
+                .pValues = &enable_force_barriers,
+            });
+        }
+    }
+
+    vk::InstanceCreateInfo instance_ci = {
+        .pApplicationInfo = &application_info,
+        .enabledLayerCount = static_cast<u32>(layers.size()),
+        .ppEnabledLayerNames = layers.data(),
+        .enabledExtensionCount = static_cast<u32>(extensions.size()),
+        .ppEnabledExtensionNames = extensions.data(),
     };
+    vk::LayerSettingsCreateInfoEXT layer_settings_ci{};
+    if (!layer_settings.empty()) {
+        layer_settings_ci.settingCount = static_cast<u32>(layer_settings.size());
+        layer_settings_ci.pSettings = layer_settings.data();
+        instance_ci.pNext = &layer_settings_ci;
+    }
 
-    vk::StructureChain<vk::InstanceCreateInfo, vk::LayerSettingsCreateInfoEXT> instance_ci_chain = {
-        vk::InstanceCreateInfo{
-            .pApplicationInfo = &application_info,
-            .enabledLayerCount = static_cast<u32>(layers.size()),
-            .ppEnabledLayerNames = layers.data(),
-            .enabledExtensionCount = static_cast<u32>(extensions.size()),
-            .ppEnabledExtensionNames = extensions.data(),
-        },
-        vk::LayerSettingsCreateInfoEXT{
-            .settingCount = layer_setings.size(),
-            .pSettings = layer_setings.data(),
-        },
+    const auto create_instance = [&](bool with_layer_settings) {
+        instance_ci.pNext =
+            with_layer_settings && !layer_settings.empty() ? &layer_settings_ci : nullptr;
+        return vk::createInstanceUnique(instance_ci);
     };
+    auto result_value = create_instance(true);
+    if (result_value.result != vk::Result::eSuccess && instance_ci.pNext != nullptr) {
+        LOG_WARNING(Render_Vulkan,
+                    "Failed to create instance with layer settings: {}; retrying without layer "
+                    "settings",
+                    vk::to_string(result_value.result));
+        result_value = create_instance(false);
+    }
 
-    auto [instance_result, instance] = vk::createInstanceUnique(instance_ci_chain.get());
-    ASSERT_MSG(instance_result == vk::Result::eSuccess, "Failed to create instance: {}",
-               vk::to_string(instance_result));
+    if (result_value.result != vk::Result::eSuccess) {
+        const vk::Result failure_result = result_value.result;
+        std::string advice =
+            "Check that a Vulkan driver is installed and up to date and that its ICD is loadable.";
+        if (failure_result == vk::Result::eErrorIncompatibleDriver) {
+            advice = fmt::format(
+                "No compatible Vulkan {}.{} driver was found. Update or reinstall the GPU driver "
+                "(and Vulkan runtime) so it supports Vulkan {}.{}.",
+                VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion),
+                VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion));
+        } else if (failure_result == vk::Result::eErrorExtensionNotPresent) {
+            advice = "An enabled instance extension is not supported by the Vulkan loader/driver.";
+        } else if (failure_result == vk::Result::eErrorLayerNotPresent) {
+            advice = "An enabled instance layer is not available to the Vulkan loader.";
+        }
+        ASSERT_MSG(result_value.result == vk::Result::eSuccess,
+                   "Failed to create instance: {}\n"
+                   "Requested API version {}.{}, loader API version {}.{}, target {}.{}\n"
+                   "Enabled extensions: [{}]\n"
+                   "Enabled layers: [{}]\n"
+                   "{}",
+                   vk::to_string(failure_result), VK_VERSION_MAJOR(requested_api_version),
+                   VK_VERSION_MINOR(requested_api_version), VK_VERSION_MAJOR(available_version),
+                   VK_VERSION_MINOR(available_version), VK_VERSION_MAJOR(TargetVulkanApiVersion),
+                   VK_VERSION_MINOR(TargetVulkanApiVersion), extensions_string, layers_string,
+                   advice);
+    }
 
+    auto instance = std::move(result_value.value);
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*instance);
 
-    return std::move(instance);
+    return instance;
 }
 
 vk::UniqueDebugUtilsMessengerEXT CreateDebugCallback(vk::Instance instance) {
